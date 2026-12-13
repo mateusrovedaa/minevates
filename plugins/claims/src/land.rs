@@ -11,6 +11,8 @@ pub const CONTAINER: u8 = 2;
 pub const BUILD: u8 = 3;
 pub const OWNER: u8 = 4;
 pub const PUBLIC: &str = "public";
+/// Trust key for the owner's clan members (`/trust clan`); `#` keeps it apart from player names.
+pub const CLAN: &str = "#clan";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, rename_all = "kebab-case")]
