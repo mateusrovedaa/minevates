@@ -280,6 +280,8 @@ async is unreasonable (a sync trait such as the scripts engine's `Host`, a sort 
 blocks the whole plugin while it waits, so never for HTTP or anything slow, and never inside a
 future that holds a lock.
 
+**Deadlock rule (found in the perms port):** `block_on` waits with the plugin blocked. If the host call fires an event, permission check or IPC back into the SAME plugin, nothing can answer and the plugin freezes; `stop` then hangs too. Example: perms doing `block_on(player.has_permission(..))` (perms answers permission checks itself), or blocklog doing `block_on(world.set_block_state(..))` (it listens to block events). Only `block_on` calls that cannot re-enter the caller (basics: permission checks go to perms, inventory/gamemode/XP fire no event basics handles). Anything that can re-enter: queue it and run it async after the state is released.
+
 ## 13. mcsv-common API after the port
 
 Now `async` (add `.await` at call sites):
