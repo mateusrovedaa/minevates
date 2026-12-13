@@ -33,15 +33,17 @@ pub enum Stored {
     NoRoom,
 }
 
-/// The world as a rollback needs it. The plugin gives the real one, the tests a map.
+/// The world as a rollback needs it. The plugin gives the real one, the tests a map. Setting a
+/// block and changing a container are async host calls on the server.
+#[allow(async_fn_in_trait)]
 pub trait WorldEdit {
     fn chunk_loaded(&mut self, world: &str, cx: i32, cz: i32) -> bool;
     /// Put the block state (`oak_stairs[facing=north]`) there; false = this server does not know it.
     /// `nbt` is what was inside the block when it was broken (chest contents, sign text).
-    fn set_block(&mut self, world: &str, pos: (i32, i32, i32), state: &str, nbt: Option<&[u8]>) -> bool;
+    async fn set_block(&mut self, world: &str, pos: (i32, i32, i32), state: &str, nbt: Option<&[u8]>) -> bool;
     /// Add (`count > 0`) or take out (`count < 0`) items of the container there. `item` is the
     /// text of a container record. Taking out takes what is there, up to the count.
-    fn change_container(&mut self, world: &str, pos: (i32, i32, i32), item: &str, count: i64) -> Stored;
+    async fn change_container(&mut self, world: &str, pos: (i32, i32, i32), item: &str, count: i64) -> Stored;
 }
 
 /// For jobs that only read.
@@ -52,11 +54,11 @@ impl WorldEdit for ReadOnly {
         false
     }
 
-    fn set_block(&mut self, _: &str, _: (i32, i32, i32), _: &str, _: Option<&[u8]>) -> bool {
+    async fn set_block(&mut self, _: &str, _: (i32, i32, i32), _: &str, _: Option<&[u8]>) -> bool {
         false
     }
 
-    fn change_container(&mut self, _: &str, _: (i32, i32, i32), _: &str, _: i64) -> Stored {
+    async fn change_container(&mut self, _: &str, _: (i32, i32, i32), _: &str, _: i64) -> Stored {
         Stored::NoContainer
     }
 }
@@ -375,7 +377,7 @@ impl Job {
     }
 
     /// Work until `max_scan` records were read or `max_apply` blocks were set. True when finished.
-    pub fn step<W: WorldEdit>(&mut self, store: &Store, world: &mut W, max_scan: usize, max_apply: usize) -> bool {
+    pub async fn step<W: WorldEdit>(&mut self, store: &Store, world: &mut W, max_scan: usize, max_apply: usize) -> bool {
         let (mut scanned, mut applied) = (0, 0);
         while !self.done && scanned < max_scan && applied < max_apply {
             let Some(cur) = self.cur.as_mut() else {
@@ -435,7 +437,7 @@ impl Job {
                     // Undoing "put in" takes out, undoing "took out" puts back; a restore the other way
                     let put_in = (rec.action == Action::ContainerRemove) == rollback;
                     let count = i64::from(rec.amount) * if put_in { 1 } else { -1 };
-                    let done = world.change_container(&rec.world, (rec.x, rec.y, rec.z), &rec.text, count) == Stored::Done;
+                    let done = world.change_container(&rec.world, (rec.x, rec.y, rec.z), &rec.text, count).await == Stored::Done;
                     let marked = done
                         && match self.cur.as_mut() {
                             Some(Cur::Text(text)) => text.mark(at, rollback),
@@ -500,7 +502,7 @@ impl Job {
                     } else {
                         None
                     };
-                    if world.set_block(&name, (rec.x, i32::from(rec.y), rec.z), store.states.get(target), nbt.as_deref()) {
+                    if world.set_block(&name, (rec.x, i32::from(rec.y), rec.z), store.states.get(target), nbt.as_deref()).await {
                         if let Some(Cur::Blocks(blocks)) = self.cur.as_mut() {
                             blocks.mark(i, self.mode == Mode::Rollback);
                         }
@@ -636,7 +638,7 @@ mod tests {
             !self.unloaded.contains(&(cx, cz))
         }
 
-        fn set_block(&mut self, world: &str, pos: (i32, i32, i32), state: &str, nbt: Option<&[u8]>) -> bool {
+        async fn set_block(&mut self, world: &str, pos: (i32, i32, i32), state: &str, nbt: Option<&[u8]>) -> bool {
             if self.unknown.contains(state) {
                 return false;
             }
@@ -649,7 +651,7 @@ mod tests {
             true
         }
 
-        fn change_container(&mut self, _: &str, pos: (i32, i32, i32), item: &str, count: i64) -> Stored {
+        async fn change_container(&mut self, _: &str, pos: (i32, i32, i32), item: &str, count: i64) -> Stored {
             let room = self.room;
             let Some(chest) = self.chests.get_mut(&pos) else { return Stored::NoContainer };
             if count > 0 && chest.values().sum::<i64>() + count > room {
@@ -667,12 +669,21 @@ mod tests {
         w.blocks.insert((W.to_owned(), pos), new.to_owned());
     }
 
+    /// The fake world never waits: a step is done after one poll.
+    fn ready<T>(f: impl std::future::Future<Output = T>) -> T {
+        let mut f = std::pin::pin!(f);
+        match f.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+            std::task::Poll::Ready(v) => v,
+            std::task::Poll::Pending => panic!("the fake world never waits"),
+        }
+    }
+
     fn run(s: &mut Store, w: &mut FakeWorld, mode: Mode, q: Query) -> Outcome {
         s.flush().unwrap();
         let mut job = Job::new(s, mode, q);
         let mut slices = 0;
         // Small slices: a job must be able to stop anywhere
-        while !job.step(s, w, 7, 3) {
+        while !ready(job.step(s, w, 7, 3)) {
             slices += 1;
             assert!(slices < 1_000_000, "job never ends");
         }
