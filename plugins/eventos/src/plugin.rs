@@ -3,8 +3,9 @@
 //! Um evento por vez. A cada segundo: o evento atual anda (barra de chefe com o tempo) ou
 //! termina (premios); senao a agenda dispara avisos e eventos agendados; senao o baralho sorteia
 //! um relampago quando chega a hora. O Discord recebe por webhook, sem travar o servidor.
-use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use mcsv_common as c;
 use mcsv_common::http::{self, Pending, Request};
@@ -12,14 +13,15 @@ use pumpkin_plugin_api::boss_bar::{BossBar, BossBarColor, BossBarDivision};
 use pumpkin_plugin_api::command::{ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType};
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::common::{EntityPose, GameMode, Hand};
-use pumpkin_plugin_api::events::{BlockBreakEvent, BlockPlaceEvent, EventHandler, EventPriority, FromIntoEvent, PlayerChatEvent, PlayerInteractEvent};
+use pumpkin_plugin_api::events::{BlockBreakEvent, BlockPlaceEvent, EventHandler, EventPriority, EventRef, PlayerChatEvent, PlayerInteractEvent};
 use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
 use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA, HTTP_OUTBOUND, NETWORK_DNS};
 use pumpkin_plugin_api::player::Player;
-use pumpkin_plugin_api::scheduler::SchedulerExt;
+use pumpkin_plugin_api::scheduler::schedule_repeating_task;
 use pumpkin_plugin_api::wit::pumpkin::plugin::enchantments::Enchantment;
 use pumpkin_plugin_api::wit::pumpkin::plugin::event::InteractAction;
 use pumpkin_plugin_api::wit::pumpkin::plugin::server::CommandSender as ServerSender;
+use pumpkin_plugin_api::text::TextComponent;
 use pumpkin_plugin_api::CustomStatistic;
 use pumpkin_plugin_api::{Context, Plugin, PluginMetadata, Server, register_plugin};
 
@@ -43,16 +45,22 @@ struct State {
     envio: Option<Pending>,
     falhas: u32,
     espera_discord: u64,
-    bar: Option<BossBar>,
+    /// `Arc`: a barra muda (async) depois de soltar o estado.
+    bar: Option<Arc<BossBar>>,
     bar_players: Vec<String>,
     salvar: bool,
     /// Quem estava deitado no segundo anterior (aviso so de quem deitou agora).
     dormindo: Vec<String>,
     /// A regra de dormir ja foi posta neste boot.
     regra_dormir: bool,
+    /// Ponto do bau/meteorito ja conferido com o Claims (a pergunta e async, fora do estado) e
+    /// quando foi conferido.
+    livre: Option<((i32, i32), u64)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// O segundo anterior ainda esta rodando (ele espera comandos, premios e a barra).
+static RODANDO: AtomicBool = AtomicBool::new(false);
 
 /// Never blocks: WASM has one thread and Pumpkin calls handlers from inside host calls.
 fn try_lock() -> Option<std::sync::MutexGuard<'static, Option<State>>> {
@@ -63,6 +71,11 @@ fn try_lock() -> Option<std::sync::MutexGuard<'static, Option<State>>> {
     }
 }
 
+/// `f` com o estado; `None` se ocupado ou nao carregado.
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    try_lock().as_mut().and_then(|g| g.as_mut()).map(f)
+}
+
 /// O que se faz depois de soltar o estado (mensagens e premios).
 enum Efeito {
     Todos(String),
@@ -71,9 +84,11 @@ enum Efeito {
     Console(String),
     /// Item de premio: nome, item, quantidade.
     Dar(String, String, u32),
+    /// A barra do evento que acabou sai da tela.
+    TirarBarra(Arc<BossBar>),
 }
 
-fn aplicar(server: &Server, efeitos: Vec<Efeito>) {
+async fn aplicar(server: &Server, efeitos: Vec<Efeito>) {
     for e in efeitos {
         match e {
             Efeito::Todos(texto) => {
@@ -89,10 +104,11 @@ fn aplicar(server: &Server, efeitos: Vec<Efeito>) {
                     c::tell(&p, &format!("{P}{texto}"));
                 }
             }
-            Efeito::Console(cmd) => server.execute_command(&cmd, ServerSender::Console),
+            Efeito::Console(cmd) => server.execute_command(cmd, ServerSender::Console).await,
+            Efeito::TirarBarra(bar) => bar.remove_all().await,
             Efeito::Dar(nome, item, n) => match server.get_player_by_name(&nome) {
                 Some(p) => {
-                    c::game::give_game(&p, &item, n);
+                    c::game::give_game(&p, &item, n).await;
                 }
                 None => c::log_info(&format!("eventos: {nome} saiu antes de receber {n} {item}")),
             },
@@ -101,10 +117,10 @@ fn aplicar(server: &Server, efeitos: Vec<Efeito>) {
 }
 
 /// Paga o que der; devolve o que o Basics nao aceitou ainda (ocupado ou fora do ar).
-fn pagar(pendentes: Vec<Pagamento>) -> Vec<Pagamento> {
+async fn pagar(pendentes: Vec<Pagamento>) -> Vec<Pagamento> {
     let mut falta = vec![];
     for mut pg in pendentes {
-        if c::game::money::deposit(&pg.nome, pg.valor).is_some() {
+        if c::game::money::deposit(&pg.nome, pg.valor).await.is_some() {
             c::log_info(&format!("eventos: {} recebeu {} pilas", pg.nome, pg.valor));
             continue;
         }
@@ -245,28 +261,40 @@ fn comecar(st: &mut State, tipo: Tipo, agendado: bool, segundos: u64, teste: Opt
             }
         }
     }
-    st.bar = Some(nova_barra(tipo));
+    st.bar = Some(Arc::new(nova_barra(tipo)));
     st.bar_players.clear();
     st.estado.atual = Some(a);
     st.salvar = true;
 }
 
-/// Ponto do bau fora de terreno com dono (o Claims responde; sem resposta, vale o ponto).
+/// Ponto do bau: o ultimo conferido por `renovar_livre` se for recente, senao um sorteado.
 fn ponto_livre(st: &mut State) -> (i32, i32) {
-    let mut p = ponto_sorteado(&mut st.rng, st.cfg.centro, st.cfg.raio);
+    match st.livre.take() {
+        Some((p, em)) if c::now_secs() < em + 90 => p,
+        _ => ponto_sorteado(&mut st.rng, st.cfg.centro, st.cfg.raio),
+    }
+}
+
+/// Confere um ponto do bau fora de terreno com dono (o Claims responde; sem resposta, vale o
+/// ponto) e guarda para `ponto_livre`. Refeito a cada minuto: um terreno novo pode surgir ali.
+async fn renovar_livre() {
+    let agora = c::now_secs();
+    let Some(Some(mut p)) = with(|st| st.livre.is_none_or(|(_, em)| agora >= em + 60).then(|| ponto_sorteado(&mut st.rng, st.cfg.centro, st.cfg.raio))) else { return };
     for _ in 0..30 {
-        let dono = c::ipc("claims", &serde_json::json!({ "kind": "may", "player": "", "name": "", "world": OVERWORLD, "x": p.0, "z": p.1, "need": "build" }));
+        let dono = c::ipc("claims", &serde_json::json!({ "kind": "may", "player": "", "name": "", "world": OVERWORLD, "x": p.0, "z": p.1, "need": "build" })).await;
         if dono.is_none_or(|v| v.get("allowed").and_then(serde_json::Value::as_bool) != Some(false)) {
             break;
         }
-        p = ponto_sorteado(&mut st.rng, st.cfg.centro, st.cfg.raio);
+        let Some(q) = with(|st| ponto_sorteado(&mut st.rng, st.cfg.centro, st.cfg.raio)) else { return };
+        p = q;
     }
-    p
+    with(|st| st.livre = Some((p, agora)));
 }
 
 /// O que cada evento faz a cada segundo: pescaria conta peixes, primeiro a chegar olha quem
-/// chegou, o bau aparece quando o chunk carrega e as pistas melhoram.
-fn andar(st: &mut State, server: &Server, agora: u64, ef: &mut Vec<Efeito>) {
+/// chegou, o bau aparece quando o chunk carrega e as pistas melhoram. `admins`: quem online tem
+/// `eventos:admin` (perguntado antes de travar o estado).
+fn andar(st: &mut State, server: &Server, agora: u64, admins: &HashSet<String>, ef: &mut Vec<Efeito>) {
     let Some(a) = st.estado.atual.as_mut() else { return };
     let jogadores: Vec<Player> = online(server).into_iter().filter(|p| a.teste.as_ref().is_none_or(|t| *t == p.get_name())).collect();
     match a.tipo {
@@ -279,7 +307,7 @@ fn andar(st: &mut State, server: &Server, agora: u64, ef: &mut Vec<Efeito>) {
                     && agora_n > antes
                 {
                     a.placar.somar(&nome, (agora_n - antes) as u32);
-                    if p.has_permission(ADMIN) {
+                    if admins.contains(&nome) {
                         a.admins.insert(nome);
                     }
                     st.salvar = true;
@@ -293,7 +321,7 @@ fn andar(st: &mut State, server: &Server, agora: u64, ef: &mut Vec<Efeito>) {
                 matches!(p.get_gamemode(), GameMode::Survival | GameMode::Adventure) && p.get_world().get_dimension() == OVERWORLD && chegou((x, z), px, pz)
             });
             if let Some(p) = quem {
-                if p.has_permission(ADMIN) {
+                if admins.contains(&p.get_name()) {
                     a.admins.insert(p.get_name());
                 }
                 a.vencedor = Some(p.get_name());
@@ -336,6 +364,17 @@ fn andar(st: &mut State, server: &Server, agora: u64, ef: &mut Vec<Efeito>) {
                         ef.push(Efeito::Console(format!("execute in {OVERWORLD} run particle minecraft:end_rod {cx:.1} {cy:.1} {cz:.1} {sx:.1} {sy:.1} {sz:.1} 0.02 60 force {}", p.get_name())));
                     }
                 }
+                // Meteorito minerado inteiro: termina ja, com premio. So depois de alguem pontuar,
+                // para um chunk descarregado (lido como ar) nao encerrar o evento.
+                if let (Some((mx, mz, Some(my))), false) = (a.ponto, a.placar.top(1).is_empty())
+                    && let Some(w) = c::game::world_named(server, OVERWORLD)
+                {
+                    let sobrou = (-1..=1).any(|dx| (0..=2).any(|dy| (-1..=1).any(|dz| minerio(&w.get_block(pumpkin_plugin_api::common::BlockPos { x: mx + dx, y: my + dy, z: mz + dz }).name).is_some())));
+                    if !sobrou {
+                        a.fim = agora;
+                        st.salvar = true;
+                    }
+                }
             }
             let fase = fase_pista(a.inicio, a.fim, agora);
             if fase > a.fase {
@@ -356,12 +395,12 @@ fn nova_barra(tipo: Tipo) -> BossBar {
     BossBar::new(c::color(&format!("&6{}", tipo.nome())), BossBarColor::Yellow, BossBarDivision::NoDivision)
 }
 
-/// Fim do evento atual. `premiar` falso: cancelado por um admin.
-fn terminar(st: &mut State, server: &Server, premiar: bool, ef: &mut Vec<Efeito>) {
+/// Fim do evento atual. `premiar` falso: cancelado por um admin. `admins`: como em `andar`.
+fn terminar(st: &mut State, premiar: bool, admins: &HashSet<String>, ef: &mut Vec<Efeito>) {
     let Some(a) = st.estado.atual.take() else { return };
     st.salvar = true;
     if let Some(bar) = st.bar.take() {
-        bar.remove_all();
+        ef.push(Efeito::TirarBarra(bar));
     }
     st.bar_players.clear();
     let agora = c::now_secs();
@@ -412,7 +451,7 @@ fn terminar(st: &mut State, server: &Server, premiar: bool, ef: &mut Vec<Efeito>
         let mut linha = if *pontos > 0 { format!("{lugar} &f{nome} &7({pontos})") } else { format!("{lugar} &f{nome}") };
         let valor = premios.get(i).copied().unwrap_or(0.0);
         if valor > 0.0 && a.teste.is_none() {
-            let admin = a.admins.contains(nome) || server.get_player_by_name(nome).is_some_and(|p| p.has_permission(ADMIN));
+            let admin = a.admins.contains(nome) || admins.contains(nome);
             if admin && !st.cfg.premiar_admin {
                 linha.push_str(" &8(admin, sem premio)");
             } else if !a.agendado && !st.estado.contar_vitoria(nome, hoje, st.cfg.vitorias_relampago_por_dia) {
@@ -443,9 +482,31 @@ fn terminar(st: &mut State, server: &Server, premiar: bool, ef: &mut Vec<Efeito>
     }
 }
 
+/// O que mudar na barra, feito depois de soltar o estado (os metodos da barra sao async).
+struct Barra {
+    bar: Arc<BossBar>,
+    titulo: TextComponent,
+    vida: f32,
+    por: Vec<Player>,
+    tirar: Vec<Player>,
+}
+
+impl Barra {
+    async fn fazer(self) {
+        self.bar.set_title(self.titulo).await;
+        self.bar.set_health(self.vida).await;
+        for p in self.por {
+            self.bar.add_player(p).await;
+        }
+        for p in self.tirar {
+            self.bar.remove_player(p).await;
+        }
+    }
+}
+
 /// Barra com o nome e o tempo; aparece para todos (ou so para quem testa).
-fn barra(st: &mut State, server: &Server, agora: u64) {
-    let (Some(a), Some(bar)) = (&st.estado.atual, &st.bar) else { return };
+fn barra(st: &mut State, server: &Server, agora: u64) -> Option<Barra> {
+    let (Some(a), Some(bar)) = (&st.estado.atual, &st.bar) else { return None };
     let resta = a.fim.saturating_sub(agora);
     let total = (a.fim - a.inicio).max(1);
     let extra = match (a.tipo, &a.minerio) {
@@ -467,21 +528,15 @@ fn barra(st: &mut State, server: &Server, agora: u64) {
         }
         _ => String::new(),
     };
-    bar.set_title(c::color(&format!("&6{}{extra} &7- &f{:02}:{:02}", a.tipo.nome(), resta / 60, resta % 60)));
-    bar.set_health((resta as f32 / total as f32).clamp(0.0, 1.0));
+    let titulo = c::color(&format!("&6{}{extra} &7- &f{:02}:{:02}", a.tipo.nome(), resta / 60, resta % 60));
+    let vida = (resta as f32 / total as f32).clamp(0.0, 1.0);
     let quem: Vec<Player> = online(server).into_iter().filter(|p| a.teste.as_ref().is_none_or(|t| *t == p.get_name())).collect();
     let nomes: Vec<String> = quem.iter().map(Player::get_name).collect();
-    for p in quem {
-        if !st.bar_players.contains(&p.get_name()) {
-            bar.add_player(p);
-        }
-    }
-    for nome in st.bar_players.iter().filter(|n| !nomes.contains(n)) {
-        if let Some(p) = server.get_player_by_name(nome) {
-            bar.remove_player(p);
-        }
-    }
+    let por: Vec<Player> = quem.into_iter().filter(|p| !st.bar_players.contains(&p.get_name())).collect();
+    let tirar: Vec<Player> = st.bar_players.iter().filter(|n| !nomes.contains(n)).filter_map(|nome| server.get_player_by_name(nome)).collect();
+    let feito = Barra { bar: bar.clone(), titulo, vida, por, tirar };
     st.bar_players = nomes;
+    Some(feito)
 }
 
 /// Avisos e inicio dos agendados.
@@ -565,7 +620,26 @@ fn dormir(st: &mut State, server: &Server, ef: &mut Vec<Efeito>) {
     st.dormindo = deitados;
 }
 
-fn on_tick(server: Server) {
+async fn on_tick(server: Server) {
+    if RODANDO.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    segundo(server).await;
+    RODANDO.store(false, Ordering::Relaxed);
+}
+
+async fn segundo(server: Server) {
+    renovar_livre().await;
+    // Quem e admin, so com evento rolando (andar e terminar marcam; a pergunta e async)
+    let mut admins = HashSet::new();
+    if with(|st| st.estado.atual.is_some()).unwrap_or(false) {
+        for p in online(&server) {
+            if p.has_permission(ADMIN.into()).await {
+                admins.insert(p.get_name());
+            }
+        }
+    }
+    let mut mudar_barra = None;
     let efeitos = {
         let Some(mut guard) = try_lock() else { return };
         let Some(st) = guard.as_mut() else { return };
@@ -575,10 +649,10 @@ fn on_tick(server: Server) {
         dormir(st, &server, &mut ef);
         if let Some(a) = &st.estado.atual {
             if agora >= a.fim || a.vencedor.is_some() {
-                terminar(st, &server, true, &mut ef);
+                terminar(st, true, &admins, &mut ef);
             } else {
-                andar(st, &server, agora, &mut ef);
-                barra(st, &server, agora);
+                andar(st, &server, agora, &admins, &mut ef);
+                mudar_barra = barra(st, &server, agora);
             }
         }
         st.estado.limpar(agora);
@@ -595,49 +669,52 @@ fn on_tick(server: Server) {
         (ef, std::mem::take(&mut st.estado.pagar))
     };
     let (efeitos, pendentes) = efeitos;
-    aplicar(&server, efeitos);
+    if let Some(b) = mudar_barra {
+        b.fazer().await;
+    }
+    aplicar(&server, efeitos).await;
     if pendentes.is_empty() {
         return;
     }
     // Fora do estado: o Basics responde por IPC. O que sobrou volta para a fila e para o arquivo.
     // ponytail: se o servidor cair entre um deposito aceito e o save abaixo, aquele premio e pago
     // de novo ao ligar; resolver com uma chave por pagamento guardada no Basics se acontecer.
-    let falta = pagar(pendentes);
+    let falta = pagar(pendentes).await;
     if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
         st.estado.pagar.splice(0..0, falta);
         c::save_json("estado.json", &st.estado);
     }
 }
 
-type Data<E> = <E as FromIntoEvent>::Data;
-
 /// Basics cancela o evento de chat para mandar a linha ele mesmo, entao `cancelled` nao diz se
 /// a mensagem apareceu. Mutado nao vale: pergunta ao Basics, e sem resposta conta como mutado
 /// (quem acertou responde de novo). ponytail: outro filtro que cancele (chatguard, script) nao e
 /// visto; ver quando houver um instalado.
-fn mutado(nome: &str) -> bool {
+async fn mutado(nome: &str) -> bool {
     c::ipc("basics", &serde_json::json!({ "kind": "placeholder", "params": "muted", "player": nome }))
+        .await
         .is_none_or(|v| v.get("value").and_then(serde_json::Value::as_str) != Some("no"))
 }
 
 struct OnChat;
 impl EventHandler<PlayerChatEvent> for OnChat {
-    fn handle(&self, _server: Server, e: Data<PlayerChatEvent>) -> Data<PlayerChatEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerChatEvent>) {
+        let Ok(e) = ev.get() else { return };
         if c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
         let nome = e.player.get_name();
         let acertou = {
-            let Some(mut g) = try_lock() else { return e };
-            let Some(st) = g.as_mut() else { return e };
+            let Some(mut g) = try_lock() else { return };
+            let Some(st) = g.as_mut() else { return };
             st.estado.atual.as_ref().is_some_and(|a| {
                 a.tipo == Tipo::CorridaChat && a.vencedor.is_none() && a.teste.as_ref().is_none_or(|t| *t == nome) && a.desafio.as_ref().is_some_and(|d| d.acertou(&e.message))
             })
         };
-        if !acertou || mutado(&nome) {
-            return e;
+        if !acertou || mutado(&nome).await {
+            return;
         }
-        let admin = e.player.has_permission(ADMIN);
+        let admin = e.player.has_permission(ADMIN.into()).await;
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut())
             && let Some(a) = st.estado.atual.as_mut().filter(|a| a.tipo == Tipo::CorridaChat && a.vencedor.is_none())
         {
@@ -647,7 +724,6 @@ impl EventHandler<PlayerChatEvent> for OnChat {
             a.vencedor = Some(nome);
             st.salvar = true;
         }
-        e
     }
 }
 
@@ -656,26 +732,30 @@ impl EventHandler<PlayerChatEvent> for OnChat {
 /// consultar o BlockLog se alguem explorar isso.
 struct OnPlace;
 impl EventHandler<BlockPlaceEvent> for OnPlace {
-    fn handle(&self, _server: Server, e: Data<BlockPlaceEvent>) -> Data<BlockPlaceEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockPlaceEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled || minerio(&e.block_placed).is_none() {
-            return e;
+            return;
         }
         let onde = lugar(&e.player.get_world().get_dimension(), e.block_pos.x, e.block_pos.y, e.block_pos.z);
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             st.salvar |= st.estado.colocados.insert(onde);
         }
-        e
     }
 }
 
 /// O bau perdido foi achado neste bloco? Marca o vencedor (o bau nao abre nem quebra: o
 /// premio vai direto para quem achou).
-fn achou_bau(p: &Player, x: i32, y: i32, z: i32) -> bool {
+async fn achou_bau(p: &Player, x: i32, y: i32, z: i32) -> bool {
     if p.get_world().get_dimension() != OVERWORLD || !matches!(p.get_gamemode(), GameMode::Survival | GameMode::Adventure) {
         return false;
     }
     let nome = p.get_name();
-    let admin = p.has_permission(ADMIN);
+    // So pergunta (async) com um bau perdido rolando
+    if !with(|st| st.estado.atual.as_ref().is_some_and(|a| a.tipo == Tipo::BauPerdido)).unwrap_or(false) {
+        return false;
+    }
+    let admin = p.has_permission(ADMIN.into()).await;
     let Some(mut g) = try_lock() else { return false };
     let Some(st) = g.as_mut() else { return false };
     let Some(a) = st.estado.atual.as_mut() else { return false };
@@ -692,37 +772,43 @@ fn achou_bau(p: &Player, x: i32, y: i32, z: i32) -> bool {
 
 struct OnInteract;
 impl EventHandler<PlayerInteractEvent> for OnInteract {
-    fn handle(&self, _server: Server, mut e: Data<PlayerInteractEvent>) -> Data<PlayerInteractEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerInteractEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled || !matches!(e.action, InteractAction::RightClickBlock) || c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
         if let Some(b) = e.clicked_pos.as_ref()
-            && achou_bau(&e.player, b.x, b.y, b.z)
+            && achou_bau(&e.player, b.x, b.y, b.z).await
         {
-            e.cancelled = true;
+            // Handler que nao bloqueia: o host ignora (era assim na v0.1 tambem)
+            let _ = ev.update(|e| e.cancelled = true);
         }
-        e
     }
 }
 
 struct OnBreak;
 impl EventHandler<BlockBreakEvent> for OnBreak {
-    fn handle(&self, _server: Server, mut e: Data<BlockBreakEvent>) -> Data<BlockBreakEvent> {
-        let Some(p) = &e.player else { return e };
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockBreakEvent>) {
+        let Ok(e) = ev.get() else { return };
+        let Some(p) = &e.player else { return };
         if e.cancelled {
-            return e;
+            return;
         }
-        if achou_bau(p, e.block_pos.x, e.block_pos.y, e.block_pos.z) {
-            e.cancelled = true;
-            return e;
+        if achou_bau(p, e.block_pos.x, e.block_pos.y, e.block_pos.z).await {
+            // Handler que nao bloqueia: o host ignora (era assim na v0.1 tambem)
+            let _ = ev.update(|e| e.cancelled = true);
+            return;
         }
-        let Some(m) = minerio(&e.block) else { return e };
+        let Some(m) = minerio(&e.block) else { return };
         let onde = lugar(&p.get_world().get_dimension(), e.block_pos.x, e.block_pos.y, e.block_pos.z);
         let sobrevivencia = matches!(p.get_gamemode(), GameMode::Survival);
         let ferramenta = p.get_inventory().get_item_in_hand(Hand::Right);
-        let silk = ferramenta.as_ref().is_some_and(|t| t.get_enchantments().iter().any(|x| matches!(x.enchantment, Enchantment::SilkTouch)));
-        let serve = picareta_serve(&m, &ferramenta.as_ref().map(c::game::kind_of).unwrap_or_default());
-        let admin = p.has_permission(ADMIN);
+        let (silk, tipo_ferramenta) = match &ferramenta {
+            Some(t) => (t.get_enchantments().await.iter().any(|x| matches!(x.enchantment, Enchantment::SilkTouch)), c::game::kind_of(t).await),
+            None => (false, String::new()),
+        };
+        let serve = picareta_serve(&m, &tipo_ferramenta);
+        let admin = p.has_permission(ADMIN.into()).await;
         let nome = p.get_name();
         let mut dar = None;
         let mut barra_txt = None;
@@ -730,14 +816,14 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
             // Colocado por alguem: sai da lista e nao conta
             if st.estado.colocados.remove(&onde) {
                 st.salvar = true;
-                return e;
+                return;
             }
-            let Some(a) = st.estado.atual.as_mut() else { return e };
+            let Some(a) = st.estado.atual.as_mut() else { return };
             if !sobrevivencia || !serve || a.teste.as_ref().is_some_and(|t| *t != nome) {
-                return e;
+                return;
             }
             if silk {
-                return e;
+                return;
             }
             if admin {
                 a.admins.insert(nome.clone());
@@ -763,12 +849,11 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
             }
         }
         if let Some(item) = dar {
-            c::game::give_game(p, &item, 1);
+            c::game::give_game(p, &item, 1).await;
         }
         if let Some(t) = barra_txt {
             c::action_bar(p, &t);
         }
-        e
     }
 }
 
@@ -817,36 +902,53 @@ fn info(st: &State, quem: Option<&str>) -> Vec<String> {
     v
 }
 
-/// Encomenda: tira o pedido da mao de quem entregou e marca o vencedor.
-fn entregar(st: &mut State, sender: &CommandSender) -> Vec<String> {
+/// Encomenda: tira o pedido da mao de quem entregou e marca o vencedor. O estado fica solto
+/// enquanto olha a mao (async); o vencedor e marcado antes de tirar os itens, entao duas entregas
+/// ao mesmo tempo dao um vencedor so.
+async fn entregar(sender: &CommandSender) -> Vec<String> {
     let Some(p) = c::sender_player(sender) else { return vec!["&cUse dentro do jogo.".into()] };
     let nome = p.get_name();
-    let Some(a) = st.estado.atual.as_mut().filter(|a| a.tipo == Tipo::Encomenda && a.vencedor.is_none() && a.teste.as_ref().is_none_or(|t| *t == nome)) else {
+    let aberta = |st: &State| st.estado.atual.as_ref().filter(|a| a.tipo == Tipo::Encomenda && a.vencedor.is_none() && a.teste.as_ref().is_none_or(|t| *t == nome)).map(|a| a.pedido.clone());
+    let Some(agora) = with(|st| aberta(st)) else { return vec![] };
+    let Some(pedido) = agora else {
         return vec!["&7Nenhuma encomenda aberta agora.".into()];
     };
-    let Some(pd) = a.pedido.clone() else { return vec![] };
+    let Some(pd) = pedido else { return vec![] };
     if !matches!(p.get_gamemode(), GameMode::Survival | GameMode::Adventure) {
         return vec!["&cSo vale no modo sobrevivencia.".into()];
     }
     let inv = p.get_inventory();
-    let mao = inv.get_item_in_hand(Hand::Right);
-    let certo = mao.filter(|s| names::bare(&c::game::kind_of(s)) == names::bare(&pd.item) && c::game::is_plain(s));
+    let certo = match inv.get_item_in_hand(Hand::Right) {
+        Some(s) if names::bare(&c::game::kind_of(&s).await) == names::bare(&pd.item) && c::game::is_plain(&s).await => Some(s),
+        _ => None,
+    };
     let Some(stack) = certo else { return vec![format!("&cSegure &f{} {} &cna mao.", pd.quantidade, pd.nome)] };
-    let n = u32::from(stack.get_count());
+    let n = u32::from(stack.get_count().await);
     if n < pd.quantidade {
         return vec![format!("&cFaltam {} (voce tem {n}).", pd.quantidade - n)];
     }
+    let admin = p.has_permission(ADMIN.into()).await;
+    let ganhou = with(|st| {
+        if aberta(st) != Some(Some(pd.clone())) {
+            return false;
+        }
+        let Some(a) = st.estado.atual.as_mut() else { return false };
+        if admin {
+            a.admins.insert(nome.clone());
+        }
+        a.vencedor = Some(nome.clone());
+        st.salvar = true;
+        true
+    });
+    if ganhou != Some(true) {
+        return vec!["&7Nenhuma encomenda aberta agora.".into()];
+    }
     if n > pd.quantidade {
-        stack.set_count((n - pd.quantidade) as u8);
-        inv.set_item_in_hand(Hand::Right, Some(stack));
+        stack.set_count((n - pd.quantidade) as u8).await;
+        inv.set_item_in_hand(Hand::Right, Some(stack)).await;
     } else {
-        inv.set_item_in_hand(Hand::Right, None);
+        inv.set_item_in_hand(Hand::Right, None).await;
     }
-    if p.has_permission(ADMIN) {
-        a.admins.insert(nome.clone());
-    }
-    a.vencedor = Some(nome);
-    st.salvar = true;
     vec!["&aEncomenda entregue!".into()]
 }
 
@@ -863,10 +965,10 @@ fn ajuda_admin() -> Vec<String> {
     ]
 }
 
-fn run(st: &mut State, server: &Server, sender: &CommandSender, w: &[String], ef: &mut Vec<Efeito>) -> Vec<String> {
+/// `admin`: perguntado antes de travar o estado. `entregar` e async e fica no `Cmd`.
+fn run(st: &mut State, sender: &CommandSender, admin: bool, w: &[String], ef: &mut Vec<Efeito>) -> Vec<String> {
     let jogador = c::sender_player(sender).map(|p| p.get_name());
     let sub = w.first().map(|s| s.to_lowercase());
-    let admin = c::has_perm(sender, ADMIN);
     let tipo_min = |w: &[String]| -> Result<(Tipo, u32), String> {
         let t = w.get(1).and_then(|s| Tipo::de(&s.to_lowercase())).ok_or_else(|| format!("&cTipo? {}", Tipo::TODOS.map(Tipo::id).join(", ")))?;
         let m = w.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -874,7 +976,6 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, w: &[String], ef
     };
     match sub.as_deref() {
         None | Some("info" | "agenda") => info(st, jogador.as_deref()),
-        Some("entregar") => entregar(st, sender),
         Some(_) if !admin => info(st, jogador.as_deref()),
         Some(s @ ("iniciar" | "testar")) => {
             if let Some(a) = &st.estado.atual {
@@ -897,7 +998,7 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, w: &[String], ef
             if st.estado.atual.is_none() {
                 return vec!["&7Nenhum evento rolando.".into()];
             }
-            terminar(st, server, false, ef);
+            terminar(st, false, &HashSet::new(), ef);
             vec!["&7Cancelado, sem premio.".into()]
         }
         Some("sortear") => {
@@ -931,18 +1032,25 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, w: &[String], ef
 
 struct Cmd;
 impl CommandHandler for Cmd {
-    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let w = c::words(&args, "args");
+        let sub = w.first().map(|s| s.to_lowercase());
+        let admin = c::has_perm(&sender, ADMIN).await;
         let mut ef = vec![];
-        let linhas = {
+        let linhas = if sub.as_deref() == Some("entregar") {
+            entregar(&sender).await
+        } else {
+            if admin && matches!(sub.as_deref(), Some("iniciar" | "testar")) {
+                renovar_livre().await;
+            }
             let Some(mut guard) = try_lock() else { return Ok(0) };
             let Some(st) = guard.as_mut() else { return Ok(0) };
-            run(st, &server, &sender, &w, &mut ef)
+            run(st, &sender, admin, &w, &mut ef)
         };
         for l in linhas {
             c::reply(&sender, &format!("{P}{l}"));
         }
-        aplicar(&server, ef);
+        aplicar(&server, ef).await;
         Ok(1)
     }
 }
@@ -1001,7 +1109,7 @@ impl Plugin for Eventos {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<(), String> {
+    async fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         let _ = std::fs::create_dir_all(c::data_path(""));
         let _ = context.register_permission(&Permission { node: "eventos:usar".into(), description: "Ver os eventos".into(), default: PermissionDefault::Allow, children: vec![] });
@@ -1024,6 +1132,7 @@ impl Plugin for Eventos {
             salvar: false,
             dormindo: vec![],
             regra_dormir: false,
+            livre: None,
             cfg,
         };
         // Ligando: nada de relampago logo de cara (um proximo salvo que ainda nao venceu vale)
@@ -1033,25 +1142,25 @@ impl Plugin for Eventos {
         // Evento que estava rolando continua (ou termina no primeiro segundo, se ja passou da hora)
         if let Some(a) = &st.estado.atual {
             c::log_info(&format!("eventos: continuando {} depois do reinicio", a.tipo.nome()));
-            st.bar = Some(nova_barra(a.tipo));
+            st.bar = Some(Arc::new(nova_barra(a.tipo)));
         }
         *STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(st);
         // No `.suggest()`: Pumpkin 0.2.2 panics when a console that is a TTY asks a WASM plugin for suggestions
         let cmd = Command::new(&["evento".to_owned(), "eventos".to_owned()], "Eventos do servidor")
             .execute(Cmd)
             .then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Cmd));
-        context.register_command(cmd, "eventos:usar");
-        context.register_event_handler(OnChat, EventPriority::Lowest, false)?;
-        context.register_event_handler(OnBreak, EventPriority::Lowest, false)?;
-        context.register_event_handler(OnPlace, EventPriority::Lowest, false)?;
-        context.register_event_handler(OnInteract, EventPriority::Lowest, false)?;
-        context.schedule_repeating_task(20, 20, on_tick);
+        context.register_command(cmd, "eventos:usar".into()).await;
+        context.register_event_handler(OnChat, EventPriority::Lowest, false);
+        context.register_event_handler(OnBreak, EventPriority::Lowest, false);
+        context.register_event_handler(OnPlace, EventPriority::Lowest, false);
+        context.register_event_handler(OnInteract, EventPriority::Lowest, false);
+        schedule_repeating_task(20, 20, on_tick);
         c::mark_running(VERSION);
         Ok(())
     }
 
     /// Outros plugins nossos (clans, guerra) usam o webhook daqui: `{"kind":"discord","texto":...}`.
-    fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
+    async fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
         let v: serde_json::Value = serde_json::from_slice(&message).map_err(|e| e.to_string())?;
         if v.get("kind").and_then(serde_json::Value::as_str) != Some("discord") {
             return Err("kind desconhecido".into());
@@ -1066,12 +1175,13 @@ impl Plugin for Eventos {
         Ok(b"{\"ok\":true}".to_vec())
     }
 
-    fn on_unload(&self, _context: Context) -> Result<(), String> {
-        if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
-            if let Some(bar) = st.bar.take() {
-                bar.remove_all();
-            }
+    async fn on_unload(&self, _context: Context) -> Result<(), String> {
+        let bar = with(|st| {
             c::save_json("estado.json", &st.estado);
+            st.bar.take()
+        });
+        if let Some(Some(bar)) = bar {
+            bar.remove_all().await;
         }
         c::mark_stopped();
         Ok(())
