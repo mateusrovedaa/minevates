@@ -11,7 +11,7 @@ use pumpkin_plugin_api::command::{
 use pumpkin_plugin_api::commands::{CommandHandler, CommandSuggestionHandler};
 use pumpkin_plugin_api::common::GameMode;
 use pumpkin_plugin_api::events::{
-    EventHandler, EventPriority, FromIntoEvent, InventoryClickEvent, InventoryCloseEvent, PlayerChatEvent, PlayerCommandSendEvent,
+    EventHandler, EventPriority, EventRef, InventoryClickEvent, InventoryCloseEvent, PlayerChatEvent, PlayerCommandPreprocessEvent,
     PlayerDeathEvent, PlayerJoinEvent, PlayerLeaveEvent, PlayerRespawnEvent, PlayerTeleportEvent,
     EntityDamageByEntityEvent, EntityDamageEvent,
 };
@@ -232,6 +232,11 @@ pub(crate) struct State {
     pub announced: HashSet<String>,
     pub bar: Option<plus::Bar>,
     pub holos: store::Holos,
+    /// Teleports we queued, by player: where to. `OnTeleport` skips them (see `tp_later`).
+    pub own_tp: HashMap<String, (f64, f64, f64)>,
+    /// When we last opened a window for each player: the close the server fires for the window
+    /// that was there before is not the player closing ours.
+    pub opened: HashMap<String, Instant>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -368,12 +373,15 @@ pub(crate) fn find_player(server: &Server, name: &str) -> Option<Player> {
     (matches.len() == 1).then(|| matches.remove(0))
 }
 
+// Permission checks stay synchronous with `block_on`: they are asked deep inside code that holds
+// the state. `block_on` blocks the whole plugin (no other callback of ours runs meanwhile, so the
+// held state is no problem) and the check only reaches the Perms plugin, never us.
 pub(crate) fn perm(sender: &CommandSender, node: &str) -> bool {
-    c::has_perm(sender, &format!("{NS}:{node}"))
+    c::block_on(c::has_perm(sender, &format!("{NS}:{node}")))
 }
 
 pub(crate) fn player_perm(p: &Player, node: &str) -> bool {
-    p.has_permission(&format!("{NS}:{node}"))
+    c::block_on(p.has_permission(format!("{NS}:{node}")))
 }
 
 /// Nodes made from names in config files (`warp.<name>`, `kit.<name>`) are not registered, so
@@ -400,9 +408,17 @@ pub(crate) fn teleport_now(st: &mut State, server: &Server, p: &Player, to: &Loc
         st.data(p).back = Some(here);
     }
     st.dirty.insert(k.clone());
-    p.teleport_world(world, (to.x, to.y, to.z), Some(to.yaw), Some(to.pitch));
+    drop(world);
+    tp_later(st, p, &to.dim, (to.x, to.y, to.z), Some((to.yaw, to.pitch)));
     st.last_tp.insert(k, Instant::now());
     true
+}
+
+/// Queue a teleport for after the state is released (it fires our own `PlayerTeleportEvent`), and
+/// remember it so that handler leaves it alone, as it did when the teleport ran under the state.
+pub(crate) fn tp_later(st: &mut State, p: &Player, dim: &str, pos: (f64, f64, f64), rot: Option<(f32, f32)>) {
+    st.own_tp.insert(key(&p.get_id()), pos);
+    plus::after(plus::After::Tp { who: p.get_id(), dim: dim.to_owned(), pos, rot });
 }
 
 /// Take a teleport price from the player. False (and a message) when they cannot pay.
@@ -883,7 +899,8 @@ fn run(name: &str, sender: &CommandSender, server: &Server, w: &[String]) -> Vec
             if msg.is_empty() {
                 return say("usage", &[("arg", "/p <mensagem>".into())]);
             }
-            more::local_chat(st, server, &p, &msg);
+            // Sent once the state is free: the chat asks other plugins (ChatGuard, Clans)
+            plus::after(plus::After::Say { who: p.get_id(), msg, local: true });
             Vec::new()
         }
         "broadcast" => {
@@ -934,7 +951,7 @@ fn run(name: &str, sender: &CommandSender, server: &Server, w: &[String]) -> Vec
             if name == "heal" {
                 p.set_health(p.get_max_health());
             }
-            p.set_food_level(20);
+            c::block_on(p.set_food_level(20));
             p.set_saturation(if name == "heal" { 5.0 } else { 10.0 });
             say(if name == "heal" { "healed" } else { "fed" }, &[("name", p.get_name())])
         }
@@ -951,7 +968,7 @@ fn run(name: &str, sender: &CommandSender, server: &Server, w: &[String]) -> Vec
                 Ok(p) => p,
                 Err(e) => return e,
             };
-            p.set_gamemode(mode);
+            c::block_on(p.set_gamemode(mode));
             say("gamemode", &[("name", p.get_name()), ("mode", gm_name(mode).into())])
         }
         "speed" => {
@@ -1143,14 +1160,14 @@ struct Cmd(&'static str);
 struct AliasCmd;
 
 impl CommandHandler for AliasCmd {
-    fn handle(&self, _sender: CommandSender, _server: Server, _args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, _sender: CommandSender, _server: Server, _args: ConsumedArgs) -> Result<i32, CommandError> {
         Ok(0)
     }
 }
 
 impl CommandHandler for Cmd {
-    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
-        if !perm(&sender, &format!("command.{}", self.0)) {
+    async fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+        if !c::has_perm(&sender, &format!("{NS}:command.{}", self.0)).await {
             c::reply(&sender, &fmt(lang_now(), "no_perm", &[]));
             return Ok(0);
         }
@@ -1158,8 +1175,8 @@ impl CommandHandler for Cmd {
         for line in run(self.0, &sender, &server, &w) {
             c::reply(&sender, &line);
         }
-        // Commands that had to wait for the state to be free (/sudo)
-        plus::run_after(&server);
+        // Work that had to wait for the state to be free (teleports, windows, /sudo, /p)
+        plus::run_after(&server).await;
         Ok(1)
     }
 }
@@ -1173,7 +1190,7 @@ const SUGGEST_ARGS: bool = false;
 struct Sug(&'static str);
 
 impl CommandSuggestionHandler for Sug {
-    fn suggest(&self, sender: CommandSender, server: Server, request: SuggestionRequest) -> CommandSuggestions {
+    async fn suggest(&self, sender: CommandSender, server: Server, request: SuggestionRequest) -> CommandSuggestions {
         let typed = c::typed_words(&request);
         let players = || server.get_all_players().iter().map(Player::get_name).collect::<Vec<_>>();
         let list: Vec<String> = match (self.0, typed.len()) {
@@ -1202,11 +1219,10 @@ impl CommandSuggestionHandler for Sug {
     }
 }
 
-type Data<E> = <E as FromIntoEvent>::Data;
-
 struct OnJoin;
 impl EventHandler<PlayerJoinEvent> for OnJoin {
-    fn handle(&self, server: Server, e: Data<PlayerJoinEvent>) -> Data<PlayerJoinEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, PlayerJoinEvent>) {
+        let Ok(e) = ev.get() else { return };
         // A missed join (state busy) only delays rank, name and mail notice until the next join
         let p = &e.player;
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
@@ -1235,13 +1251,13 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
             // Motd, mail notice, spawn teleport, join line and AFK clock wait for `plus::tick_joining`
             plus::on_join(st, p, first);
         }
-        e
     }
 }
 
 struct OnLeave;
 impl EventHandler<PlayerLeaveEvent> for OnLeave {
-    fn handle(&self, server: Server, e: Data<PlayerLeaveEvent>) -> Data<PlayerLeaveEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, PlayerLeaveEvent>) {
+        let Ok(e) = ev.get() else { return };
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             let k = key(&e.player.get_id());
             st.pending.remove(&k);
@@ -1250,6 +1266,8 @@ impl EventHandler<PlayerLeaveEvent> for OnLeave {
             plus::on_leave(st, &server, &e.player);
             more::on_leave(st, &e.player);
             st.tp_guard.remove(&k);
+            st.own_tp.remove(&k);
+            st.opened.remove(&k);
             st.reply.remove(&k);
             st.burst.remove(&k);
             st.tpa_last.remove(&k);
@@ -1259,13 +1277,13 @@ impl EventHandler<PlayerLeaveEvent> for OnLeave {
             st.dirty.remove(&k);
             st.save(&k);
         }
-        e
     }
 }
 
 struct OnDeath;
 impl EventHandler<PlayerDeathEvent> for OnDeath {
-    fn handle(&self, _server: Server, e: Data<PlayerDeathEvent>) -> Data<PlayerDeathEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerDeathEvent>) {
+        let Ok(e) = ev.get() else { return };
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             // MINEVATES PATCH: dying ends the combat tag
             st.combat.remove(&key(&e.player.get_id()));
@@ -1276,13 +1294,13 @@ impl EventHandler<PlayerDeathEvent> for OnDeath {
                 st.dirty.insert(k);
             }
         }
-        e
     }
 }
 
 struct OnRespawn;
 impl EventHandler<PlayerRespawnEvent> for OnRespawn {
-    fn handle(&self, server: Server, mut e: Data<PlayerRespawnEvent>) -> Data<PlayerRespawnEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, PlayerRespawnEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         if let Some(st) = try_lock().as_ref().and_then(|g| g.as_ref()) {
             if let (true, Some(s)) = (st.cfg.respawn_at_spawn, &st.spawn) {
                 if let Some(w) = world_of(&server, &s.dim) {
@@ -1290,18 +1308,27 @@ impl EventHandler<PlayerRespawnEvent> for OnRespawn {
                     e.position = (s.x, s.y, s.z);
                     e.yaw = s.yaw;
                     e.pitch = s.pitch;
+                    let _ = ev.set(e);
                 }
             }
         }
-        e
     }
 }
 
 struct OnTeleport;
 impl EventHandler<PlayerTeleportEvent> for OnTeleport {
-    fn handle(&self, _server: Server, e: Data<PlayerTeleportEvent>) -> Data<PlayerTeleportEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerTeleportEvent>) {
+        let Ok(e) = ev.get() else { return };
         // Vanilla /tp and other plugins: remember the origin for /back
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
+            // Ours (see `tp_later`): it already did what this would
+            let own = key(&e.player.get_id());
+            if let Some((a, b, cz)) = st.own_tp.remove(&own) {
+                let (tx, ty, tz) = e.to_position;
+                if (a - tx).powi(2) + (b - ty).powi(2) + (cz - tz).powi(2) <= 1.0 {
+                    return;
+                }
+            }
             let (x, y, z) = e.from_position;
             let moved = {
                 let (a, b, cz) = e.to_position;
@@ -1315,78 +1342,80 @@ impl EventHandler<PlayerTeleportEvent> for OnTeleport {
                 st.dirty.insert(k);
             }
         }
-        e
     }
 }
 
 struct OnChat;
 impl EventHandler<PlayerChatEvent> for OnChat {
-    fn handle(&self, server: Server, mut e: Data<PlayerChatEvent>) -> Data<PlayerChatEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, PlayerChatEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         // Cancelled by a plugin that ran before us (a login gate, a script, a filter): not ours to send
         if e.cancelled {
-            return e;
+            return;
         }
-        if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
-            if more::on_chat(st, &server, &e.player, &e.message) {
-                e.cancelled = true;
-            }
+        if more::on_chat(&server, &e.player, &e.message).await {
+            e.cancelled = true;
+            let _ = ev.set(e);
         }
-        e
     }
 }
 
 struct OnClick;
 impl EventHandler<InventoryClickEvent> for OnClick {
-    fn handle(&self, _server: Server, mut e: Data<InventoryClickEvent>) -> Data<InventoryClickEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, InventoryClickEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         if e.cancelled || c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             if !st.wins.is_empty() && gui::on_click(st, &e.player, e.window_type, e.raw_slot, &e.click_type) {
                 e.cancelled = true;
+                let _ = ev.set(e);
             }
         }
-        e
     }
 }
 
 struct OnClose;
 impl EventHandler<InventoryCloseEvent> for OnClose {
-    fn handle(&self, server: Server, e: Data<InventoryCloseEvent>) -> Data<InventoryCloseEvent> {
-        // Busy = we are opening a window ourselves; that code has ended the old one already
+    async fn handle(&self, server: Server, ev: EventRef<'_, InventoryCloseEvent>) {
+        let Ok(e) = ev.get() else { return };
+        // Busy, or a window of ours just opened: the server closing the window that was there
+        // before. The code that opened ours has ended the old one already.
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
-            if !st.wins.is_empty() {
+            let opening = st.opened.get(&key(&e.player.get_id())).is_some_and(|t| t.elapsed().as_millis() < 500);
+            if !st.wins.is_empty() && !opening {
                 gui::on_close(st, &server, &e.player);
             }
         }
-        e
     }
 }
 
 /// Own command names from `[aliases]`: the text of the command is replaced before the server looks
 /// it up, so nothing has to be registered.
 struct OnCommandSend;
-impl EventHandler<PlayerCommandSendEvent> for OnCommandSend {
-    fn handle(&self, _server: Server, mut e: Data<PlayerCommandSendEvent>) -> Data<PlayerCommandSendEvent> {
+impl EventHandler<PlayerCommandPreprocessEvent> for OnCommandSend {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerCommandPreprocessEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         // A player at the login prompt types a password: never touch that line
         if e.cancelled || c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
         if let Some(st) = try_lock().as_ref().and_then(|g| g.as_ref()) {
             if !st.aliases.is_empty() {
                 if let Some(real) = store::expand_alias(&st.aliases, &e.command) {
                     e.command = real;
+                    let _ = ev.set(e);
                 }
             }
         }
-        e
     }
 }
 
 /// Every 2 server ticks. Skips a round when a command is running (never blocks: WASM has one thread).
-fn on_tick(server: Server) {
+async fn on_tick(server: Server) {
     tick_state(&server);
-    plus::run_after(&server);
+    plus::run_after(&server).await;
 }
 
 fn tick_state(server: &Server) {
@@ -1431,9 +1460,10 @@ fn combat_msg(left: u64) -> String {
 /// MINEVATES PATCH: a PvP hit tags both players for `combat-tag-seconds`.
 struct OnPvp;
 impl EventHandler<EntityDamageByEntityEvent> for OnPvp {
-    fn handle(&self, server: Server, e: Data<EntityDamageByEntityEvent>) -> Data<EntityDamageByEntityEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, EntityDamageByEntityEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         let players = server.get_all_players();
         let victim = players.iter().find(|p| p.as_entity().get_id() as i32 == e.entity_id);
@@ -1450,7 +1480,6 @@ impl EventHandler<EntityDamageByEntityEvent> for OnPvp {
                 }
             }
         }
-        e
     }
 }
 
@@ -1458,18 +1487,19 @@ impl EventHandler<EntityDamageByEntityEvent> for OnPvp {
 /// alone did not stop the fall damage on landing. No fall damage during an /rtp or its 5 s after.
 struct OnRtpFall;
 impl EventHandler<EntityDamageEvent> for OnRtpFall {
-    fn handle(&self, server: Server, mut e: Data<EntityDamageEvent>) -> Data<EntityDamageEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, EntityDamageEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         if e.cancelled || !matches!(e.damage_type, pumpkin_plugin_api::DamageType::Fall) {
-            return e;
+            return;
         }
-        let Some(p) = server.get_all_players().into_iter().find(|p| p.as_entity().get_id() as i32 == e.entity_id) else { return e };
+        let Some(p) = server.get_all_players().into_iter().find(|p| p.as_entity().get_id() as i32 == e.entity_id) else { return };
         let k = key(&p.get_id());
         if let Some(st) = try_lock().as_ref().and_then(|g| g.as_ref()) {
             if st.rtp.contains_key(&k) || st.protect.contains_key(&k) {
                 e.cancelled = true;
+                let _ = ev.set(e);
             }
         }
-        e
     }
 }
 
@@ -1529,7 +1559,7 @@ impl Plugin for Basics {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<(), String> {
+    async fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         let mut st = State {
             cfg: store::with_currency_format(c::load_config("config.toml")),
@@ -1563,6 +1593,8 @@ impl Plugin for Basics {
             announced: HashSet::new(),
             bar: None,
             holos: holo::load(),
+            own_tp: HashMap::new(),
+            opened: HashMap::new(),
             players: HashMap::new(),
             warps: BTreeMap::new(),
             spawn: None,
@@ -1611,7 +1643,7 @@ impl Plugin for Basics {
                 args = args.suggest(Sug(name));
             }
             let cmd = Command::new(&names.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(), "Basics").execute(Cmd(name)).then(args);
-            context.register_command(cmd, &format!("{NS}:command.{name}"));
+            context.register_command(cmd, format!("{NS}:command.{name}")).await;
         }
         // MINEVATES PATCH: register the `[aliases]` names too, so the client knows them and does not
         // paint `/tutorial` red while it is typed. A player's alias is rewritten before lookup
@@ -1620,19 +1652,19 @@ impl Plugin for Basics {
         reg(format!("{NS}:alias"), PermissionDefault::Allow);
         for name in alias_names {
             let args = CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(AliasCmd);
-            context.register_command(Command::new(&[name], "Basics").execute(AliasCmd).then(args), &format!("{NS}:alias"));
+            context.register_command(Command::new(&[name], "Basics").execute(AliasCmd).then(args), format!("{NS}:alias")).await;
         }
-        context.register_event_handler(OnJoin, EventPriority::Normal, false)?;
-        context.register_event_handler(OnLeave, EventPriority::Normal, false)?;
-        context.register_event_handler(OnDeath, EventPriority::Lowest, false)?;
-        context.register_event_handler(OnRespawn, EventPriority::Normal, true)?;
-        context.register_event_handler(OnTeleport, EventPriority::Lowest, false)?;
-        context.register_event_handler(OnPvp, EventPriority::Highest, false)?;
-        context.register_event_handler(OnRtpFall, EventPriority::Normal, true)?;
-        context.register_event_handler(OnChat, EventPriority::Normal, true)?;
-        context.register_event_handler(OnClick, EventPriority::Normal, true)?;
-        context.register_event_handler(OnClose, EventPriority::Normal, true)?;
-        context.register_event_handler(OnCommandSend, EventPriority::Normal, true)?;
+        context.register_event_handler(OnJoin, EventPriority::Normal, false);
+        context.register_event_handler(OnLeave, EventPriority::Normal, false);
+        context.register_event_handler(OnDeath, EventPriority::Lowest, false);
+        context.register_event_handler(OnRespawn, EventPriority::Normal, true);
+        context.register_event_handler(OnTeleport, EventPriority::Lowest, false);
+        context.register_event_handler(OnPvp, EventPriority::Highest, false);
+        context.register_event_handler(OnRtpFall, EventPriority::Normal, true);
+        context.register_event_handler(OnChat, EventPriority::Normal, true);
+        context.register_event_handler(OnClick, EventPriority::Normal, true);
+        context.register_event_handler(OnClose, EventPriority::Normal, true);
+        context.register_event_handler(OnCommandSend, EventPriority::Normal, true);
         pumpkin_plugin_api::scheduler::schedule_repeating_task(1, 2, on_tick);
         Ok(())
     }
@@ -1640,7 +1672,7 @@ impl Plugin for Basics {
     /// Money for other plugins (scripts, shops): JSON `{"kind": "balance" | "deposit" | "withdraw" | "set",
     /// "player": <name>, "amount": <number>}` answers `{"ok": true, "balance": <new balance>}` or
     /// `{"ok": false, "error": "...", "balance": <balance>}`. A withdrawal never goes below zero.
-    fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
+    async fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
         let v: serde_json::Value = serde_json::from_slice(&message).map_err(|e| e.to_string())?;
         let kind = v.get("kind").and_then(serde_json::Value::as_str).unwrap_or("");
         let name = v.get("player").and_then(serde_json::Value::as_str).unwrap_or("");
@@ -1688,7 +1720,7 @@ impl Plugin for Basics {
         Ok(serde_json::json!({ "ok": true, "balance": new }).to_string().into_bytes())
     }
 
-    fn on_unload(&self, _context: Context) -> Result<(), String> {
+    async fn on_unload(&self, _context: Context) -> Result<(), String> {
         // Every change is written when it happens; only people online have unsaved play time and
         // positions. Writing every known player here made a big server slow to stop.
         if let Some(st) = lock().as_mut() {

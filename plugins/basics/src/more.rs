@@ -10,7 +10,7 @@ use pumpkin_plugin_api::{ItemStack, Server};
 
 use crate::lang::{fmt, text};
 use crate::plugin::{
-    Afk, Rtp, State, TP_GAP, dyn_perm, find_player, key, loc_of, now_secs, on_off, perm, player_perm, teleport_now, uuid_of,
+    Afk, Rtp, State, TP_GAP, dyn_perm, find_player, key, loc_of, now_secs, on_off, perm, player_perm, teleport_now, tp_later, uuid_of,
     world_of,
 };
 use crate::store::{self, Loc, Mail, PlayerData};
@@ -142,14 +142,8 @@ pub(crate) fn social_spy(st: &State, server: &Server, from: &str, to: &Player, m
 }
 
 /// Public chat. Returns true when Basics handled the line (the server must not send its own).
-pub(crate) fn on_chat(st: &mut State, server: &Server, p: &Player, message: &str) -> bool {
-    chat_to(st, server, p, message, false)
-}
-
-/// MINEVATES PATCH: `/p` — the same line, only to players in the same world within
-/// `local-chat-radius` blocks, marked [Perto]; not sent to Discord.
-pub(crate) fn local_chat(st: &mut State, server: &Server, p: &Player, message: &str) {
-    chat_to(st, server, p, message, true);
+pub(crate) async fn on_chat(server: &Server, p: &Player, message: &str) -> bool {
+    chat_to(server, p, message, false).await
 }
 
 /// Squared distance between two players in the same world, `None` in different worlds.
@@ -161,32 +155,56 @@ fn dist2(a: &Player, b: &Player) -> Option<f64> {
     })
 }
 
-fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str, local: bool) -> bool {
+/// Public chat, or `/p` (`local`). The state is held only while the line is prepared: the
+/// filter and the clan tag come from other plugins, asked after it is released.
+/// MINEVATES PATCH: `/p` — the same line, only to players in the same world within
+/// `local-chat-radius` blocks, marked [Perto]; not sent to Discord.
+pub(crate) async fn chat_to(server: &Server, p: &Player, message: &str, local: bool) -> bool {
     // Not logged in yet (Login): the line may be a password. Leave it to Login to cancel.
     if c::awaiting_login(p) {
         return false;
     }
-    let l = st.cfg.language.clone();
+    let staff = p.has_permission("chatguard:bypass".into()).await;
+    let colored = p.has_permission(format!("{}:chat.color", crate::plugin::NS)).await;
+    let may_talk = p.has_permission(format!("{}:command.mutechat", crate::plugin::NS)).await;
     let k = key(&p.get_id());
-    let d = st.data(p).clone();
-    if d.muted(now_secs()) {
-        c::tell(p, &mute_notice(&l, &d));
-        return true;
-    }
-    if st.chat_locked && !player_perm(p, "command.mutechat") {
-        c::tell(p, &fmt(&l, "chat_is_locked", &[]));
-        return true;
-    }
-    active(st, server, p);
-    let format = st.cfg.chat_format.clone();
-    if format.trim().is_empty() {
-        return false;
-    }
+    let (format, nick, prefix, suffix, deaf, radius) = {
+        let Some(mut guard) = crate::plugin::try_lock() else { return false };
+        let Some(st) = guard.as_mut() else { return false };
+        let l = st.cfg.language.clone();
+        let d = st.data(p).clone();
+        if d.muted(now_secs()) {
+            c::tell(p, &mute_notice(&l, &d));
+            return true;
+        }
+        if st.chat_locked && !may_talk {
+            c::tell(p, &fmt(&l, "chat_is_locked", &[]));
+            return true;
+        }
+        active(st, server, p);
+        let format = st.cfg.chat_format.clone();
+        if format.trim().is_empty() {
+            return false;
+        }
+        let group = st.ranks.group_of(d.group.as_deref()).to_owned();
+        let (prefix, suffix) = c::perms_decor(p).unwrap_or_else(|| {
+            let (a, b) = st.ranks.decor(&group);
+            (a.to_owned(), b.to_owned())
+        });
+        // Online players who ignore the speaker
+        let deaf: std::collections::HashSet<String> = server
+            .get_all_players()
+            .iter()
+            .map(|r| key(&r.get_id()))
+            .filter(|rk| *rk != k && st.players.get(rk).is_some_and(|rd| rd.ignored.contains(&k)))
+            .collect();
+        (format, d.nick, prefix, suffix, deaf, st.cfg.local_chat_radius)
+    };
     // A chat filter (ChatGuard) may change or stop the line first; nothing happens when it is
     // not installed (no answer = the line as it is)
-    let ask = serde_json::json!({ "kind": "check", "player": k, "name": p.get_name(), "message": message, "staff": p.has_permission("chatguard:bypass") });
+    let ask = serde_json::json!({ "kind": "check", "player": k, "name": p.get_name(), "message": message, "staff": staff });
     let filtered: String;
-    let message = match c::ipc("chatguard", &ask) {
+    let message = match c::ipc("chatguard", &ask).await {
         Some(v) if v.get("send").and_then(serde_json::Value::as_bool) == Some(false) => {
             if let Some(notice) = v.get("notice").and_then(serde_json::Value::as_str) {
                 c::tell(p, notice);
@@ -199,16 +217,12 @@ fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str, local: bo
         }
         None => message,
     };
-    let group = st.ranks.group_of(d.group.as_deref()).to_owned();
-    let (prefix, suffix) = c::perms_decor(p).unwrap_or_else(|| {
-        let (a, b) = st.ranks.decor(&group);
-        (a.to_owned(), b.to_owned())
-    });
     let real = p.get_name();
     // MINEVATES PATCH: clan tag in public chat, as {clan} in chat-format ("" for a player with no
     // clan). Asks the Clans plugin directly; nothing happens when it is not installed or busy.
     // The tag colour is the one the clan leader chose with /clan color (patched Clans), else aqua.
     let clan = c::ipc("clans", &serde_json::json!({ "kind": "clan", "player": k }))
+        .await
         .and_then(|v| {
             let color = v.get("color").and_then(serde_json::Value::as_str).filter(|c| c.len() == 2 && c.starts_with('&')).unwrap_or("&b").to_owned();
             v.get("tag").and_then(serde_json::Value::as_str).map(|t| format!("&8[{color}{t}&8] "))
@@ -217,17 +231,16 @@ fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str, local: bo
     let vars = [
         ("prefix", prefix),
         ("suffix", suffix),
-        ("name", d.nick.clone().unwrap_or_else(|| real.clone())),
+        ("name", nick.unwrap_or_else(|| real.clone())),
         ("player", real.clone()),
         ("clan", clan),
     ];
-    let colored = player_perm(p, "chat.color");
     let format = if local { format!("&e[Perto] &r{format}") } else { format };
-    let radius2 = st.cfg.local_chat_radius.max(1.0).powi(2);
+    let radius2 = radius.max(1.0).powi(2);
     let mut heard = 0;
     for r in server.get_all_players() {
         let rk = key(&r.get_id());
-        if rk != k && st.players.get(&rk).is_some_and(|rd| rd.ignored.contains(&k)) {
+        if deaf.contains(&rk) {
             continue;
         }
         // Someone still at the login prompt is not in the conversation yet
@@ -244,19 +257,19 @@ fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str, local: bo
     }
     if local {
         if heard == 0 {
-            c::tell(p, &format!("&7Ninguem a menos de {} blocos ouviu. Fale no chat normal para todos.", st.cfg.local_chat_radius as u32));
+            c::tell(p, &format!("&7Ninguem a menos de {} blocos ouviu. Fale no chat normal para todos.", radius as u32));
         }
         c::log_info(&format!("<perto> {real}: {message}"));
-        let _ = c::ipc("blocklog", &serde_json::json!({ "kind": "chat", "name": real, "message": format!("[perto] {message}") }));
+        let _ = c::ipc("blocklog", &serde_json::json!({ "kind": "chat", "name": real, "message": format!("[perto] {message}") })).await;
         return true;
     }
     c::log_info(&format!("<chat> {real}: {message}"));
     // We cancel the game's chat event, so a Discord bridge never sees this line: hand it over.
     // Nothing happens when DiscordLink is not installed.
     let notice = serde_json::json!({ "kind": "chat", "name": real, "message": message });
-    let _ = c::ipc("discordlink", &notice);
+    let _ = c::ipc("discordlink", &notice).await;
     // Same for the block and chat log: its own chat handler only sees lines nobody cancelled
-    let _ = c::ipc("blocklog", &notice);
+    let _ = c::ipc("blocklog", &notice).await;
     true
 }
 
@@ -407,7 +420,8 @@ fn start_rtp(st: &mut State, server: &Server, p: &Player) -> Vec<String> {
     st.dirty.insert(k.clone());
     // High above the target: the chunk loads around the player, then `tick_rtp` puts them on the ground
     p.set_invulnerable(true);
-    p.teleport_world(world, (f64::from(x) + 0.5, 320.0, f64::from(z) + 0.5), None, None);
+    drop(world);
+    tp_later(st, p, OVERWORLD, (f64::from(x) + 0.5, 320.0, f64::from(z) + 0.5), None);
     st.tp_guard.insert(k.clone(), Instant::now());
     st.rtp.insert(k, Rtp { x, z, started: Instant::now(), origin, tries: 0 });
     vec![fmt(&l, "rtp_wait", &[])]
@@ -466,7 +480,7 @@ pub(crate) fn tick_rtp(st: &mut State, server: &Server) {
             if let Some((gx, gy, gz, on)) = found {
                 st.rtp.remove(&k);
                 c::log_info(&format!("rtp {} -> {gx} {} {gz} on {on}", p.get_name(), gy + 1));
-                p.teleport_world(world, (f64::from(gx) + 0.5, f64::from(gy) + 1.0, f64::from(gz) + 0.5), None, None);
+                tp_later(st, &p, OVERWORLD, (f64::from(gx) + 0.5, f64::from(gy) + 1.0, f64::from(gz) + 0.5), None);
                 st.tp_guard.insert(k.clone(), Instant::now());
                 st.protect.insert(k.clone(), Instant::now() + Duration::from_secs(5));
                 st.last_rtp.insert(k, Instant::now());
@@ -477,7 +491,7 @@ pub(crate) fn tick_rtp(st: &mut State, server: &Server) {
             if tries < RTP_TRIES {
                 // Sea or lava all around: fly to another random point and look again
                 let (nx, nz) = rtp_point(st);
-                p.teleport_world(world, (f64::from(nx) + 0.5, 320.0, f64::from(nz) + 0.5), None, None);
+                tp_later(st, &p, OVERWORLD, (f64::from(nx) + 0.5, 320.0, f64::from(nz) + 0.5), None);
                 st.tp_guard.insert(k.clone(), Instant::now());
                 if let Some(r) = st.rtp.get_mut(&k) {
                     (r.x, r.z, r.tries, r.started) = (nx, nz, tries, Instant::now());
@@ -491,7 +505,7 @@ pub(crate) fn tick_rtp(st: &mut State, server: &Server) {
                 c::log_info(&format!("rtp {}: no safe ground after {} places", p.get_name(), r.tries + 1));
                 let god = st.data(&p).god;
                 p.set_invulnerable(god);
-                p.teleport_world(world, (r.origin.x, r.origin.y, r.origin.z), Some(r.origin.yaw), Some(r.origin.pitch));
+                tp_later(st, &p, &r.origin.dim, (r.origin.x, r.origin.y, r.origin.z), Some((r.origin.yaw, r.origin.pitch)));
                 st.tp_guard.insert(k.clone(), Instant::now());
                 c::tell(&p, &fmt(&l, "rtp_fail", &[]));
             }
@@ -504,7 +518,7 @@ pub(crate) fn tick_rtp(st: &mut State, server: &Server) {
 fn empty_slot(p: &Player, slot: u8) -> bool {
     match p.get_inventory_item(slot) {
         None => true,
-        Some(s) => s.get_count() == 0 || s.get_registry_key().ends_with("air"),
+        Some(s) => c::block_on(s.get_count()) == 0 || c::block_on(s.get_registry_key()).ends_with("air"),
     }
 }
 
@@ -520,13 +534,13 @@ pub(crate) fn give_kit(p: &Player, items: &[String]) -> usize {
             continue;
         };
         let stack = ItemStack::new(&id, count);
-        if stack.get_registry_key().ends_with("air") {
+        if c::block_on(stack.get_registry_key()).ends_with("air") {
             tracing::warn!("kit item unknown to this Minecraft version: {id}");
             missed += 1;
             continue;
         }
         match free.pop() {
-            Some(slot) => p.set_inventory_item(slot, Some(stack)),
+            Some(slot) => c::block_on(p.set_inventory_item(slot, Some(stack))),
             None => missed += 1,
         }
     }
@@ -625,7 +639,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             }
             // A rank that only holds `basics:command.perm` must not hand out what it does not have
             if let Some(m) = &me {
-                if (m.get_permission_level() as u8) < 3 && arg(2).is_none_or(|v| matches!(v.to_lowercase().as_str(), "true" | "on" | "yes")) && !m.has_permission(node) {
+                if (m.get_permission_level() as u8) < 3 && arg(2).is_none_or(|v| matches!(v.to_lowercase().as_str(), "true" | "on" | "yes")) && !c::block_on(m.has_permission(node.to_owned())) {
                     return say("perm_not_yours", &[("node", node.to_owned())]);
                 }
             }
@@ -921,7 +935,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
                 None => {
                     // The server closes any window we had open from inside this call
                     crate::gui::finish(st, server, &p);
-                    p.open_ender_chest();
+                    crate::plus::after(crate::plus::After::EnderChest(p.get_id()));
                 }
             }
             Vec::new()
@@ -965,7 +979,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             }
         }
         "suicide" => {
-            need_player!().kill();
+            crate::plus::after(crate::plus::After::Kill(need_player!().get_id()));
             Vec::new()
         }
         "rtp" => {

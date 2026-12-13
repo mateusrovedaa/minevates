@@ -89,7 +89,7 @@ pub(crate) fn unknown_item(id: &str) -> bool {
 }
 
 fn is_empty(s: &ItemStack) -> bool {
-    s.get_count() == 0 || s.get_registry_key().ends_with("air")
+    c::block_on(s.get_count()) == 0 || c::block_on(s.get_registry_key()).ends_with("air")
 }
 
 fn some(s: Option<ItemStack>) -> Option<ItemStack> {
@@ -111,13 +111,13 @@ fn read(t: &Player, src: Src) -> Option<ItemStack> {
 
 fn write(t: &Player, src: Src, item: Option<ItemStack>) {
     match src {
-        Src::Main(n) => t.set_inventory_item(n, item),
-        Src::Helmet => t.get_inventory().set_helmet(item),
-        Src::Chest => t.get_inventory().set_chestplate(item),
-        Src::Legs => t.get_inventory().set_leggings(item),
-        Src::Boots => t.get_inventory().set_boots(item),
-        Src::Off => t.get_inventory().set_off_hand(item),
-        Src::Ender(n) => t.set_ender_chest_item(n, item),
+        Src::Main(n) => c::block_on(t.set_inventory_item(n, item)),
+        Src::Helmet => c::block_on(t.get_inventory().set_helmet(item)),
+        Src::Chest => c::block_on(t.get_inventory().set_chestplate(item)),
+        Src::Legs => c::block_on(t.get_inventory().set_leggings(item)),
+        Src::Boots => c::block_on(t.get_inventory().set_boots(item)),
+        Src::Off => c::block_on(t.get_inventory().set_off_hand(item)),
+        Src::Ender(n) => c::block_on(t.set_ender_chest_item(n, item)),
         Src::Filler => {}
     }
 }
@@ -130,17 +130,17 @@ fn sig(s: Option<&ItemStack>) -> Option<Sig> {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     };
-    for comp in s.get_components() {
+    for comp in c::block_on(s.get_components()) {
         eat(comp.component as u8);
         eat(0xff);
         comp.value.iter().for_each(|b| eat(*b));
     }
-    Some((s.get_registry_key(), s.get_count(), h))
+    Some((c::block_on(s.get_registry_key()), c::block_on(s.get_count()), h))
 }
 
 /// A stack with nothing on it: the only kind the shop takes or tops up.
 fn plain(s: &ItemStack) -> bool {
-    s.get_custom_name().is_none() && s.get_enchantments().is_empty() && s.get_components().is_empty()
+    c::block_on(s.get_custom_name()).is_none() && c::block_on(s.get_enchantments()).is_empty() && c::block_on(s.get_components()).is_empty()
 }
 
 /// Text for an item name or lore line: the client slants those unless told otherwise.
@@ -153,18 +153,18 @@ fn named(id: &str, name: &str, lore: &[String]) -> ItemStack {
     if is_empty(&s) {
         s = ItemStack::new("minecraft:paper", 1);
     }
-    s.set_custom_name(Some(upright(name)));
+    c::block_on(s.set_custom_name(Some(upright(name))));
     if !lore.is_empty() {
-        s.set_lore(lore.iter().map(|l| upright(l)).collect::<Vec<_>>());
+        c::block_on(s.set_lore(lore.iter().map(|l| upright(l)).collect::<Vec<_>>()));
     }
     s
 }
 
 fn new_gui(screen: Screen, title: &str, locked: bool) -> (Gui, Inventory) {
     let gui = Gui::new(screen, c::color(title));
-    gui.set_allow_grab_items(!locked);
-    gui.set_allow_put_items(!locked);
-    let inv = gui.get_inventory();
+    c::block_on(gui.set_allow_grab_items(!locked));
+    c::block_on(gui.set_allow_put_items(!locked));
+    let inv = c::block_on(gui.get_inventory());
     (gui, inv)
 }
 
@@ -174,13 +174,13 @@ fn online(server: &Server, k: &str) -> Option<Player> {
 
 /// End the window a player has, the way a close would: last edits of a mirror reach the target,
 /// a trash can is emptied. Call before opening another window: the close event the server fires
-/// from inside `open_gui` finds the state busy and is skipped.
+/// from inside `open_gui` is skipped (`State::opened`).
 pub(crate) fn finish(st: &mut State, server: &Server, p: &Player) {
     let k = key(&p.get_id());
     let Some(mut win) = st.wins.remove(&k) else { return };
     match &win.kind {
         Kind::Trash => {
-            let n: u32 = win.inv.get_all_items().iter().flatten().filter(|s| !is_empty(s)).map(|s| u32::from(s.get_count())).sum();
+            let n: u32 = win.inv.get_all_items().iter().flatten().filter(|s| !is_empty(s)).map(|s| u32::from(c::block_on(s.get_count()))).sum();
             if n > 0 {
                 c::tell(p, &fmt(&st.cfg.language, "trash_done", &[("count", n.to_string())]));
             }
@@ -194,7 +194,7 @@ pub(crate) fn finish(st: &mut State, server: &Server, p: &Player) {
     }
     // Pumpkin keeps the window open on its side until the client closes something: leave nothing
     // in it that a later click could take
-    win.inv.clear();
+    c::block_on(win.inv.clear());
 }
 
 /// Close a window from our side: the client is told to close it and the session ends.
@@ -202,8 +202,15 @@ fn close_for(st: &mut State, server: &Server, p: &Player) {
     finish(st, server, p);
     if let Some(java) = p.as_java() {
         use pumpkin_plugin_api::java_packets::{CCloseContainer, ClientboundPacket};
-        java.send_packet(&ClientboundPacket::CCloseContainer(CCloseContainer { sync_id: 0 }));
+        c::block_on(java.send_packet(ClientboundPacket::CCloseContainer(CCloseContainer { sync_id: 0 })));
     }
+}
+
+/// Open the window once the state is released: the server closes the old window from inside
+/// `open_gui`, and that close event must not end the new one (see `OnClose`).
+fn show(st: &mut State, p: &Player, gui: Gui) {
+    st.opened.insert(key(&p.get_id()), Instant::now());
+    crate::plus::after(crate::plus::After::Gui { who: p.get_id(), gui });
 }
 
 // ---- trash ------------------------------------------------------------------
@@ -212,7 +219,7 @@ pub(crate) fn open_trash(st: &mut State, server: &Server, p: &Player) {
     finish(st, server, p);
     let (gui, inv) = new_gui(Screen::Generic9x4, text(&st.cfg.language, "trash_title"), false);
     st.wins.insert(key(&p.get_id()), Win { kind: Kind::Trash, screen: Screen::Generic9x4, size: TRASH_SIZE, inv, snap: Vec::new() });
-    p.open_gui(gui);
+    show(st, p, gui);
 }
 
 // ---- mirrors (/invsee, /ec <player>) ----------------------------------------
@@ -241,7 +248,7 @@ fn sync(win: &mut Win, t: &Player, pull: bool) {
         let tv = read(t, src);
         let ts = sig(tv.as_ref());
         if ts != win.snap[at] || gs != win.snap[at] {
-            win.inv.set_item(i, tv);
+            c::block_on(win.inv.set_item(i, tv));
             win.snap[at] = ts;
         }
     }
@@ -258,17 +265,17 @@ pub(crate) fn open_mirror(st: &mut State, server: &Server, viewer: &Player, targ
     for i in 0..size {
         let src = src_of(ender, i);
         if matches!(src, Src::Filler) {
-            inv.set_item(i, Some(named("minecraft:gray_stained_glass_pane", " ", &[])));
+            c::block_on(inv.set_item(i, Some(named("minecraft:gray_stained_glass_pane", " ", &[]))));
             snap.push(None);
             continue;
         }
         let item = read(target, src);
         snap.push(sig(item.as_ref()));
-        inv.set_item(i, item);
+        c::block_on(inv.set_item(i, item));
     }
     let kind = Kind::Mirror { target: key(&target.get_id()), ender, modify };
     st.wins.insert(key(&viewer.get_id()), Win { kind, screen, size, inv, snap });
-    viewer.open_gui(gui);
+    show(st, viewer, gui);
 }
 
 /// Every few ticks: keep mirrors equal to their targets; close the ones whose target left.
@@ -284,7 +291,7 @@ pub(crate) fn tick(st: &mut State, server: &Server) {
     for (vk, tk) in mirrors {
         let Some(viewer) = online(server, &vk) else {
             if let Some(w) = st.wins.remove(&vk) {
-                w.inv.clear();
+                c::block_on(w.inv.clear());
             }
             continue;
         };
@@ -344,7 +351,7 @@ fn draw_shop(st: &mut State, p: &Player) {
     let Some(win) = st.wins.get(&k) else { return };
     let Kind::Shop { cat, page } = &win.kind else { return };
     let inv = &win.inv;
-    inv.clear();
+    c::block_on(inv.clear());
     let line = |key: &str, vars: &[(&str, String)]| store::fill(text(&l, key), vars);
     match cat {
         None => {
@@ -354,7 +361,7 @@ fn draw_shop(st: &mut State, p: &Player) {
                 let title = if cdef.title.trim().is_empty() { format!("&e{name}") } else { cdef.title.clone() };
                 let icon = if cdef.icon.trim().is_empty() { "minecraft:chest" } else { cdef.icon.as_str() };
                 let icon = store::parse_item(icon).map_or_else(|| "minecraft:chest".to_owned(), |(id, _)| id);
-                inv.set_item(slot as u32, Some(named(&icon, &title, &[line("shop_cat_lore", &[("count", count.to_string())])])));
+                c::block_on(inv.set_item(slot as u32, Some(named(&icon, &title, &[line("shop_cat_lore", &[("count", count.to_string())])]))));
             }
         }
         Some(cat) => {
@@ -364,7 +371,7 @@ fn draw_shop(st: &mut State, p: &Player) {
             for i in 0..SHOP_PAGE {
                 let Some(item) = layout[page * SHOP_PAGE + i].and_then(|n| st.shop.items.get(n)) else { continue };
                 let s = ItemStack::new(&item.item, 1);
-                let stack = s.get_max_count().clamp(1, 64);
+                let stack = c::block_on(s.get_max_count()).clamp(1, 64);
                 let mut lore = Vec::new();
                 if item.buy > 0.0 {
                     lore.push(line("shop_buy_lore", &[("money", money(st, item.buy)), ("stack", stack.to_string())]));
@@ -376,24 +383,24 @@ fn draw_shop(st: &mut State, p: &Player) {
                         lore.push(line("limit_lore", &[("used", used.to_string()), ("max", max.to_string())]));
                     }
                 }
-                s.set_lore(lore.iter().map(|x| upright(x)).collect::<Vec<_>>());
-                inv.set_item(i as u32, Some(s));
+                c::block_on(s.set_lore(lore.iter().map(|x| upright(x)).collect::<Vec<_>>()));
+                c::block_on(inv.set_item(i as u32, Some(s)));
             }
             if page > 0 {
-                inv.set_item(SLOT_PREV, Some(named("minecraft:arrow", text(&l, "shop_prev"), &[])));
+                c::block_on(inv.set_item(SLOT_PREV, Some(named("minecraft:arrow", text(&l, "shop_prev"), &[]))));
             }
             if page + 1 < pages {
-                inv.set_item(SLOT_NEXT, Some(named("minecraft:arrow", text(&l, "shop_next"), &[])));
+                c::block_on(inv.set_item(SLOT_NEXT, Some(named("minecraft:arrow", text(&l, "shop_next"), &[]))));
             }
             if pages > 1 {
-                inv.set_item(SLOT_PAGE, Some(named("minecraft:paper", &line("shop_page", &[("page", (page + 1).to_string()), ("pages", pages.to_string())]), &[])));
+                c::block_on(inv.set_item(SLOT_PAGE, Some(named("minecraft:paper", &line("shop_page", &[("page", (page + 1).to_string()), ("pages", pages.to_string())]), &[]))));
             }
             if st.shop.categories.len() > 1 {
-                inv.set_item(SLOT_BACK, Some(named("minecraft:oak_door", text(&l, "shop_back"), &[])));
+                c::block_on(inv.set_item(SLOT_BACK, Some(named("minecraft:oak_door", text(&l, "shop_back"), &[]))));
             }
         }
     }
-    inv.set_item(SLOT_MONEY, Some(named("minecraft:gold_ingot", &line("shop_balance", &[("money", money(st, balance))]), &[])));
+    c::block_on(inv.set_item(SLOT_MONEY, Some(named("minecraft:gold_ingot", &line("shop_balance", &[("money", money(st, balance))]), &[]))));
 }
 
 /// Open the shop: the category menu, or one category when the shop has only one or `cat` names it.
@@ -413,7 +420,7 @@ pub(crate) fn open_shop(st: &mut State, server: &Server, p: &Player, cat: Option
     let (gui, inv) = new_gui(Screen::Generic9x6, &title, true);
     st.wins.insert(key(&p.get_id()), Win { kind: Kind::Shop { cat, page: 0 }, screen: Screen::Generic9x6, size: SHOP_SIZE, inv, snap: Vec::new() });
     draw_shop(st, p);
-    p.open_gui(gui);
+    show(st, p, gui);
     Vec::new()
 }
 
@@ -431,8 +438,8 @@ fn give_plain(p: &Player, id: &str, count: u32, max: u32) -> bool {
         match some(p.get_inventory_item(slot)) {
             None => empty_slots.push(slot),
             Some(s) => {
-                let have = u32::from(s.get_count());
-                if short(&s.get_registry_key()) == want && have < max && plain(&s) {
+                let have = u32::from(c::block_on(s.get_count()));
+                if short(&c::block_on(s.get_registry_key())) == want && have < max && plain(&s) {
                     let add = left.min(max - have);
                     plan.push((slot, have + add, false));
                     left -= add;
@@ -452,7 +459,7 @@ fn give_plain(p: &Player, id: &str, count: u32, max: u32) -> bool {
         return false;
     }
     for (slot, n, _) in plan {
-        p.set_inventory_item(slot, Some(ItemStack::new(id, n as u8)));
+        c::block_on(p.set_inventory_item(slot, Some(ItemStack::new(id, n as u8))));
     }
     true
 }
@@ -463,7 +470,7 @@ fn plain_stacks(p: &Player, id: &str) -> Vec<(u8, u32)> {
     (0u8..36)
         .filter_map(|slot| {
             let s = some(p.get_inventory_item(slot))?;
-            (short(&s.get_registry_key()) == want && plain(&s)).then(|| (slot, u32::from(s.get_count())))
+            (short(&c::block_on(s.get_registry_key())) == want && plain(&s)).then(|| (slot, u32::from(c::block_on(s.get_count()))))
         })
         .collect()
 }
@@ -472,7 +479,7 @@ fn trade(st: &mut State, p: &Player, item: &store::ShopItem, click: &ClickType) 
     let l = st.cfg.language.clone();
     let k = key(&p.get_id());
     let balance = st.data(p).balance;
-    let max = u32::from(ItemStack::new(&item.item, 1).get_max_count().clamp(1, 64));
+    let max = u32::from(c::block_on(ItemStack::new(&item.item, 1).get_max_count()).clamp(1, 64));
     let label = short(&item.item).to_owned();
     let say = |key: &str, vars: &[(&str, String)]| c::tell(p, &fmt(&l, key, vars));
     match click {
@@ -530,7 +537,7 @@ fn trade(st: &mut State, p: &Player, item: &store::ShopItem, click: &ClickType) 
                         }
                         let take = left.min(n);
                         left -= take;
-                        p.set_inventory_item(slot, (n > take).then(|| ItemStack::new(&item.item, (n - take) as u8)));
+                        c::block_on(p.set_inventory_item(slot, (n > take).then(|| ItemStack::new(&item.item, (n - take) as u8))));
                     }
                     st.data(p).balance = new;
                     if limited.is_some() {
@@ -636,7 +643,7 @@ pub(crate) fn redraw_shops(st: &mut State, server: &Server) {
 /// The plugin is unloading: nothing may stay in a window that nobody watches any more.
 pub(crate) fn clear_all(st: &mut State) {
     for (_, w) in st.wins.drain() {
-        w.inv.clear();
+        c::block_on(w.inv.clear());
     }
 }
 

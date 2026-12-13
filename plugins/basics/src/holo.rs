@@ -79,7 +79,7 @@ pub(crate) fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[
                 return say("holo_full", &[("max", MAX.to_string())]);
             }
             let at = loc_of(&p);
-            let e = p.get_world().spawn_entity(EntityType::TextDisplay, (at.x, at.y + 1.6, at.z));
+            let e = c::block_on(p.get_world().spawn_entity(EntityType::TextDisplay, (at.x, at.y + 1.6, at.z)));
             if !show(&e, &text) {
                 e.remove();
                 return say("holo_failed", &[]);
@@ -104,7 +104,7 @@ pub(crate) fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[
                 let at = loc_of(&p);
                 // An entity cannot be carried to another world: make it again there
                 e.remove();
-                let fresh = p.get_world().spawn_entity(EntityType::TextDisplay, (at.x, at.y + 1.6, at.z));
+                let fresh = c::block_on(p.get_world().spawn_entity(EntityType::TextDisplay, (at.x, at.y + 1.6, at.z)));
                 show(&fresh, &h.text);
                 if let Some(x) = st.holos.holos.get_mut(&name) {
                     (x.uuid, x.dim, x.x, x.y, x.z) = (key(&fresh.get_uuid()), at.dim, at.x, at.y + 1.6, at.z);

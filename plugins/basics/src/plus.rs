@@ -1,15 +1,17 @@
 //! Basics fourth set: `/repair`, `/sudo`, join and quit lines, ranks earned by play time and
 //! announcements on a boss bar. Windows are in `gui.rs`.
-use std::sync::Mutex;
+use std::cell::RefCell;
 use std::time::Instant;
 
 use mcsv_common as c;
 use pumpkin_plugin_api::boss_bar::{BossBar, BossBarColor, BossBarDivision};
 use pumpkin_plugin_api::command::CommandSender;
 use pumpkin_plugin_api::data_components::DataComponent;
+use pumpkin_plugin_api::gui::Gui;
 use pumpkin_plugin_api::player::Player;
 use pumpkin_plugin_api::text::TextComponent;
 use pumpkin_plugin_api::uuid::Uuid;
+use pumpkin_plugin_api::wit::pumpkin::plugin::player::BanPlayerOptions;
 use pumpkin_plugin_api::wit::pumpkin::plugin::server::CommandSender as ServerSender;
 use pumpkin_plugin_api::{ItemStack, Server};
 
@@ -20,31 +22,88 @@ use crate::store::{self, Sudo};
 
 // ---- work for after the state is released -----------------------------------
 
-/// `server.execute_command` runs the command before it returns, and a Basics command needs the
-/// state: such calls wait here until the command that asked for them has let go of it.
+/// Host calls that fire one of our own events (a teleport, a window, a kick, a command) or ask
+/// other plugins (chat): they run here, after the code that asked for them let go of the state.
 pub(crate) enum After {
     RunAs { target: Uuid, command: String },
+    Tp { who: Uuid, dim: String, pos: (f64, f64, f64), rot: Option<(f32, f32)> },
+    Gui { who: Uuid, gui: Gui },
+    EnderChest(Uuid),
+    Kill(Uuid),
+    Smite(Uuid),
+    /// A console command (`kick`).
+    Console(String),
+    Ban { name: String, id: Uuid, options: BanPlayerOptions },
+    /// A chat line said by a player (`/p`, `/sudo <player> c:<message>`).
+    Say { who: Uuid, msg: String, local: bool },
 }
 
-static AFTER: Mutex<Vec<After>> = Mutex::new(Vec::new());
+thread_local! {
+    static AFTER: RefCell<Vec<After>> = const { RefCell::new(Vec::new()) };
+}
 
-fn after(job: After) {
-    if let Ok(mut q) = AFTER.try_lock() {
-        q.push(job);
-    }
+pub(crate) fn after(job: After) {
+    AFTER.with(|q| q.borrow_mut().push(job));
 }
 
 /// Run what was queued. Call only while the state is not held.
-pub(crate) fn run_after(server: &Server) {
-    let jobs = match AFTER.try_lock() {
-        Ok(mut q) => std::mem::take(&mut *q),
-        Err(_) => return,
-    };
-    for job in jobs {
-        match job {
-            After::RunAs { target, command } => {
-                if let Some(p) = server.get_player_by_uuid(target) {
-                    server.execute_command(&command, ServerSender::Player(p));
+pub(crate) async fn run_after(server: &Server) {
+    loop {
+        let jobs = AFTER.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        if jobs.is_empty() {
+            return;
+        }
+        for job in jobs {
+            run_job(server, job).await;
+        }
+    }
+}
+
+async fn run_job(server: &Server, job: After) {
+    let player = |u: Uuid| server.get_player_by_uuid(u);
+    match job {
+        After::RunAs { target, command } => {
+            if let Some(p) = player(target) {
+                server.execute_command(command, ServerSender::Player(p)).await;
+            }
+        }
+        After::Tp { who, dim, pos, rot } => {
+            if let (Some(p), Some(w)) = (player(who), crate::plugin::world_of(server, &dim)) {
+                p.teleport_world(w, pos, rot.map(|r| r.0), rot.map(|r| r.1)).await;
+            }
+        }
+        After::Gui { who, gui } => {
+            if let Some(p) = player(who) {
+                p.open_gui(gui).await;
+            }
+        }
+        After::EnderChest(who) => {
+            if let Some(p) = player(who) {
+                p.open_ender_chest().await;
+            }
+        }
+        After::Kill(who) => {
+            if let Some(p) = player(who) {
+                p.kill().await;
+            }
+        }
+        After::Smite(who) => {
+            if let Some(p) = player(who) {
+                p.get_world().strike_lightning(p.get_position(), false).await;
+            }
+        }
+        After::Console(command) => {
+            server.execute_command(command, ServerSender::Console).await;
+        }
+        After::Ban { name, id, options } => {
+            server.get_ban_manager().ban_player(name, id, options).await;
+        }
+        After::Say { who, msg, local } => {
+            let Some(t) = player(who) else { return };
+            if !more::chat_to(server, &t, &msg, local).await && !local {
+                // No chat format of ours: say it the way the game would
+                for r in server.get_all_players() {
+                    r.send_system_message(TextComponent::text(&format!("<{}> {msg}", t.get_name())), false);
                 }
             }
         }
@@ -54,26 +113,26 @@ pub(crate) fn run_after(server: &Server) {
 // ---- repair -----------------------------------------------------------------
 
 fn damage_of(s: &ItemStack) -> i32 {
-    s.get_components().iter().find(|comp| matches!(comp.component, DataComponent::Damage)).and_then(|comp| store::read_varint(&comp.value)).unwrap_or(0)
+    c::block_on(s.get_components()).iter().find(|comp| matches!(comp.component, DataComponent::Damage)).and_then(|comp| store::read_varint(&comp.value)).unwrap_or(0)
 }
 
 /// The stack without its wear, when it had any.
 fn mended(s: Option<ItemStack>) -> Option<ItemStack> {
     let s = s?;
-    if s.get_count() == 0 || damage_of(&s) <= 0 {
+    if c::block_on(s.get_count()) == 0 || damage_of(&s) <= 0 {
         return None;
     }
-    s.remove_component(DataComponent::Damage);
+    c::block_on(s.remove_component(DataComponent::Damage));
     Some(s)
 }
 
 fn repair(p: &Player, all: bool) -> Option<u32> {
     if !all {
         let slot = p.get_selected_slot();
-        let held = p.get_inventory_item(slot).filter(|s| s.get_count() > 0 && !s.get_registry_key().ends_with("air"))?;
+        let held = p.get_inventory_item(slot).filter(|s| c::block_on(s.get_count()) > 0 && !c::block_on(s.get_registry_key()).ends_with("air"))?;
         return Some(match mended(Some(held)) {
             Some(s) => {
-                p.set_inventory_item(slot, Some(s));
+                c::block_on(p.set_inventory_item(slot, Some(s)));
                 1
             }
             None => 0,
@@ -82,29 +141,29 @@ fn repair(p: &Player, all: bool) -> Option<u32> {
     let mut n = 0;
     for slot in 0u8..36 {
         if let Some(s) = mended(p.get_inventory_item(slot)) {
-            p.set_inventory_item(slot, Some(s));
+            c::block_on(p.set_inventory_item(slot, Some(s)));
             n += 1;
         }
     }
     let inv = p.get_inventory();
     if let Some(s) = mended(inv.get_helmet()) {
-        inv.set_helmet(Some(s));
+        c::block_on(inv.set_helmet(Some(s)));
         n += 1;
     }
     if let Some(s) = mended(inv.get_chestplate()) {
-        inv.set_chestplate(Some(s));
+        c::block_on(inv.set_chestplate(Some(s)));
         n += 1;
     }
     if let Some(s) = mended(inv.get_leggings()) {
-        inv.set_leggings(Some(s));
+        c::block_on(inv.set_leggings(Some(s)));
         n += 1;
     }
     if let Some(s) = mended(inv.get_boots()) {
-        inv.set_boots(Some(s));
+        c::block_on(inv.set_boots(Some(s)));
         n += 1;
     }
     if let Some(s) = mended(inv.get_off_hand()) {
-        inv.set_off_hand(Some(s));
+        c::block_on(inv.set_off_hand(Some(s)));
         n += 1;
     }
     Some(n)
@@ -176,12 +235,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             match action {
                 Sudo::Chat(msg) => {
                     c::log_info(&format!("{who} made {} say: {msg}", t.get_name()));
-                    if !more::on_chat(st, server, &t, &msg) {
-                        // No chat format of ours: say it the way the game would
-                        for r in server.get_all_players() {
-                            r.send_system_message(TextComponent::text(&format!("<{}> {msg}", t.get_name())), false);
-                        }
-                    }
+                    after(After::Say { who: t.get_id(), msg, local: false });
                     say("sudo_chat", &[("name", t.get_name())])
                 }
                 Sudo::Command(cmd) => {
@@ -351,14 +405,14 @@ pub(crate) struct Bar {
 /// Show an announcement on a boss bar that empties over `announce-bossbar-seconds`.
 pub(crate) fn announce_bar(st: &mut State, server: &Server, players: &[Player], line: &str) {
     let bar = BossBar::new(c::color(line), BossBarColor::Yellow, BossBarDivision::NoDivision);
-    bar.set_health(1.0);
+    c::block_on(bar.set_health(1.0));
     for p in players {
         if c::awaiting_login(p) {
             continue;
         }
         // The API takes the player by value: a handle of its own for each call
         if let Some(own) = server.get_player_by_uuid(p.get_id()) {
-            bar.add_player(own);
+            c::block_on(bar.add_player(own));
         }
     }
     c::log_info(&format!("<announce> {}", c::plain(line)));
@@ -372,7 +426,7 @@ fn tick_bar(st: &mut State) {
     if gone >= b.secs as f32 {
         st.bar = None;
     } else {
-        b.bar.set_health((1.0 - gone / b.secs as f32).clamp(0.0, 1.0));
+        c::block_on(b.bar.set_health((1.0 - gone / b.secs as f32).clamp(0.0, 1.0)));
     }
 }
 
