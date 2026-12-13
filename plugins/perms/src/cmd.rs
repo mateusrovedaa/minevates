@@ -127,6 +127,8 @@ struct Run<'a> {
     out: Outcome,
     /// What the action log should say when the typed words do not (a confirmed bulk update).
     note: Option<String>,
+    /// A dry run (`asked`): nothing is written to disk.
+    dry: bool,
 }
 
 fn yes_no(v: bool) -> &'static str {
@@ -1385,6 +1387,9 @@ impl Run<'_> {
                 if have >= MAX_EXPORTS && !folder.join(&file).exists() {
                     return self.fail("too_many", &[&MAX_EXPORTS.to_string()]);
                 }
+                if self.dry {
+                    return Ok(());
+                }
                 let text = store::export(self.d, self.e.now);
                 match store::write_atomic(&folder.join(&file), text.as_bytes()) {
                     Ok(()) => {
@@ -1502,7 +1507,7 @@ fn log_entry(d: &Data, a: &Actor, now: u64, words: &[String]) -> Option<LogEntry
 
 /// Run one `/lp …` line. Changed files are written before this returns.
 pub fn run(d: &mut Data, a: &Actor, e: &Env, words: &[String]) -> Outcome {
-    let mut run = Run { d, a, e, out: Outcome::default(), note: None };
+    let mut run = Run { d, a, e, out: Outcome::default(), note: None, dry: false };
     if let Err(line) = run.top(words) {
         run.out.lines.push(line);
     }
@@ -1522,6 +1527,32 @@ pub fn run(d: &mut Data, a: &Actor, e: &Env, words: &[String]) -> Outcome {
         }
     }
     out
+}
+
+/// The nodes a run of `words` may ask the sender about (`Actor::has`) and the (user, node) pairs
+/// it may ask the server about (`Env::final_check`). The server's answers are async and cannot be
+/// awaited inside `run`, so the glue asks for these first. Found with a dry run on a copy of the
+/// data that answers yes to every check: a yes takes every path a no can take, and more.
+pub fn asked(d: &Data, a: &Actor, e: &Env, words: &[String]) -> (Vec<String>, Vec<(String, String)>) {
+    let nodes = std::cell::RefCell::new(Vec::<String>::new());
+    let pairs = std::cell::RefCell::new(Vec::<(String, String)>::new());
+    let has = |node: &str| {
+        let mut n = nodes.borrow_mut();
+        if !n.iter().any(|x| x == node) {
+            n.push(node.to_owned());
+        }
+        true
+    };
+    let final_check = |uuid: &str, node: &str| {
+        pairs.borrow_mut().push((uuid.to_owned(), node.to_owned()));
+        None
+    };
+    let a = Actor { uuid: a.uuid.clone(), name: a.name.clone(), has: &has, ..*a };
+    let e = Env { final_check: &final_check, ..*e };
+    let mut copy = d.clone();
+    let mut run = Run { d: &mut copy, a: &a, e: &e, out: Outcome::default(), note: None, dry: true };
+    let _ = run.top(words);
+    (nodes.take(), pairs.take())
 }
 
 /// What `/lp sync` tells the sender after the glue reloaded: counts, then every file that was
@@ -1615,6 +1646,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn asked_covers_what_a_real_run_asks() {
+        let mut w = World::new();
+        w.c("creategroup vip");
+        w.c("group vip permission set fly.a");
+        w.c("group vip permission set fly.b");
+        let before = w.d.clone();
+        let words = crate::node::tokenize("user Alice parent add vip");
+        let a = Actor { console: false, bypass: false, uuid: Some(BOB.into()), name: "Bob".into(), has: &|_| false };
+        let env = Env { now: w.now, th: false, dir: &w.dir, version: "9", exempt: &[], online: &|_| None, final_check: &|_, _| None, seen: &Vec::new, stats: Default::default() };
+        let (nodes, _) = asked(&w.d, &a, &env, &words);
+        for n in ["perms:command.user.parent", "fly.a", "fly.b"] {
+            assert!(nodes.iter().any(|x| x == n), "{n} not in {nodes:?}");
+        }
+        assert_eq!(w.d.users.len(), before.users.len(), "a dry run changes nothing");
+        let (_, pairs) = asked(&w.d, &a, &env, &crate::node::tokenize("user Alice permission check fly.a"));
+        assert_eq!(pairs, vec![(ALICE.to_owned(), "fly.a".to_owned())]);
     }
 
     #[test]
