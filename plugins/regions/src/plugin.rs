@@ -10,10 +10,11 @@ use mcsv_common as c;
 use pumpkin_plugin_api::command::{ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType};
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::common::Hand;
-use pumpkin_plugin_api::events::{BlockBreakEvent, BlockBurnEvent, BlockExplodeEvent, BlockIgniteEvent, BlockPlaceEvent, CreatureSpawnEvent, EntityDamageByEntityEvent, EntityDamageEvent, EntityExplodeEvent, EventHandler, EventPriority, FoodLevelChangeEvent, FromIntoEvent, InteractAction, PlayerDropItemEvent, PlayerInteractEvent, PlayerMoveEvent};
+use pumpkin_plugin_api::events::{BlockBreakEvent, BlockBurnEvent, BlockExplodeEvent, BlockIgniteEvent, BlockPlaceEvent, CreatureSpawnEvent, EntityDamageByEntityEvent, EntityDamageEvent, EntityExplodeEvent, EventHandler, EventPriority, EventRef, FoodLevelChangeEvent, PlayerDropItemEvent, PlayerInteractEvent, PlayerMoveEvent};
 use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
 use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA};
 use pumpkin_plugin_api::player::Player;
+use pumpkin_plugin_api::events_wit::InteractAction;
 use pumpkin_plugin_api::{Context, DamageType, Plugin, PluginMetadata, Server, register_plugin};
 
 use crate::defs::{self, Config, GLOBAL, Map, NS, Region, Say};
@@ -41,6 +42,12 @@ fn try_lock() -> Option<std::sync::MutexGuard<'static, Option<State>>> {
         Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
         Err(std::sync::TryLockError::WouldBlock) => None,
     }
+}
+
+/// Runs `f` on the state under the lock. Never await inside `f`.
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    let mut g = try_lock()?;
+    g.as_mut().map(f)
 }
 
 fn msg(th: bool, thai: &str, english: &str) -> String {
@@ -81,17 +88,16 @@ fn deny(st: &mut State, p: &Player, flag: &str) {
     c::action_bar(p, &msg(th, &format!("&cที่นี่{what}ไม่ได้"), &format!("&cVoce nao pode {what} aqui")));
 }
 
-/// Is a player refused `flag` at a block (and told so)?
-fn refused(st: &mut State, p: &Player, flag: &str, at: (i32, i32, i32)) -> bool {
-    if matches!(flag, "build" | "interact" | "entry" | "item-drop") && p.has_permission(&format!("{NS}:bypass")) {
+/// Is a player refused `flag` at a block (and told so)? The bypass permission is asked only
+/// when the region says no, to keep the await off the common path.
+async fn refused(p: &Player, flag: &str, at: (i32, i32, i32)) -> bool {
+    let world = p.get_world().get_dimension();
+    let no = with(|st| st.map.say(flag, &world, at.0, at.1, at.2, Some(&c::game::key(p))) == Say::Deny).unwrap_or(false);
+    if !no || (matches!(flag, "build" | "interact" | "entry" | "item-drop") && p.has_permission(format!("{NS}:bypass")).await) {
         return false;
     }
-    let world = p.get_world().get_dimension();
-    let no = st.map.say(flag, &world, at.0, at.1, at.2, Some(&c::game::key(p))) == Say::Deny;
-    if no {
-        deny(st, p, flag);
-    }
-    no
+    with(|st| deny(st, p, flag));
+    true
 }
 
 /// A flag at a place in any world (for events without a world).
@@ -100,108 +106,109 @@ fn denied_anywhere(st: &State, flag: &str, at: (i32, i32, i32)) -> bool {
     worlds.iter().any(|w| st.map.say(flag, w, at.0, at.1, at.2, None) == Say::Deny)
 }
 
-type Data<E> = <E as FromIntoEvent>::Data;
-
 macro_rules! guard {
-    ($name:ident, $event:ty, |$st:ident, $e:ident| $body:block) => {
+    ($name:ident, $event:ty, |$e:ident| $body:block) => {
         struct $name;
         impl EventHandler<$event> for $name {
-            fn handle(&self, _server: Server, mut $e: Data<$event>) -> Data<$event> {
-                if $e.cancelled {
-                    return $e;
+            async fn handle(&self, _server: Server, ev: EventRef<'_, $event>) {
+                let Ok($e) = ev.get() else { return };
+                if $e.cancelled || with(|st| st.map.regions.is_empty()).unwrap_or(true) {
+                    return;
                 }
-                if let Some($st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
-                    if !$st.map.regions.is_empty() && $body {
-                        $e.cancelled = true;
-                    }
+                if $body {
+                    let _ = ev.update(|e| e.cancelled = true);
                 }
-                $e
             }
         }
     };
 }
 
-guard!(OnBreak, BlockBreakEvent, |st, e| {
+guard!(OnBreak, BlockBreakEvent, |e| {
     match &e.player {
-        Some(p) => refused(st, p, "build", (e.block_pos.x, e.block_pos.y, e.block_pos.z)),
+        Some(p) => refused(p, "build", (e.block_pos.x, e.block_pos.y, e.block_pos.z)).await,
         None => false,
     }
 });
 
-guard!(OnPlace, BlockPlaceEvent, |st, e| { refused(st, &e.player, "build", (e.block_pos.x, e.block_pos.y, e.block_pos.z)) });
+guard!(OnPlace, BlockPlaceEvent, |e| { refused(&e.player, "build", (e.block_pos.x, e.block_pos.y, e.block_pos.z)).await });
 
-guard!(OnUse, PlayerInteractEvent, |st, e| {
+guard!(OnUse, PlayerInteractEvent, |e| {
     match (&e.action, &e.clicked_pos) {
         (InteractAction::RightClickBlock, Some(at)) => {
             let spot = (at.x, at.y, at.z);
-            let held = e.player.get_inventory().get_item_in_hand(Hand::Right).map(|s| c::game::kind_of(&s)).unwrap_or_default();
             if defs::block_use(&e.block) > 0 {
-                refused(st, &e.player, "interact", spot)
-            } else if defs::is_bucket(&held) || defs::item_changes_world(&held) {
-                refused(st, &e.player, "build", spot)
+                refused(&e.player, "interact", spot).await
             } else {
-                false
+                let held = match e.player.get_inventory().get_item_in_hand(Hand::Right) {
+                    Some(s) => c::game::kind_of(&s).await,
+                    None => String::new(),
+                };
+                (defs::is_bucket(&held) || defs::item_changes_world(&held)) && refused(&e.player, "build", spot).await
             }
         }
         _ => false,
     }
 });
 
-guard!(OnDrop, PlayerDropItemEvent, |st, e| { refused(st, &e.player, "item-drop", block_of(e.player.get_position())) });
+guard!(OnDrop, PlayerDropItemEvent, |e| { refused(&e.player, "item-drop", block_of(e.player.get_position())).await });
 
-guard!(OnExplode, EntityExplodeEvent, |st, e| { denied_anywhere(st, "explosions", block_of(e.position)) });
+guard!(OnExplode, EntityExplodeEvent, |e| { with(|st| denied_anywhere(st, "explosions", block_of(e.position))).unwrap_or(false) });
 
-guard!(OnBlockExplode, BlockExplodeEvent, |st, e| { denied_anywhere(st, "explosions", (e.block_pos.x, e.block_pos.y, e.block_pos.z)) });
+guard!(OnBlockExplode, BlockExplodeEvent, |e| { with(|st| denied_anywhere(st, "explosions", (e.block_pos.x, e.block_pos.y, e.block_pos.z))).unwrap_or(false) });
 
-guard!(OnIgnite, BlockIgniteEvent, |st, e| { denied_anywhere(st, "fire-spread", (e.block_pos.x, e.block_pos.y, e.block_pos.z)) });
+guard!(OnIgnite, BlockIgniteEvent, |e| { with(|st| denied_anywhere(st, "fire-spread", (e.block_pos.x, e.block_pos.y, e.block_pos.z))).unwrap_or(false) });
 
-guard!(OnBurn, BlockBurnEvent, |st, e| { st.map.say("fire-spread", &e.target_world.get_dimension(), e.block_pos.x, e.block_pos.y, e.block_pos.z, None) == Say::Deny });
+guard!(OnBurn, BlockBurnEvent, |e| { with(|st| st.map.say("fire-spread", &e.target_world.get_dimension(), e.block_pos.x, e.block_pos.y, e.block_pos.z, None) == Say::Deny).unwrap_or(false) });
 
-guard!(OnSpawn, CreatureSpawnEvent, |st, e| {
+guard!(OnSpawn, CreatureSpawnEvent, |e| {
     // What admins and players put there on purpose still comes
     let reason = e.spawn_reason.to_ascii_lowercase();
     let on_purpose = ["command", "egg", "custom", "plugin", "spawner_egg", "dispense"].iter().any(|r| reason.contains(r));
     let at = block_of(e.position);
-    !on_purpose && st.map.say("mob-spawning", &e.target_world.get_dimension(), at.0, at.1, at.2, None) == Say::Deny
+    !on_purpose && with(|st| st.map.say("mob-spawning", &e.target_world.get_dimension(), at.0, at.1, at.2, None) == Say::Deny).unwrap_or(false)
 });
 
 struct OnHurt;
 impl EventHandler<EntityDamageEvent> for OnHurt {
-    fn handle(&self, server: Server, mut e: Data<EntityDamageEvent>) -> Data<EntityDamageEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, EntityDamageEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
-        let Some(guard) = try_lock() else { return e };
-        let Some(st) = guard.as_ref() else { return e };
+        let Some(guard) = try_lock() else { return };
+        let Some(st) = guard.as_ref() else { return };
         if st.map.regions.is_empty() {
-            return e;
+            return;
         }
-        let Some(p) = server.get_all_players().into_iter().find(|p| p.as_entity().get_id() as i32 == e.entity_id) else { return e };
+        let Some(p) = server.get_all_players().into_iter().find(|p| p.as_entity().get_id() as i32 == e.entity_id) else { return };
         let at = block_of(p.get_position());
         let world = p.get_world().get_dimension();
         let say = |flag: &str| st.map.say(flag, &world, at.0, at.1, at.2, None);
         if say("invincible") == Say::Allow || (matches!(e.damage_type, DamageType::Fall) && say("fall-damage") == Say::Deny) {
             e.cancelled = true;
         }
-        e
+        if e.cancelled {
+            let _ = ev.set(e);
+        }
     }
 }
 
 struct OnHit;
 impl EventHandler<EntityDamageByEntityEvent> for OnHit {
-    fn handle(&self, server: Server, mut e: Data<EntityDamageByEntityEvent>) -> Data<EntityDamageByEntityEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, EntityDamageByEntityEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
+        let Some(mut guard) = try_lock() else { return };
+        let Some(st) = guard.as_mut() else { return };
         if st.map.regions.is_empty() {
-            return e;
+            return;
         }
         let players = server.get_all_players();
         let victim = players.iter().find(|p| p.as_entity().get_id() as i32 == e.entity_id);
         let attacker = players.iter().find(|p| p.as_entity().get_id() as i32 == e.damager_id);
-        let Some(victim) = victim else { return e };
+        let Some(victim) = victim else { return };
         let world = victim.get_world().get_dimension();
         let at = block_of(victim.get_position());
         match attacker {
@@ -219,20 +226,23 @@ impl EventHandler<EntityDamageByEntityEvent> for OnHit {
                 }
             }
         }
-        e
+        if e.cancelled {
+            let _ = ev.set(e);
+        }
     }
 }
 
 struct OnHunger;
 impl EventHandler<FoodLevelChangeEvent> for OnHunger {
-    fn handle(&self, server: Server, mut e: Data<FoodLevelChangeEvent>) -> Data<FoodLevelChangeEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, FoodLevelChangeEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
-        let Some(guard) = try_lock() else { return e };
-        let Some(st) = guard.as_ref() else { return e };
+        let Some(guard) = try_lock() else { return };
+        let Some(st) = guard.as_ref() else { return };
         if st.map.regions.is_empty() {
-            return e;
+            return;
         }
         if let Some(p) = server.get_all_players().into_iter().find(|p| p.as_entity().get_id() as i32 == e.entity_id) {
             let at = block_of(p.get_position());
@@ -240,49 +250,55 @@ impl EventHandler<FoodLevelChangeEvent> for OnHunger {
                 e.cancelled = true;
             }
         }
-        e
+        if e.cancelled {
+            let _ = ev.set(e);
+        }
     }
 }
 
 struct OnMove;
 impl EventHandler<PlayerMoveEvent> for OnMove {
-    fn handle(&self, _server: Server, mut e: Data<PlayerMoveEvent>) -> Data<PlayerMoveEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerMoveEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         let (from, to) = (block_of(e.from_position), block_of(e.to_position));
         if from == to {
-            return e;
-        }
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
-        if st.map.regions.is_empty() {
-            return e;
+            return;
         }
         let p = &e.player;
         let world = p.get_world().get_dimension();
         let me = c::game::key(p);
-        let entering = st.map.say("entry", &world, to.0, to.1, to.2, Some(&me)) == Say::Deny && st.map.say("entry", &world, from.0, from.1, from.2, Some(&me)) != Say::Deny;
-        if entering && !p.has_permission(&format!("{NS}:bypass")) {
-            deny(st, p, "entry");
-            e.cancelled = true;
-            return e;
+        let Some(Some(entering)) = with(|st| {
+            if st.map.regions.is_empty() {
+                return None;
+            }
+            Some(st.map.say("entry", &world, to.0, to.1, to.2, Some(&me)) == Say::Deny && st.map.say("entry", &world, from.0, from.1, from.2, Some(&me)) != Say::Deny)
+        }) else {
+            return;
+        };
+        if entering && !p.has_permission(format!("{NS}:bypass")).await {
+            with(|st| deny(st, p, "entry"));
+            let _ = ev.update(|e| e.cancelled = true);
+            return;
         }
-        let now = st.map.ids_at(&world, to.0, to.1, to.2);
-        let before = st.inside.insert(me, now.clone()).unwrap_or_default();
-        if now != before {
-            for id in now.iter().filter(|id| !before.contains(id)) {
-                if let Some(text) = st.map.regions.iter().find(|r| r.id == *id).and_then(|r| r.flags.get("greeting")) {
-                    c::action_bar(p, text);
+        with(|st| {
+            let now = st.map.ids_at(&world, to.0, to.1, to.2);
+            let before = st.inside.insert(me, now.clone()).unwrap_or_default();
+            if now != before {
+                for id in now.iter().filter(|id| !before.contains(id)) {
+                    if let Some(text) = st.map.regions.iter().find(|r| r.id == *id).and_then(|r| r.flags.get("greeting")) {
+                        c::action_bar(p, text);
+                    }
+                }
+                for id in before.iter().filter(|id| !now.contains(id)) {
+                    if let Some(text) = st.map.regions.iter().find(|r| r.id == *id).and_then(|r| r.flags.get("farewell")) {
+                        c::action_bar(p, text);
+                    }
                 }
             }
-            for id in before.iter().filter(|id| !now.contains(id)) {
-                if let Some(text) = st.map.regions.iter().find(|r| r.id == *id).and_then(|r| r.flags.get("farewell")) {
-                    c::action_bar(p, text);
-                }
-            }
-        }
-        e
+        });
     }
 }
 
@@ -433,13 +449,9 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
 
 struct Cmd;
 impl CommandHandler for Cmd {
-    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let w = c::words(&args, "args");
-        let lines = {
-            let Some(mut guard) = try_lock() else { return Ok(0) };
-            let Some(st) = guard.as_mut() else { return Ok(0) };
-            run(st, &sender, &server, &w)
-        };
+        let Some(lines) = with(|st| run(st, &sender, &server, &w)) else { return Ok(0) };
         for line in lines {
             c::reply(&sender, &line);
         }
@@ -465,7 +477,7 @@ impl Plugin for Regions {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<(), String> {
+    async fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         let _ = context.register_permission(&Permission { node: format!("{NS}:admin"), description: "Make regions and set their flags".into(), default: PermissionDefault::Op(PermissionLevel::Two), children: vec![] });
         let _ = context.register_permission(&Permission { node: format!("{NS}:bypass"), description: "Build, use and go anywhere".into(), default: PermissionDefault::Op(PermissionLevel::Two), children: vec![] });
@@ -474,33 +486,33 @@ impl Plugin for Regions {
         c::log_info(&format!("{} region(s)", map.regions.len()));
         *STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(State { cfg, map, corners: HashMap::new(), inside: HashMap::new(), told: HashMap::new() });
         let cmd = Command::new(&["rg".to_owned(), "region".to_owned(), NS.to_owned()], "Regions").execute(Cmd).then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Cmd));
-        context.register_command(cmd, &format!("{NS}:admin"));
+        context.register_command(cmd, format!("{NS}:admin")).await;
         let b = true;
-        context.register_event_handler(OnBreak, EventPriority::Normal, b)?;
-        context.register_event_handler(OnPlace, EventPriority::Normal, b)?;
-        context.register_event_handler(OnUse, EventPriority::Normal, b)?;
-        context.register_event_handler(OnDrop, EventPriority::Normal, b)?;
-        context.register_event_handler(OnExplode, EventPriority::Normal, b)?;
-        context.register_event_handler(OnBlockExplode, EventPriority::Normal, b)?;
-        context.register_event_handler(OnIgnite, EventPriority::Normal, b)?;
-        context.register_event_handler(OnBurn, EventPriority::Normal, b)?;
-        context.register_event_handler(OnSpawn, EventPriority::Normal, b)?;
-        context.register_event_handler(OnHurt, EventPriority::Normal, b)?;
-        context.register_event_handler(OnHit, EventPriority::Normal, b)?;
-        context.register_event_handler(OnHunger, EventPriority::Normal, b)?;
-        context.register_event_handler(OnMove, EventPriority::Normal, b)?;
+        context.register_event_handler(OnBreak, EventPriority::Normal, b);
+        context.register_event_handler(OnPlace, EventPriority::Normal, b);
+        context.register_event_handler(OnUse, EventPriority::Normal, b);
+        context.register_event_handler(OnDrop, EventPriority::Normal, b);
+        context.register_event_handler(OnExplode, EventPriority::Normal, b);
+        context.register_event_handler(OnBlockExplode, EventPriority::Normal, b);
+        context.register_event_handler(OnIgnite, EventPriority::Normal, b);
+        context.register_event_handler(OnBurn, EventPriority::Normal, b);
+        context.register_event_handler(OnSpawn, EventPriority::Normal, b);
+        context.register_event_handler(OnHurt, EventPriority::Normal, b);
+        context.register_event_handler(OnHit, EventPriority::Normal, b);
+        context.register_event_handler(OnHunger, EventPriority::Normal, b);
+        context.register_event_handler(OnMove, EventPriority::Normal, b);
         c::mark_running(VERSION);
         Ok(())
     }
 
-    fn on_unload(&self, _context: Context) -> Result<(), String> {
+    async fn on_unload(&self, _context: Context) -> Result<(), String> {
         c::mark_stopped();
         Ok(())
     }
 
     /// Other plugins: `{"kind":"flag","flag","world","x","y","z","player"?}` answers
     /// `{"ok":true,"say":"allow"|"deny"|"unset"}`.
-    fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
+    async fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
         let v: serde_json::Value = serde_json::from_slice(&message).map_err(|e| e.to_string())?;
         let guard = try_lock().ok_or("busy")?;
         let st = guard.as_ref().ok_or("not loaded")?;
