@@ -1,0 +1,7 @@
+// Only the WASI 0.3 HTTP client, for `mcsv_common::http` (deps copied from wasmtime-wasi-http 51, the
+// version Pumpkin's host links: `wasmtime_wasi_http::p3`).
+package mcsv:common;
+
+world http-client {
+  import wasi:http/client@0.3.0;
+}

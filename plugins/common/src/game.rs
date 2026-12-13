@@ -48,37 +48,40 @@ pub fn upright(text: &str) -> TextComponent {
 }
 
 /// A window button: an item of the game with a name and lore lines.
-pub fn button(material: &str, name: &str, lore: &[String]) -> ItemStack {
+pub async fn button(material: &str, name: &str, lore: &[String]) -> ItemStack {
     let mut stack = ItemStack::new(material, 1);
-    if is_empty_stack(&stack) {
+    if is_empty_stack(&stack).await {
         stack = ItemStack::new("minecraft:paper", 1);
     }
-    stack.set_custom_name(Some(upright(name)));
+    stack.set_custom_name(Some(upright(name))).await;
     if !lore.is_empty() {
-        stack.set_lore(lore.iter().map(|l| upright(l)).collect());
+        stack.set_lore(lore.iter().map(|l| upright(l)).collect()).await;
     }
     stack
 }
 
 // ---- items --------------------------------------------------------------------------
 
-pub fn is_empty_stack(stack: &ItemStack) -> bool {
-    stack.get_count() == 0 || stack.get_registry_key().ends_with("air")
+pub async fn is_empty_stack(stack: &ItemStack) -> bool {
+    stack.get_count().await == 0 || stack.get_registry_key().await.ends_with("air")
 }
 
-pub fn is_empty(stack: &Option<ItemStack>) -> bool {
-    stack.as_ref().is_none_or(is_empty_stack)
+pub async fn is_empty(stack: &Option<ItemStack>) -> bool {
+    match stack {
+        Some(s) => is_empty_stack(s).await,
+        None => true,
+    }
 }
 
 /// `minecraft:wheat_seeds` however the server spells an item's kind.
-pub fn kind_of(stack: &ItemStack) -> String {
-    let key = stack.get_registry_key();
+pub async fn kind_of(stack: &ItemStack) -> String {
+    let key = stack.get_registry_key().await;
     if key.contains(':') { key } else { format!("minecraft:{key}") }
 }
 
 /// Which item of CustomItems a stack is.
-pub fn customitem_of(stack: &ItemStack) -> Option<String> {
-    let tree = stack.get_custom_data("customitems", "id")?;
+pub async fn customitem_of(stack: &ItemStack) -> Option<String> {
+    let tree = stack.get_custom_data("customitems".into(), "id".into()).await?;
     match tree.tags.get(tree.root as usize) {
         Some(NbtTag::StringTag(id)) => Some(id.clone()),
         _ => None,
@@ -86,26 +89,36 @@ pub fn customitem_of(stack: &ItemStack) -> Option<String> {
 }
 
 /// A plain item of the game: no name, no enchantments, no other data.
-pub fn is_plain(stack: &ItemStack) -> bool {
-    stack.get_custom_name().is_none() && stack.get_enchantments().is_empty() && stack.get_components().is_empty()
+pub async fn is_plain(stack: &ItemStack) -> bool {
+    stack.get_custom_name().await.is_none() && stack.get_enchantments().await.is_empty() && stack.get_components().await.is_empty()
 }
 
 /// Free slots of the 36 in a player's inventory.
-pub fn empty_slots(p: &Player) -> usize {
-    (0u8..36).filter(|s| is_empty(&p.get_inventory_item(*s))).count()
+pub async fn empty_slots(p: &Player) -> usize {
+    let mut n = 0;
+    for s in 0u8..36 {
+        if is_empty(&p.get_inventory_item(s)).await {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// Put plain items of the game into a player's inventory: their stacks first, then empty
 /// slots. Returns how many found no room.
-pub fn give_game(p: &Player, name: &str, count: u32) -> u32 {
-    let max = u32::from(ItemStack::new(name, 1).get_max_count().max(1));
+pub async fn give_game(p: &Player, name: &str, count: u32) -> u32 {
+    let max = u32::from(ItemStack::new(name, 1).get_max_count().await.max(1));
     let mut left = count;
     let slots: Vec<Option<ItemStack>> = (0u8..36).map(|s| p.get_inventory_item(s)).collect();
     for (slot, have) in slots.iter().enumerate() {
-        let Some(stack) = have.as_ref().filter(|s| kind_of(s) == name && is_plain(s)) else { continue };
-        let room = max.saturating_sub(u32::from(stack.get_count())).min(left);
+        let Some(stack) = have.as_ref() else { continue };
+        if kind_of(stack).await != name || !is_plain(stack).await {
+            continue;
+        }
+        let had = u32::from(stack.get_count().await);
+        let room = max.saturating_sub(had).min(left);
         if room > 0 {
-            p.set_inventory_item(slot as u8, Some(ItemStack::new(name, (u32::from(stack.get_count()) + room) as u8)));
+            p.set_inventory_item(slot as u8, Some(ItemStack::new(name, (had + room) as u8))).await;
             left -= room;
         }
     }
@@ -113,9 +126,9 @@ pub fn give_game(p: &Player, name: &str, count: u32) -> u32 {
         if left == 0 {
             break;
         }
-        if is_empty(have) {
+        if is_empty(have).await {
             let add = max.min(left);
-            p.set_inventory_item(slot as u8, Some(ItemStack::new(name, add as u8)));
+            p.set_inventory_item(slot as u8, Some(ItemStack::new(name, add as u8))).await;
             left -= add;
         }
     }
@@ -123,49 +136,57 @@ pub fn give_game(p: &Player, name: &str, count: u32) -> u32 {
 }
 
 /// Put one whole stack (with all its data) into the first empty slot. False = no room.
-pub fn give_stack(p: &Player, stack: ItemStack) -> bool {
-    match (0u8..36).find(|s| is_empty(&p.get_inventory_item(*s))) {
-        Some(slot) => {
-            p.set_inventory_item(slot, Some(stack));
-            true
+pub async fn give_stack(p: &Player, stack: ItemStack) -> bool {
+    for slot in 0u8..36 {
+        if is_empty(&p.get_inventory_item(slot)).await {
+            p.set_inventory_item(slot, Some(stack)).await;
+            return true;
         }
-        None => false,
     }
+    false
 }
 
 /// An item of the game (`minecraft:…`) or of CustomItems (its id) into a player's inventory.
 /// CustomItems is asked by message; `false` when it did not answer (not installed or busy).
-pub fn give_item(p: &Player, item: &str, count: u32) -> bool {
+pub async fn give_item(p: &Player, item: &str, count: u32) -> bool {
     if count == 0 {
         return true;
     }
     if item.starts_with("minecraft:") {
-        give_game(p, item, count);
+        give_game(p, item, count).await;
         return true;
     }
-    crate::ipc("customitems", &serde_json::json!({ "kind": "give", "player": key(p), "item": item, "count": count })).is_some()
+    crate::ipc("customitems", &serde_json::json!({ "kind": "give", "player": key(p), "item": item, "count": count })).await.is_some()
 }
 
 /// Take one of what the player holds in their main hand (a creative player keeps it).
-pub fn use_one_in_hand(p: &Player) {
+pub async fn use_one_in_hand(p: &Player) {
     if matches!(p.get_gamemode(), GameMode::Creative) {
         return;
     }
     let inv = p.get_inventory();
     if let Some(stack) = inv.get_item_in_hand(Hand::Right) {
-        let n = stack.get_count();
+        let n = stack.get_count().await;
         if n > 1 {
-            stack.set_count(n - 1);
-            inv.set_item_in_hand(Hand::Right, Some(stack));
+            stack.set_count(n - 1).await;
+            inv.set_item_in_hand(Hand::Right, Some(stack)).await;
         } else {
-            inv.set_item_in_hand(Hand::Right, None);
+            inv.set_item_in_hand(Hand::Right, None).await;
         }
     }
 }
 
 /// The item's custom data `namespace:key` when it is a string.
-pub fn string_data(stack: &ItemStack, namespace: &str, data_key: &str) -> Option<String> {
-    let tree = stack.get_custom_data(namespace, data_key)?;
+pub async fn string_data(stack: &ItemStack, namespace: &str, data_key: &str) -> Option<String> {
+    let tree = stack.get_custom_data(namespace.into(), data_key.into()).await?;
+    match tree.tags.get(tree.root as usize) {
+        Some(NbtTag::StringTag(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// The string at the root of a custom-data tree.
+pub fn tree_string(tree: &NbtTree) -> Option<String> {
     match tree.tags.get(tree.root as usize) {
         Some(NbtTag::StringTag(s)) => Some(s.clone()),
         _ => None,
@@ -180,24 +201,24 @@ pub fn string_tree(text: &str) -> NbtTree {
 
 /// Money through the Basics plugin, by player name. `None`: Basics is not there or busy.
 pub mod money {
-    fn ask(kind: &str, player: &str, amount: f64) -> Option<serde_json::Value> {
-        crate::ipc("basics", &serde_json::json!({ "kind": kind, "player": player, "amount": amount }))
+    async fn ask(kind: &str, player: &str, amount: f64) -> Option<serde_json::Value> {
+        crate::ipc("basics", &serde_json::json!({ "kind": kind, "player": player, "amount": amount })).await
     }
 
-    pub fn balance(player: &str) -> Option<f64> {
-        ask("balance", player, 0.0)?.get("balance")?.as_f64()
+    pub async fn balance(player: &str) -> Option<f64> {
+        ask("balance", player, 0.0).await?.get("balance")?.as_f64()
     }
 
     /// The new balance.
-    pub fn deposit(player: &str, amount: f64) -> Option<f64> {
-        let v = ask("deposit", player, amount)?;
+    pub async fn deposit(player: &str, amount: f64) -> Option<f64> {
+        let v = ask("deposit", player, amount).await?;
         v.get("ok")?.as_bool()?.then(|| v.get("balance")?.as_f64())?
     }
 
     /// `Some(Ok(new balance))`, `Some(Err(balance))` when there is not enough, `None` when
     /// Basics did not answer.
-    pub fn withdraw(player: &str, amount: f64) -> Option<Result<f64, f64>> {
-        let v = ask("withdraw", player, amount)?;
+    pub async fn withdraw(player: &str, amount: f64) -> Option<Result<f64, f64>> {
+        let v = ask("withdraw", player, amount).await?;
         let balance = v.get("balance")?.as_f64()?;
         Some(if v.get("ok")?.as_bool()? { Ok(balance) } else { Err(balance) })
     }
@@ -254,8 +275,8 @@ pub fn sweep_near(entity: &Entity, ns: &str, reach: f64) {
 /// May this player change the world at this column, by the Claims plugin? `need` is `build`,
 /// `container` or `access`. `Err(owner)` when the land is someone else's; `Ok` when Claims is
 /// not installed or did not answer (it is busy only while it runs its own handler).
-pub fn may(p: &Player, x: f64, z: f64, need: &str) -> Result<(), String> {
-    let answer = crate::ipc("claims", &serde_json::json!({ "kind": "may", "player": key(p), "name": p.get_name(), "world": p.get_world().get_dimension(), "x": x, "z": z, "need": need }));
+pub async fn may(p: &Player, x: f64, z: f64, need: &str) -> Result<(), String> {
+    let answer = crate::ipc("claims", &serde_json::json!({ "kind": "may", "player": key(p), "name": p.get_name(), "world": p.get_world().get_dimension(), "x": x, "z": z, "need": need })).await;
     match answer {
         Some(v) if v.get("allowed").and_then(serde_json::Value::as_bool) == Some(false) => Err(v.get("owner").and_then(serde_json::Value::as_str).unwrap_or("?").to_owned()),
         _ => Ok(()),

@@ -117,7 +117,7 @@ mod tests {
 
 // ---- listening ------------------------------------------------------------------------
 
-use pumpkin_plugin_api::events::{BlockBreakEvent, BlockPlaceEvent, CraftItemEvent, EntityDamageByEntityEvent, EntityDeathEvent, EntityTameEvent, EventHandler, EventPriority, FromIntoEvent, FurnaceExtractEvent, PlayerFishEvent, PlayerItemConsumeEvent};
+use pumpkin_plugin_api::events::{BlockBreakEvent, BlockPlaceEvent, CraftItemEvent, EntityDamageByEntityEvent, EntityDeathEvent, EntityTameEvent, EventHandler, EventPriority, EventRef, FurnaceExtractEvent, PlayerFishEvent, PlayerItemConsumeEvent};
 use pumpkin_plugin_api::player::Player;
 use pumpkin_plugin_api::wit::pumpkin::plugin::event::PlayerFishState;
 use pumpkin_plugin_api::Context;
@@ -126,10 +126,11 @@ use pumpkin_plugin_api::Context;
 pub type Spot = (String, i32, i32, i32);
 
 /// Where a plugin takes its players' deeds.
+#[allow(async_fn_in_trait, reason = "guest futures are not Send")]
 pub trait Sink: Copy + Send + Sync + 'static {
     /// A deed by an online player; `spot` is the block of a break or a place. Events that
     /// another plugin cancelled before are not told.
-    fn deed(&self, server: &Server, p: &Player, deed: Deed, spot: Option<Spot>);
+    async fn deed(&self, server: &Server, p: &Player, deed: Deed, spot: Option<Spot>);
     /// Run `f` on the plugin's kill notes and its tick count (skip it when the state is busy).
     fn with_kills(&self, f: &mut dyn FnMut(&mut Kills, u64));
 }
@@ -137,106 +138,104 @@ pub trait Sink: Copy + Send + Sync + 'static {
 #[derive(Clone, Copy)]
 struct Hook<S>(S);
 
-type Data<E> = <E as FromIntoEvent>::Data;
-
 impl<S: Sink> EventHandler<BlockBreakEvent> for Hook<S> {
-    fn handle(&self, server: Server, e: Data<BlockBreakEvent>) -> Data<BlockBreakEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, BlockBreakEvent>) {
+        let Ok(e) = ev.get() else { return };
         if let (false, Some(p)) = (e.cancelled, &e.player) {
             let spot = (p.get_world().get_dimension(), e.block_pos.x, e.block_pos.y, e.block_pos.z);
-            self.0.deed(&server, p, Deed::Break(bare(&e.block)), Some(spot));
+            self.0.deed(&server, p, Deed::Break(bare(&e.block)), Some(spot)).await;
         }
-        e
     }
 }
 
 impl<S: Sink> EventHandler<BlockPlaceEvent> for Hook<S> {
-    fn handle(&self, server: Server, e: Data<BlockPlaceEvent>) -> Data<BlockPlaceEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, BlockPlaceEvent>) {
+        let Ok(e) = ev.get() else { return };
         if !e.cancelled {
             let spot = (e.player.get_world().get_dimension(), e.block_pos.x, e.block_pos.y, e.block_pos.z);
-            self.0.deed(&server, &e.player, Deed::Place(bare(&e.block_placed)), Some(spot));
+            self.0.deed(&server, &e.player, Deed::Place(bare(&e.block_placed)), Some(spot)).await;
         }
-        e
     }
 }
 
 impl<S: Sink> EventHandler<EntityDamageByEntityEvent> for Hook<S> {
-    fn handle(&self, server: Server, e: Data<EntityDamageByEntityEvent>) -> Data<EntityDamageByEntityEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, EntityDamageByEntityEvent>) {
+        let Ok(e) = ev.get() else { return };
         if !e.cancelled {
             self.0.with_kills(&mut |kills, tick| kills.hit(&server, e.entity_id, e.damager_id, tick));
         }
-        e
     }
 }
 
 impl<S: Sink> EventHandler<EntityDeathEvent> for Hook<S> {
-    fn handle(&self, server: Server, e: Data<EntityDeathEvent>) -> Data<EntityDeathEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, EntityDeathEvent>) {
+        let Ok(e) = ev.get() else { return };
         let mut killed = None;
         self.0.with_kills(&mut |kills, tick| killed = kills.died(e.entity_id, tick));
         if let Some((player, kind)) = killed
             && let Some(p) = crate::game::online(&server, &player)
         {
-            self.0.deed(&server, &p, Deed::Kill(kind), None);
+            self.0.deed(&server, &p, Deed::Kill(kind), None).await;
         }
-        e
     }
 }
 
 impl<S: Sink> EventHandler<PlayerFishEvent> for Hook<S> {
-    fn handle(&self, server: Server, e: Data<PlayerFishEvent>) -> Data<PlayerFishEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, PlayerFishEvent>) {
+        let Ok(e) = ev.get() else { return };
         if !e.cancelled && matches!(e.state, PlayerFishState::CaughtFish) {
-            self.0.deed(&server, &e.player, Deed::Fish, None);
+            self.0.deed(&server, &e.player, Deed::Fish, None).await;
         }
-        e
     }
 }
 
 impl<S: Sink> EventHandler<CraftItemEvent> for Hook<S> {
-    fn handle(&self, server: Server, e: Data<CraftItemEvent>) -> Data<CraftItemEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, CraftItemEvent>) {
+        let Ok(e) = ev.get() else { return };
         if !e.cancelled {
-            self.0.deed(&server, &e.player, Deed::Craft(bare(&e.recipe_id)), None);
+            self.0.deed(&server, &e.player, Deed::Craft(bare(&e.recipe_id)), None).await;
         }
-        e
     }
 }
 
 impl<S: Sink> EventHandler<FurnaceExtractEvent> for Hook<S> {
-    fn handle(&self, server: Server, e: Data<FurnaceExtractEvent>) -> Data<FurnaceExtractEvent> {
-        self.0.deed(&server, &e.player, Deed::Smelt(bare(&e.item_id), e.item_amount), None);
-        e
+    async fn handle(&self, server: Server, ev: EventRef<'_, FurnaceExtractEvent>) {
+        let Ok(e) = ev.get() else { return };
+        self.0.deed(&server, &e.player, Deed::Smelt(bare(&e.item_id), e.item_amount), None).await;
     }
 }
 
 impl<S: Sink> EventHandler<PlayerItemConsumeEvent> for Hook<S> {
-    fn handle(&self, server: Server, e: Data<PlayerItemConsumeEvent>) -> Data<PlayerItemConsumeEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, PlayerItemConsumeEvent>) {
+        let Ok(e) = ev.get() else { return };
         if !e.cancelled {
-            self.0.deed(&server, &e.player, Deed::Eat(bare(&e.item_name)), None);
+            self.0.deed(&server, &e.player, Deed::Eat(bare(&e.item_name)), None).await;
         }
-        e
     }
 }
 
 impl<S: Sink> EventHandler<EntityTameEvent> for Hook<S> {
-    fn handle(&self, server: Server, e: Data<EntityTameEvent>) -> Data<EntityTameEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, EntityTameEvent>) {
+        let Ok(e) = ev.get() else { return };
         if !e.cancelled
             && let Some(kind) = e.owner.as_entity().get_nearby_entities(8.0, 8.0, 8.0).into_iter().find(|x| x.get_id() as i32 == e.entity_id).map(|x| entity_name(x.get_type()))
         {
-            self.0.deed(&server, &e.owner, Deed::Tame(kind), None);
+            self.0.deed(&server, &e.owner, Deed::Tame(kind), None).await;
         }
-        e
     }
 }
 
 /// Listen for every deed and tell `sink`. Call once in `on_load`.
 pub fn listen<S: Sink>(context: &Context, sink: S) -> Result<(), String> {
     let p = EventPriority::Lowest;
-    context.register_event_handler::<BlockBreakEvent, _>(Hook(sink), p, false)?;
-    context.register_event_handler::<BlockPlaceEvent, _>(Hook(sink), p, false)?;
-    context.register_event_handler::<EntityDamageByEntityEvent, _>(Hook(sink), p, false)?;
-    context.register_event_handler::<EntityDeathEvent, _>(Hook(sink), p, false)?;
-    context.register_event_handler::<PlayerFishEvent, _>(Hook(sink), p, false)?;
-    context.register_event_handler::<CraftItemEvent, _>(Hook(sink), p, false)?;
-    context.register_event_handler::<FurnaceExtractEvent, _>(Hook(sink), p, false)?;
-    context.register_event_handler::<PlayerItemConsumeEvent, _>(Hook(sink), p, false)?;
-    context.register_event_handler::<EntityTameEvent, _>(Hook(sink), p, false)?;
+    context.register_event_handler::<BlockBreakEvent, _>(Hook(sink), p, false);
+    context.register_event_handler::<BlockPlaceEvent, _>(Hook(sink), p, false);
+    context.register_event_handler::<EntityDamageByEntityEvent, _>(Hook(sink), p, false);
+    context.register_event_handler::<EntityDeathEvent, _>(Hook(sink), p, false);
+    context.register_event_handler::<PlayerFishEvent, _>(Hook(sink), p, false);
+    context.register_event_handler::<CraftItemEvent, _>(Hook(sink), p, false);
+    context.register_event_handler::<FurnaceExtractEvent, _>(Hook(sink), p, false);
+    context.register_event_handler::<PlayerItemConsumeEvent, _>(Hook(sink), p, false);
+    context.register_event_handler::<EntityTameEvent, _>(Hook(sink), p, false);
     Ok(())
 }
