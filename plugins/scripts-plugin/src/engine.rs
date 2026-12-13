@@ -1,11 +1,17 @@
 //! The interpreter: loaded scripts, variables, resumable triggers, commands and events.
 //! Everything the server does goes through [`Host`], so the engine runs in unit tests too.
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::ast::*;
 use crate::parse::{self, Names, ScriptError};
 use crate::value::{self, Item, Loc, PlayerRef, Value, loose_cmp, loose_eq, to_text};
+
+/// What the server's slow calls return: the engine waits for them, and other callbacks of the
+/// plugin may run meanwhile.
+pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 pub trait Host {
     /// Unix time in seconds.
@@ -18,9 +24,9 @@ pub trait Host {
     fn offline_player(&mut self, name: &str) -> PlayerRef;
     fn item(&mut self, text: &str) -> Option<Item>;
     fn get(&mut self, target: &Value, prop: Prop) -> Value;
-    fn set(&mut self, target: &Value, prop: Prop, value: &Value) -> Result<(), String>;
-    fn check(&mut self, check: Check, args: &[Value]) -> bool;
-    fn fx(&mut self, fx: Fx, args: &[Value], flags: u32) -> Result<(), String>;
+    fn set<'a>(&'a mut self, target: &'a Value, prop: Prop, value: &'a Value) -> HostFuture<'a, Result<(), String>>;
+    fn check<'a>(&'a mut self, check: Check, args: &'a [Value]) -> HostFuture<'a, bool>;
+    fn fx<'a>(&'a mut self, fx: Fx, args: &'a [Value], flags: u32) -> HostFuture<'a, Result<(), String>>;
     fn send(&mut self, to: &Value, text: &str, kind: SendKind);
     fn broadcast(&mut self, text: &str);
     fn log(&mut self, line: &str);
@@ -397,20 +403,20 @@ impl Engine {
     }
 
     /// Runs the script's `on unload` triggers, then removes it with its waiting triggers.
-    pub fn unload(&mut self, host: &mut dyn Host, name: &str) -> bool {
+    pub async fn unload(&mut self, host: &mut dyn Host, name: &str) -> bool {
         if !self.scripts.contains_key(name) {
             return false;
         }
-        self.fire_script(host, name, EventKind::Unload);
+        self.fire_script(host, name, EventKind::Unload).await;
         self.drop_script(name);
         true
     }
 
     /// `on load` / `on unload` of one script.
-    pub fn fire_script(&mut self, host: &mut dyn Host, name: &str, kind: EventKind) {
+    pub async fn fire_script(&mut self, host: &mut dyn Host, name: &str, kind: EventKind) {
         let list: Vec<Arc<Trigger>> = self.scripts.get(name).map(|l| l.triggers.iter().filter(|t| t.kind == kind).cloned().collect()).unwrap_or_default();
         for t in list {
-            self.start(host, &t.code, Ctx::default(), Vec::new());
+            self.start(host, &t.code, Ctx::default(), Vec::new()).await;
         }
     }
 
@@ -502,19 +508,19 @@ impl Engine {
     }
 
     /// Runs every trigger of this kind; returns the context with `cancelled` and changed values.
-    pub fn fire(&mut self, host: &mut dyn Host, kind: EventKind, mut ctx: Ctx) -> Ctx {
+    pub async fn fire(&mut self, host: &mut dyn Host, kind: EventKind, mut ctx: Ctx) -> Ctx {
         let list: Vec<Arc<Trigger>> = match self.triggers.get(&kind) {
             Some(l) => l.iter().filter(|t| Self::matches(t, &ctx)).cloned().collect(),
             None => return ctx,
         };
         for t in list {
-            ctx = self.start(host, &t.code, ctx, Vec::new());
+            ctx = self.start(host, &t.code, ctx, Vec::new()).await;
         }
         ctx
     }
 
     /// Starts a trigger; a trigger that waits keeps a copy of the context.
-    fn start(&mut self, host: &mut dyn Host, code: &Arc<Code>, ctx: Ctx, locals: Vec<(String, Value)>) -> Ctx {
+    async fn start(&mut self, host: &mut dyn Host, code: &Arc<Code>, ctx: Ctx, locals: Vec<(String, Value)>) -> Ctx {
         let mut frame = Frame::new(Arc::clone(code), false);
         for (k, v) in locals {
             frame.locals.set(&k, v, usize::MAX);
@@ -525,15 +531,15 @@ impl Engine {
             self.report(host, code, 0, &msg);
             return task.ctx;
         }
-        self.resume(host, task)
+        self.resume(host, task).await
     }
 
     /// Runs a task until it ends or waits, and gives its context back.
-    fn resume(&mut self, host: &mut dyn Host, mut task: Task) -> Ctx {
+    async fn resume(&mut self, host: &mut dyn Host, mut task: Task) -> Ctx {
         let tick_left = self.limits.tick_ops.saturating_sub(self.tick_ops);
         let budget = self.limits.run_ops.min(tick_left).max(1);
         let mut rt = Rt { host, budget, depth: 0, capped: tick_left < self.limits.run_ops };
-        let end = self.run(&mut rt, &mut task, false);
+        let end = self.run(&mut rt, &mut task, false).await;
         self.tick_ops += budget - rt.budget;
         match end {
             Some(End::Wait(ticks)) => {
@@ -556,7 +562,7 @@ impl Engine {
     }
 
     /// Once per server tick: wake waiting triggers and run the timers.
-    pub fn tick(&mut self, host: &mut dyn Host) {
+    pub async fn tick(&mut self, host: &mut dyn Host) {
         self.tick += 1;
         self.tick_ops = 0;
         if self.tasks.iter().any(|t| t.wake <= self.tick) {
@@ -567,7 +573,7 @@ impl Engine {
                     task.wake = self.tick + 1;
                     self.tasks.push(task);
                 } else {
-                    self.resume(host, task);
+                    self.resume(host, task).await;
                 }
             }
         }
@@ -598,7 +604,7 @@ impl Engine {
         }
         for t in due {
             let world = t.world.clone().unwrap_or_else(|| "world".into());
-            self.start(host, &t.code, Ctx::default().with("world", Value::World(world)), Vec::new());
+            self.start(host, &t.code, Ctx::default().with("world", Value::World(world)), Vec::new()).await;
         }
     }
 
@@ -618,8 +624,26 @@ impl Engine {
         out
     }
 
+    /// Tells the sender of a command one of the engine's sentences, or the script's own text for it.
+    async fn say(&mut self, host: &mut dyn Host, cmd: &Arc<CommandDef>, sender: &Value, ctx: &Ctx, custom: &Option<Expr>, default: String) {
+        let text = match custom {
+            Some(e) => {
+                let mut task = Task { frames: vec![Frame::new(Arc::clone(&cmd.code), false)], ctx: ctx.clone(), wake: 0, script: cmd.script.clone() };
+                let mut rt = Rt { host: &mut *host, budget: 2000, depth: 0, capped: false };
+                to_text(&self.eval(&mut rt, &mut task, e).await)
+            }
+            None => default,
+        };
+        host.send(sender, &text, SendKind::Chat);
+    }
+
+    async fn usage(&mut self, host: &mut dyn Host, cmd: &Arc<CommandDef>, sender: &Value, ctx: &Ctx) {
+        let m = self.msgs.usage.replace("{usage}", &Self::usage_of(cmd));
+        self.say(host, cmd, sender, ctx, &cmd.usage, m).await;
+    }
+
     /// Runs a script command. False when no script defines it.
-    pub fn run_command(&mut self, host: &mut dyn Host, label: &str, sender: Value, raw_args: &str) -> bool {
+    pub async fn run_command(&mut self, host: &mut dyn Host, label: &str, sender: Value, raw_args: &str) -> bool {
         let label = label.to_lowercase();
         let Some(cmd) = self.commands.get(&label).cloned() else { return false };
         let player = match &sender {
@@ -633,42 +657,27 @@ impl Engine {
             let world = host.get(&sender, Prop::World);
             ctx.vals.insert("world".into(), world);
         }
-        let say = |eng: &mut Engine, host: &mut dyn Host, ctx: &Ctx, custom: &Option<Expr>, default: String| {
-            let text = match custom {
-                Some(e) => {
-                    let mut task = Task { frames: vec![Frame::new(Arc::clone(&cmd.code), false)], ctx: ctx.clone(), wake: 0, script: cmd.script.clone() };
-                    let mut rt = Rt { host: &mut *host, budget: 2000, depth: 0, capped: false };
-                    to_text(&eng.eval(&mut rt, &mut task, e))
-                }
-                None => default,
-            };
-            host.send(&sender, &text, SendKind::Chat);
-        };
         match (cmd.executable_by, player.is_some()) {
             (ExecBy::Players, false) => {
                 let m = self.msgs.players_only.clone();
-                say(self, host, &ctx, &None, m);
+                self.say(host, &cmd, &sender, &ctx, &None, m).await;
                 return true;
             }
             (ExecBy::Console, true) => {
                 let m = self.msgs.console_only.clone();
-                say(self, host, &ctx, &None, m);
+                self.say(host, &cmd, &sender, &ctx, &None, m).await;
                 return true;
             }
             _ => {}
         }
         if let (Some(node), Some(_)) = (&cmd.permission, &player) {
-            if !host.check(Check::HasPerm, &[sender.clone(), Value::text(node.clone())]) {
+            if !host.check(Check::HasPerm, &[sender.clone(), Value::text(node.clone())]).await {
                 let m = self.msgs.no_permission.clone();
-                say(self, host, &ctx, &cmd.permission_message, m);
+                self.say(host, &cmd, &sender, &ctx, &cmd.permission_message, m).await;
                 return true;
             }
         }
         // arguments
-        let usage = |eng: &mut Engine, host: &mut dyn Host, ctx: &Ctx| {
-            let m = eng.msgs.usage.replace("{usage}", &Self::usage_of(&cmd));
-            say(eng, host, ctx, &cmd.usage, m);
-        };
         let words: Vec<&str> = raw_args.split_whitespace().collect();
         let mut at = 0;
         let mut locals = Vec::new();
@@ -677,7 +686,7 @@ impl Engine {
             match part {
                 ArgPart::Word(w) => {
                     if !words.get(at).is_some_and(|x| x.eq_ignore_ascii_case(w)) {
-                        usage(self, host, &ctx);
+                        self.usage(host, &cmd, &sender, &ctx).await;
                         return true;
                     }
                     at += 1;
@@ -685,14 +694,14 @@ impl Engine {
                 ArgPart::Arg(def) => {
                     let value = if at >= words.len() {
                         if !def.optional {
-                            usage(self, host, &ctx);
+                            self.usage(host, &cmd, &sender, &ctx).await;
                             return true;
                         }
                         match &def.default {
                             Some(e) => {
                                 let mut task = Task { frames: vec![Frame::new(Arc::clone(&cmd.code), false)], ctx: ctx.clone(), wake: 0, script: cmd.script.clone() };
                                 let mut rt = Rt { host: &mut *host, budget: 2000, depth: 0, capped: false };
-                                let v = self.eval(&mut rt, &mut task, e);
+                                let v = self.eval(&mut rt, &mut task, e).await;
                                 match (&def.ty, v) {
                                     (ArgType::Text, v) if !v.is_none() => Value::Text(to_text(&v)),
                                     (_, v) => v,
@@ -730,7 +739,7 @@ impl Engine {
                         match parsed {
                             Some(v) => v,
                             None => {
-                                usage(self, host, &ctx);
+                                self.usage(host, &cmd, &sender, &ctx).await;
                                 return true;
                             }
                         }
@@ -743,12 +752,15 @@ impl Engine {
             }
         }
         if at < words.len() {
-            usage(self, host, &ctx);
+            self.usage(host, &cmd, &sender, &ctx).await;
             return true;
         }
         // cooldown
         if let (Some(p), true) = (&player, cmd.cooldown > 0.0) {
-            let bypass = cmd.cooldown_bypass.as_ref().is_some_and(|node| host.check(Check::HasPerm, &[sender.clone(), Value::text(node.clone())]));
+            let bypass = match &cmd.cooldown_bypass {
+                Some(node) => host.check(Check::HasPerm, &[sender.clone(), Value::text(node.clone())]).await,
+                None => false,
+            };
             if !bypass {
                 let key = (cmd.name.clone(), p.uuid.clone());
                 let now = host.now();
@@ -760,7 +772,7 @@ impl Engine {
                         ctx.vals.insert("elapsed time".into(), Value::Span(elapsed.floor()));
                         ctx.vals.insert("cooldown time".into(), Value::Span(cmd.cooldown));
                         let m = self.msgs.cooldown.replace("{time}", &value::fmt_span(left));
-                        say(self, host, &ctx, &cmd.cooldown_message, m);
+                        self.say(host, &cmd, &sender, &ctx, &cmd.cooldown_message, m).await;
                         return true;
                     }
                 }
@@ -771,13 +783,13 @@ impl Engine {
                 }
             }
         }
-        self.start(host, &cmd.code, ctx, locals);
+        self.start(host, &cmd.code, ctx, locals).await;
         true
     }
 
     // ---- interpreter -------------------------------------------------------------------------
 
-    fn run(&mut self, rt: &mut Rt, task: &mut Task, sync: bool) -> Option<End> {
+    async fn run(&mut self, rt: &mut Rt<'_>, task: &mut Task, sync: bool) -> Option<End> {
         let mut last = Value::None;
         loop {
             let Some(frame) = task.frames.last_mut() else { return Some(End::Done(last)) };
@@ -796,9 +808,9 @@ impl Engine {
             rt.budget -= 1;
             frame.ip += 1;
             match op {
-                Op::Effect(effect) => self.effect(rt, task, effect, &code, ip),
+                Op::Effect(effect) => self.effect(rt, task, effect, &code, ip).await,
                 Op::JumpIfNot(cond, target) => {
-                    if !self.cond(rt, task, cond) {
+                    if !self.cond(rt, task, cond).await {
                         Self::jump(task, *target);
                     }
                 }
@@ -806,21 +818,21 @@ impl Engine {
                 Op::LoopInit(src, end) => {
                     let lf = match src {
                         LoopSrc::Times(e) => {
-                            let n = self.eval(rt, task, e).num().unwrap_or(0.0).floor();
+                            let n = self.eval(rt, task, e).await.num().unwrap_or(0.0).floor();
                             (n >= 1.0).then_some(LoopFrame { items: Vec::new(), pos: 0, counter: Some((1.0, n)), iteration: 1 })
                         }
                         LoopSrc::Range(a, b) => {
-                            let (a, b) = (self.eval(rt, task, a).num().unwrap_or(0.0).ceil(), self.eval(rt, task, b).num().unwrap_or(0.0).floor());
+                            let (a, b) = (self.eval(rt, task, a).await.num().unwrap_or(0.0).ceil(), self.eval(rt, task, b).await.num().unwrap_or(0.0).floor());
                             (a <= b).then_some(LoopFrame { items: Vec::new(), pos: 0, counter: Some((a, b)), iteration: 1 })
                         }
                         LoopSrc::Items(e) => {
                             let items: Vec<(Value, Value)> = match e {
                                 Expr::Var(name) if name.list => {
-                                    let key = self.var_key(rt, task, name);
+                                    let key = self.var_key(rt, task, name).await;
                                     let list = if name.local { task.frames.last().map(|f| f.locals.list(&key)).unwrap_or_default() } else { self.vars.list(&key) };
                                     list.into_iter().map(|(k, v)| (Value::Text(k), v)).collect()
                                 }
-                                _ => self.eval(rt, task, e).flat().into_iter().enumerate().map(|(i, v)| (Value::Num(i as f64 + 1.0), v)).collect(),
+                                _ => self.eval(rt, task, e).await.flat().into_iter().enumerate().map(|(i, v)| (Value::Num(i as f64 + 1.0), v)).collect(),
                             };
                             (!items.is_empty()).then_some(LoopFrame { items, pos: 0, counter: None, iteration: 1 })
                         }
@@ -866,7 +878,7 @@ impl Engine {
                     }
                 }
                 Op::Wait(e) => {
-                    let secs = match self.eval(rt, task, e) {
+                    let secs = match self.eval(rt, task, e).await {
                         Value::Span(s) => s,
                         other => other.num().unwrap_or(0.0),
                     };
@@ -881,7 +893,7 @@ impl Engine {
                     if sync {
                         let msg = self.msgs.wait_in_value.clone();
                         self.report(rt.host, &code, ip, &msg);
-                    } else if self.cond(rt, task, cond) == *while_true {
+                    } else if self.cond(rt, task, cond).await == *while_true {
                         // not yet: look again next tick
                         Self::jump(task, ip);
                         return Some(End::Wait(1));
@@ -889,7 +901,7 @@ impl Engine {
                 }
                 Op::Return(e) => {
                     last = match e {
-                        Some(e) => self.eval(rt, task, e),
+                        Some(e) => self.eval(rt, task, e).await,
                         None => Value::None,
                     };
                     task.frames.pop();
@@ -916,24 +928,24 @@ impl Engine {
         }
     }
 
-    fn var_key(&mut self, rt: &mut Rt, task: &mut Task, name: &VarName) -> String {
+    async fn var_key(&mut self, rt: &mut Rt<'_>, task: &mut Task, name: &VarName) -> String {
         let mut key = String::new();
         for p in &name.parts {
             match p {
                 TextPart::Lit(s) => key.push_str(s),
-                TextPart::Expr(e) => key.push_str(&to_text(&self.eval(rt, task, e))),
+                TextPart::Expr(e) => key.push_str(&to_text(&self.eval(rt, task, e).await)),
             }
         }
         clamp_text(key.to_lowercase(), 200)
     }
 
-    fn text(&mut self, rt: &mut Rt, task: &mut Task, parts: &[TextPart]) -> String {
+    async fn text(&mut self, rt: &mut Rt<'_>, task: &mut Task, parts: &[TextPart]) -> String {
         let mut out = String::new();
         for p in parts {
             match p {
                 TextPart::Lit(s) => out.push_str(s),
                 TextPart::Expr(e) => {
-                    let v = if is_event_block(e) && task.ctx.vals.contains_key("block type") { task.ctx.get("block type") } else { self.eval(rt, task, e) };
+                    let v = if is_event_block(e) && task.ctx.vals.contains_key("block type") { task.ctx.get("block type") } else { self.eval(rt, task, e).await };
                     out.push_str(&self.show(rt, &v));
                 }
             }
@@ -944,7 +956,7 @@ impl Engine {
         clamp_text(out, self.limits.max_text)
     }
 
-    fn show(&mut self, rt: &mut Rt, v: &Value) -> String {
+    fn show(&mut self, rt: &mut Rt<'_>, v: &Value) -> String {
         match v {
             Value::Date(d) => value::fmt_date(*d + rt.host.date_offset(), value::DATE_FORMAT),
             Value::Block(_) => to_text(&rt.host.get(v, Prop::Type)),
@@ -953,14 +965,14 @@ impl Engine {
         }
     }
 
-    fn var_get(&mut self, rt: &mut Rt, task: &mut Task, name: &VarName) -> Value {
-        let key = self.var_key(rt, task, name);
+    async fn var_get(&mut self, rt: &mut Rt<'_>, task: &mut Task, name: &VarName) -> Value {
+        let key = self.var_key(rt, task, name).await;
         let store = if name.local { task.frames.last().map(|f| &f.locals) } else { Some(&self.vars) };
         let Some(store) = store else { return Value::None };
         if name.list { Value::from_list(store.list(&key).into_iter().map(|(_, v)| v).collect()) } else { store.get(&key) }
     }
 
-    fn call(&mut self, rt: &mut Rt, def: &Arc<FunctionDef>, args: Vec<Value>) -> Option<Frame> {
+    async fn call(&mut self, rt: &mut Rt<'_>, def: &Arc<FunctionDef>, args: Vec<Value>) -> Option<Frame> {
         let mut frame = Frame::new(Arc::clone(&def.code), true);
         let mut args = args.into_iter();
         for (name, default) in &def.params {
@@ -968,7 +980,7 @@ impl Engine {
                 (Some(v), _) if !v.is_none() => v,
                 (_, Some(d)) => {
                     let mut empty = Task { frames: Vec::new(), ctx: Ctx::default(), wake: 0, script: String::new() };
-                    self.eval(rt, &mut empty, d)
+                    self.eval(rt, &mut empty, d).await
                 }
                 _ => Value::None,
             };
@@ -986,7 +998,7 @@ impl Engine {
         Some(frame)
     }
 
-    fn call_value(&mut self, rt: &mut Rt, name: &str, args: Vec<Value>, code: Option<(&Code, usize)>) -> Value {
+    async fn call_value(&mut self, rt: &mut Rt<'_>, name: &str, args: Vec<Value>, code: Option<(&Code, usize)>) -> Value {
         let Some(def) = self.functions.get(name).cloned() else { return Value::None };
         if rt.depth >= self.limits.call_depth {
             let msg = self.msgs.recursion.clone();
@@ -995,10 +1007,10 @@ impl Engine {
             }
             return Value::None;
         }
-        let Some(frame) = self.call(rt, &def, args) else { return Value::None };
+        let Some(frame) = self.call(rt, &def, args).await else { return Value::None };
         let mut task = Task { frames: vec![frame], ctx: Ctx::default(), wake: 0, script: def.script.clone() };
         rt.depth += 1;
-        let end = self.run(rt, &mut task, true);
+        let end = self.run(rt, &mut task, true).await;
         rt.depth -= 1;
         match end {
             Some(End::Done(v)) => v,
@@ -1006,7 +1018,7 @@ impl Engine {
         }
     }
 
-    fn builtin(&mut self, rt: &mut Rt, name: &str, args: Vec<Value>) -> Option<Value> {
+    fn builtin(&mut self, rt: &mut Rt<'_>, name: &str, args: Vec<Value>) -> Option<Value> {
         let n = |i: usize| args.get(i).and_then(Value::num).unwrap_or(0.0);
         let all = || args.iter().cloned().flat_map(Value::flat).filter_map(|v| v.num());
         Some(match name {
@@ -1038,7 +1050,7 @@ impl Engine {
         })
     }
 
-    fn loc_of(&mut self, rt: &mut Rt, v: &Value) -> Option<Loc> {
+    fn loc_of(&mut self, rt: &mut Rt<'_>, v: &Value) -> Option<Loc> {
         match v {
             Value::Loc(l) => Some(l.clone()),
             Value::Block(l) => {
@@ -1054,7 +1066,7 @@ impl Engine {
         }
     }
 
-    fn prop(&mut self, rt: &mut Rt, target: Value, prop: Prop) -> Value {
+    fn prop(&mut self, rt: &mut Rt<'_>, target: Value, prop: Prop) -> Value {
         if let Value::List(items) = target {
             return Value::from_list(items.into_iter().map(|v| self.prop(rt, v, prop)).filter(|v| !v.is_none()).collect());
         }
@@ -1091,11 +1103,12 @@ impl Engine {
         }
     }
 
-    fn eval(&mut self, rt: &mut Rt, task: &mut Task, e: &Expr) -> Value {
-        match e {
+    /// Boxed: expressions nest, and a function used as a value runs a whole trigger body.
+    fn eval<'a>(&'a mut self, rt: &'a mut Rt<'_>, task: &'a mut Task, e: &'a Expr) -> Pin<Box<dyn Future<Output = Value> + 'a>> {
+        Box::pin(async move { match e {
             Expr::Lit(v) => v.clone(),
-            Expr::Text(parts) => Value::Text(self.text(rt, task, parts)),
-            Expr::Var(name) => self.var_get(rt, task, name),
+            Expr::Text(parts) => Value::Text(self.text(rt, task, parts).await),
+            Expr::Var(name) => self.var_get(rt, task, name).await,
             Expr::Ev(key) => match task.ctx.vals.get(key.as_str()) {
                 Some(v) => v.clone(),
                 // inside a command `player` is whoever ran it
@@ -1123,18 +1136,18 @@ impl Engine {
             }
             Expr::Prop(inner, Prop::Type) if is_event_block(inner) && task.ctx.vals.contains_key("block type") => task.ctx.get("block type"),
             Expr::Prop(inner, prop) => {
-                let target = self.eval(rt, task, inner);
+                let target = self.eval(rt, task, inner).await;
                 self.prop(rt, target, *prop)
             }
-            Expr::Neg(inner) => self.eval(rt, task, inner).num().map_or(Value::None, |n| Value::Num(-n)),
+            Expr::Neg(inner) => self.eval(rt, task, inner).await.num().map_or(Value::None, |n| Value::Num(-n)),
             Expr::Bin(a, op, b) => {
-                let (a, b) = (self.eval(rt, task, a), self.eval(rt, task, b));
+                let (a, b) = (self.eval(rt, task, a).await, self.eval(rt, task, b).await);
                 self.arith(a, *op, b)
             }
             Expr::List(items, _) => {
                 let mut out = Vec::new();
                 for i in items {
-                    out.extend(self.eval(rt, task, i).flat());
+                    out.extend(self.eval(rt, task, i).await.flat());
                     if out.len() > self.limits.max_list {
                         break;
                     }
@@ -1142,18 +1155,24 @@ impl Engine {
                 Value::from_list(out)
             }
             Expr::Call(name, args) => {
-                let vals: Vec<Value> = args.iter().map(|a| self.eval(rt, task, a)).collect();
+                let mut vals: Vec<Value> = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval(rt, task, a).await);
+                }
                 if self.functions.contains_key(name) {
                     let at = task.frames.last().map(|f| (Arc::clone(&f.code), f.ip.saturating_sub(1)));
-                    return self.call_value(rt, name, vals, at.as_ref().map(|(c, ip)| (&**c, *ip)));
+                    return self.call_value(rt, name, vals, at.as_ref().map(|(c, ip)| (&**c, *ip))).await;
                 }
                 self.builtin(rt, name, vals).unwrap_or(Value::None)
             }
             Expr::Op(op, args, tag) => {
-                let vals: Vec<Value> = args.iter().map(|a| self.eval(rt, task, a)).collect();
+                let mut vals: Vec<Value> = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval(rt, task, a).await);
+                }
                 self.op(rt, *op, vals, tag)
             }
-        }
+        } })
     }
 
     fn arith(&mut self, a: Value, op: char, b: Value) -> Value {
@@ -1190,7 +1209,7 @@ impl Engine {
         }))
     }
 
-    fn op(&mut self, rt: &mut Rt, op: ExprOp, mut a: Vec<Value>, tag: &str) -> Value {
+    fn op(&mut self, rt: &mut Rt<'_>, op: ExprOp, mut a: Vec<Value>, tag: &str) -> Value {
         let text = |i: usize| a.get(i).map(to_text).unwrap_or_default();
         let num = |i: usize| a.get(i).and_then(Value::num);
         match op {
@@ -1409,14 +1428,14 @@ impl Engine {
     // ---- conditions --------------------------------------------------------------------------
 
     /// A block compares by what it is made of.
-    fn solid(&mut self, rt: &mut Rt, v: Value, other: &Value) -> Value {
+    fn solid(&mut self, rt: &mut Rt<'_>, v: Value, other: &Value) -> Value {
         match (&v, other) {
             (Value::Block(_), Value::Item(_) | Value::Text(_) | Value::List(_)) => rt.host.get(&v, Prop::Type),
             _ => v,
         }
     }
 
-    fn compare(&mut self, rt: &mut Rt, a: &Value, op: CmpOp, b: &Value) -> bool {
+    fn compare(&mut self, rt: &mut Rt<'_>, a: &Value, op: CmpOp, b: &Value) -> bool {
         let a = self.solid(rt, a.clone(), b);
         let b = self.solid(rt, b.clone(), &a);
         match op {
@@ -1434,19 +1453,39 @@ impl Engine {
         }
     }
 
-    fn cond(&mut self, rt: &mut Rt, task: &mut Task, c: &Cond) -> bool {
-        match c {
-            Cond::All(list) => list.iter().all(|c| self.cond(rt, task, c)),
-            Cond::Any(list) => list.iter().any(|c| self.cond(rt, task, c)),
+    fn cond<'a>(&'a mut self, rt: &'a mut Rt<'_>, task: &'a mut Task, c: &'a Cond) -> Pin<Box<dyn Future<Output = bool> + 'a>> {
+        Box::pin(async move { match c {
+            Cond::All(list) => {
+                for c in list {
+                    if !self.cond(rt, task, c).await {
+                        return false;
+                    }
+                }
+                true
+            }
+            Cond::Any(list) => {
+                for c in list {
+                    if self.cond(rt, task, c).await {
+                        return true;
+                    }
+                }
+                false
+            }
             Cond::Cmp(l, op, r) => {
                 // the block of the event is compared by the type it had when the event happened
                 let known = task.ctx.vals.get("block type").cloned();
-                let side = |eng: &mut Engine, rt: &mut Rt, task: &mut Task, e: &Expr, other: &Expr| match &known {
-                    Some(ty) if is_event_block(e) && !matches!(other, Expr::Op(ExprOp::BlockAt | ExprOp::BlockRel, ..)) => ty.clone(),
-                    _ => eng.eval(rt, task, e),
+                let fixed = |e: &Expr, other: &Expr| match &known {
+                    Some(ty) if is_event_block(e) && !matches!(other, Expr::Op(ExprOp::BlockAt | ExprOp::BlockRel, ..)) => Some(ty.clone()),
+                    _ => None,
                 };
-                let left = side(self, rt, task, l, r);
-                let right = side(self, rt, task, r, l);
+                let left = match fixed(l, r) {
+                    Some(v) => v,
+                    None => self.eval(rt, task, l).await,
+                };
+                let right = match fixed(r, l) {
+                    Some(v) => v,
+                    None => self.eval(rt, task, r).await,
+                };
                 let any = matches!(r, Expr::List(_, false));
                 let (lefts, rights) = (if left.is_none() { vec![Value::None] } else { left.flat() }, if right.is_none() { vec![Value::None] } else { right.flat() });
                 // `is not a or b` means neither
@@ -1462,20 +1501,27 @@ impl Engine {
             }
             Cond::Check(kind, args, neg) => {
                 if *kind == Check::IsSet {
-                    return args.first().is_some_and(|a| !self.eval(rt, task, a).is_none()) != *neg;
+                    let set = match args.first() {
+                        Some(a) => !self.eval(rt, task, a).await.is_none(),
+                        None => false,
+                    };
+                    return set != *neg;
                 }
                 if *kind == Check::Cancelled {
                     return task.ctx.cancelled != *neg;
                 }
-                let vals: Vec<Value> = args.iter().map(|a| self.eval(rt, task, a)).collect();
+                let mut vals: Vec<Value> = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval(rt, task, a).await);
+                }
                 let any = matches!(args.get(1), Some(Expr::List(_, false)));
-                self.check(rt, *kind, &vals, any) != *neg
+                self.check(rt, *kind, &vals, any).await != *neg
             }
-        }
+        } })
     }
 
     /// `any`: the second argument was written as `a or b`.
-    fn check(&mut self, rt: &mut Rt, kind: Check, v: &[Value], any: bool) -> bool {
+    async fn check(&mut self, rt: &mut Rt<'_>, kind: Check, v: &[Value], any: bool) -> bool {
         let none = Value::None;
         let a = v.first().unwrap_or(&none);
         let b = v.get(1).unwrap_or(&none);
@@ -1522,28 +1568,51 @@ impl Engine {
             }
             Check::HasPerm | Check::HasItem => {
                 let (who, what) = (a.clone().flat(), b.clone().flat());
-                !who.is_empty()
-                    && !what.is_empty()
-                    && who.iter().all(|p| {
-                        let mut has = |x: &Value| rt.host.check(kind, &[p.clone(), x.clone()]);
-                        matches!(p, Value::Console) || if any { what.iter().any(&mut has) } else { what.iter().all(&mut has) }
-                    })
+                if who.is_empty() || what.is_empty() {
+                    return false;
+                }
+                for p in &who {
+                    if matches!(p, Value::Console) {
+                        continue;
+                    }
+                    // `any`: one of them is enough; otherwise every one is needed
+                    let mut ok = !any;
+                    for x in &what {
+                        let has = rt.host.check(kind, &[p.clone(), x.clone()]).await;
+                        if has == any {
+                            ok = any;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        return false;
+                    }
+                }
+                true
             }
             _ => {
                 let who = a.clone().flat();
-                !who.is_empty() && who.iter().all(|p| rt.host.check(kind, &[p.clone()]))
+                if who.is_empty() {
+                    return false;
+                }
+                for p in &who {
+                    if !rt.host.check(kind, &[p.clone()]).await {
+                        return false;
+                    }
+                }
+                true
             }
         }
     }
 
     // ---- effects -----------------------------------------------------------------------------
 
-    fn effect(&mut self, rt: &mut Rt, task: &mut Task, effect: &Effect, code: &Arc<Code>, ip: usize) {
+    async fn effect(&mut self, rt: &mut Rt<'_>, task: &mut Task, effect: &Effect, code: &Arc<Code>, ip: usize) {
         match effect {
             Effect::Send(text, to, kind) => {
-                let lines = self.eval(rt, task, text).flat();
+                let lines = self.eval(rt, task, text).await.flat();
                 let to = match to {
-                    Some(t) => self.eval(rt, task, t),
+                    Some(t) => self.eval(rt, task, t).await,
                     None => match task.ctx.get("player") {
                         Value::None => match task.ctx.get("sender") {
                             Value::None => Value::Console,
@@ -1560,7 +1629,7 @@ impl Engine {
                 }
             }
             Effect::Broadcast(text) => {
-                for line in self.eval(rt, task, text).flat() {
+                for line in self.eval(rt, task, text).await.flat() {
                     let line = self.show(rt, &line);
                     rt.host.broadcast(&line);
                 }
@@ -1572,13 +1641,16 @@ impl Engine {
                 }
             }
             Effect::CallFn(name, args) => {
-                let vals: Vec<Value> = args.iter().map(|a| self.eval(rt, task, a)).collect();
+                let mut vals: Vec<Value> = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval(rt, task, a).await);
+                }
                 match self.functions.get(name).cloned() {
                     Some(def) => {
                         if task.frames.len() >= self.limits.call_depth {
                             let msg = self.msgs.recursion.clone();
                             self.report(rt.host, code, ip, &msg);
-                        } else if let Some(frame) = self.call(rt, &def, vals) {
+                        } else if let Some(frame) = self.call(rt, &def, vals).await {
                             task.frames.push(frame);
                         }
                     }
@@ -1588,7 +1660,7 @@ impl Engine {
                 }
             }
             Effect::ReplaceIn(target, needle, with) => {
-                let (hay, needle, with) = (self.eval(rt, task, target), self.eval(rt, task, needle), self.eval(rt, task, with));
+                let (hay, needle, with) = (self.eval(rt, task, target).await, self.eval(rt, task, needle).await, self.eval(rt, task, with).await);
                 if hay.is_none() {
                     return;
                 }
@@ -1597,10 +1669,16 @@ impl Engine {
                     out = replace_ci(&out, &to_text(&n), &to_text(&with));
                 }
                 let out = Value::Text(clamp_text(out, self.limits.max_text));
-                self.change(rt, task, target, Mode::Set, out, code, ip);
+                self.change(rt, task, target, Mode::Set, out, code, ip).await;
             }
             Effect::Host(fx, args, flags) => {
-                let mut vals: Vec<Value> = args.iter().map(|a| a.as_ref().map_or(Value::None, |e| self.eval(rt, task, e))).collect();
+                let mut vals: Vec<Value> = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(match a {
+                        Some(e) => self.eval(rt, task, e).await,
+                        None => Value::None,
+                    });
+                }
                 // the player of the event is the default target
                 let default_target = match fx {
                     Fx::Title => Some(2),
@@ -1615,24 +1693,24 @@ impl Engine {
                 if *fx == Fx::Log {
                     vals[0] = Value::Text(self.show(rt, &vals[0]));
                 }
-                if let Err(msg) = rt.host.fx(*fx, &vals, *flags) {
+                if let Err(msg) = rt.host.fx(*fx, &vals, *flags).await {
                     self.report(rt.host, code, ip, &msg);
                 }
             }
             Effect::Change(target, mode, value) => {
                 let v = match value {
-                    Some(e) => self.eval(rt, task, e),
+                    Some(e) => self.eval(rt, task, e).await,
                     None => Value::None,
                 };
-                self.change(rt, task, target, *mode, v, code, ip);
+                self.change(rt, task, target, *mode, v, code, ip).await;
             }
         }
     }
 
-    fn change(&mut self, rt: &mut Rt, task: &mut Task, target: &Expr, mode: Mode, v: Value, code: &Arc<Code>, ip: usize) {
+    async fn change(&mut self, rt: &mut Rt<'_>, task: &mut Task, target: &Expr, mode: Mode, v: Value, code: &Arc<Code>, ip: usize) {
         match target {
             Expr::Var(name) => {
-                let key = self.var_key(rt, task, name);
+                let key = self.var_key(rt, task, name).await;
                 let (max_vars, max_list) = (self.limits.max_variables, self.limits.max_list);
                 let store = if name.local {
                     match task.frames.last_mut() {
@@ -1710,7 +1788,7 @@ impl Engine {
                 let v = match key.as_str() {
                     "block" => {
                         let block = task.ctx.get("block");
-                        if let Err(msg) = rt.host.set(&block, Prop::Type, &v) {
+                        if let Err(msg) = rt.host.set(&block, Prop::Type, &v).await {
                             self.report(rt.host, code, ip, &msg);
                         }
                         return;
@@ -1721,28 +1799,28 @@ impl Engine {
                 task.ctx.vals.insert(key.clone(), v);
             }
             Expr::Op(..) => {
-                let block = self.eval(rt, task, target);
-                if let Err(msg) = rt.host.set(&block, Prop::Type, &v) {
+                let block = self.eval(rt, task, target).await;
+                if let Err(msg) = rt.host.set(&block, Prop::Type, &v).await {
                     self.report(rt.host, code, ip, &msg);
                 }
             }
             Expr::Prop(owner, prop) => {
-                let owners = self.eval(rt, task, owner).flat();
+                let owners = self.eval(rt, task, owner).await.flat();
                 for who in owners {
                     let result = match (prop, mode) {
-                        (Prop::Inventory, Mode::Add) => rt.host.fx(Fx::Give, &[v.clone(), who.clone()], 0),
-                        (Prop::Inventory, Mode::Remove | Mode::RemoveAll) => rt.host.fx(Fx::Take, &[v.clone(), who.clone()], u32::from(mode == Mode::RemoveAll)),
-                        (Prop::Inventory, Mode::Delete | Mode::Reset) => rt.host.fx(Fx::ClearInventory, &[who.clone()], 0),
+                        (Prop::Inventory, Mode::Add) => rt.host.fx(Fx::Give, &[v.clone(), who.clone()], 0).await,
+                        (Prop::Inventory, Mode::Remove | Mode::RemoveAll) => rt.host.fx(Fx::Take, &[v.clone(), who.clone()], u32::from(mode == Mode::RemoveAll)).await,
+                        (Prop::Inventory, Mode::Delete | Mode::Reset) => rt.host.fx(Fx::ClearInventory, &[who.clone()], 0).await,
                         // money moves in one step on the other side: a withdrawal that does not fit changes nothing
-                        (Prop::Balance, Mode::Add) => rt.host.fx(Fx::Money, &[who.clone(), v.clone()], 0),
-                        (Prop::Balance, Mode::Remove | Mode::RemoveAll) => rt.host.fx(Fx::Money, &[who.clone(), v.clone()], 1),
-                        (Prop::Balance, Mode::Delete | Mode::Reset) => rt.host.set(&who, Prop::Balance, &Value::Num(0.0)),
-                        (_, Mode::Set) => rt.host.set(&who, *prop, &v),
-                        (_, Mode::Delete | Mode::Reset) => rt.host.set(&who, *prop, &Value::None),
+                        (Prop::Balance, Mode::Add) => rt.host.fx(Fx::Money, &[who.clone(), v.clone()], 0).await,
+                        (Prop::Balance, Mode::Remove | Mode::RemoveAll) => rt.host.fx(Fx::Money, &[who.clone(), v.clone()], 1).await,
+                        (Prop::Balance, Mode::Delete | Mode::Reset) => rt.host.set(&who, Prop::Balance, &Value::Num(0.0)).await,
+                        (_, Mode::Set) => rt.host.set(&who, *prop, &v).await,
+                        (_, Mode::Delete | Mode::Reset) => rt.host.set(&who, *prop, &Value::None).await,
                         (_, Mode::Add | Mode::Remove | Mode::RemoveAll) => {
                             let old = self.prop(rt, who.clone(), *prop);
                             let new = self_arith(old, if mode == Mode::Add { '+' } else { '-' }, v.clone());
-                            rt.host.set(&who, *prop, &new)
+                            rt.host.set(&who, *prop, &new).await
                         }
                     };
                     if let Err(msg) = result {
