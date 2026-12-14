@@ -43,7 +43,7 @@ announcements = [
   "&6[Guerra] &fToda sexta as 22h tem guerra de clans na arena (&b/warp arena&f). Lider ou oficial inscreve com &b/guerra inscrever&f.",
   "&6[Guerra] &fA inscricao sai do caixa do clan: qualquer membro deposita com &b/clan caixa depositar <valor>&f. Inscritos e saldo: &b/guerra&f.",
 ]
-announce-interval = 1800
+announce-interval = 600
 afk-auto = 300
 afk-broadcast = true
 warp-permission = false
