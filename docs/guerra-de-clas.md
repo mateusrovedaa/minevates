@@ -51,14 +51,14 @@ Decidido: quem morre na arena perde tudo, como no Minecraft normal. Os itens cae
 
 ### Prêmio
 
-| Clãs inscritos | 1º | 2º | 3º | Fica com o servidor |
-|---|---|---|---|---|
-| 1 | sem guerra, a taxa volta ao caixa | | | |
-| 2 | 90% | – | – | 10% |
-| 3 ou 4 | 60% | 30% | – | 10% |
-| 5 ou mais | 50% | 25% | 15% | 10% |
+| Clãs inscritos | 1º | 2º | 3º |
+|---|---|---|---|
+| 1 | sem guerra, a taxa volta ao caixa | | |
+| 2 | 100% | – | – |
+| 3 ou 4 | 65% | 35% | – |
+| 5 ou mais | 55% | 30% | 15% |
 
-Os 10% do servidor tiram dinheiro de circulação (docs/economia.md). O prêmio vai para o caixa do clã.
+Decidido em 14/12/2026: nada fica com o servidor, o pote todo é rateado entre os clãs. O prêmio vai para o caixa do clã.
 
 ### Regras contra abuso
 

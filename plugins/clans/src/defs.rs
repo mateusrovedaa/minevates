@@ -334,9 +334,10 @@ pub fn data(dia: i64) -> String {
 pub fn divisao(clas: usize) -> &'static [f64] {
     match clas {
         0 | 1 => &[],
-        2 => &[0.9],
-        3 | 4 => &[0.6, 0.3],
-        _ => &[0.5, 0.25, 0.15],
+        // MINEVATES: the whole pot goes to the clans, nothing stays with the server
+        2 => &[1.0],
+        3 | 4 => &[0.65, 0.35],
+        _ => &[0.55, 0.30, 0.15],
     }
 }
 
@@ -821,10 +822,10 @@ mod minevates_guerra_tests {
             b.inscrever(k, &cfg, SEXTA_12H).unwrap();
         }
         assert_eq!(b.resultado(&["XXX".into()], &cfg, SEXTA_12H), Err(Erro::Resultado));
-        // 3 clans: 60% and 30% of 600; 10% stays with the server
-        assert_eq!(b.resultado(&["bbb".into(), "AAA".into()], &cfg, SEXTA_12H), Ok(vec![("BBB".into(), 360.0), ("AAA".into(), 180.0)]));
+        // 3 clans: 65% and 35% of 600, the whole pot
+        assert_eq!(b.resultado(&["bbb".into(), "AAA".into()], &cfg, SEXTA_12H), Ok(vec![("BBB".into(), 390.0), ("AAA".into(), 210.0)]));
         assert_eq!(b.campeao.as_deref(), Some("BBB"), "the winner is the champion");
-        assert_eq!(b.by_tag("BBB").unwrap().caixa, 660.0);
+        assert_eq!(b.by_tag("BBB").unwrap().caixa, 690.0);
         assert_eq!(b.resultado(&["AAA".into()], &cfg, SEXTA_12H), Err(Erro::Resultado), "only once");
         // Next week starts clean, nothing given back for a war with a result
         assert!(b.virar_semana(SEXTA_12H + 86_400).is_empty());
@@ -843,6 +844,9 @@ mod minevates_guerra_tests {
         assert_eq!(b.by_tag("AAA").unwrap().caixa, 500.0);
         b.inscrever("a", &cfg, SEXTA_12H + 86_400).unwrap();
         assert_eq!(b.cancelar(SEXTA_12H + 86_400), vec![("AAA".into(), 200.0)]);
-        assert_eq!(divisao(2), &[0.9]);
+        assert_eq!(divisao(2), &[1.0]);
+        for n in 2..9 {
+            assert!((divisao(n).iter().sum::<f64>() - 1.0).abs() < 1e-9, "{n} clans: the whole pot is shared");
+        }
     }
 }
