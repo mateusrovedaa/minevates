@@ -47,7 +47,10 @@ c "give Alfa minecraft:netherite_sword"; c "give Beta minecraft:dirt 5"
 sleep 14
 confere "dois clans inscritos" tem "guerra" "BBB"
 confere "/guerra mostra o caixa e como depositar" grep -q "Caixa do \\[AAA\\]: .*depositar" "$W/Alfa.log"
+# Beta tenta lutar em criativo, voando e com /god: a chamada tira tudo isso
+c "gamemode creative Beta"; c "god Beta"; c "fly Beta"
 c "guerra comecar"; sleep 3
+confere "lutador volta ao sobrevivencia" tem "execute if entity @a[name=Beta,gamemode=survival]" "Test passed"
 # grades fechadas (PvP da regiao negado): Alfa bate e Beta continua vivo
 sleep 14
 confere "antes de abrir, ninguem morre" nao grep -q "Beta.*\(died\|slain\|was\)" server.log

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use mcsv_common as c;
+use pumpkin_plugin_api::common::GameMode;
 use pumpkin_plugin_api::command::{ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType};
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::events::{EntityDamageByEntityEvent, EventHandler, EventPriority, FromIntoEvent, PlayerCommandSendEvent, PlayerDeathEvent, PlayerJoinEvent, ProjectileLaunchEvent};
@@ -188,7 +189,7 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
             if !invited {
                 return vec![msg(th, "&cยังไม่มีคำเชิญจากแคลนนี้", "&cVoce nao tem convite desse clan")];
             }
-            match st.book.join(tag, &me, &name, st.cfg.max_members) {
+            match st.book.join(tag, &me, &name, st.cfg.max_members, c::now_secs()) {
                 Ok(()) => {
                     st.invites.remove(&me);
                     save(st);
@@ -571,6 +572,13 @@ impl EventHandler<EntityDamageByEntityEvent> for OnHit {
             e.cancelled = true;
             return e;
         }
+        // During a war fighters and everyone else do not hurt each other (arrows from the stands)
+        if let Some(l) = &st.luta
+            && l.vivos.contains_key(&a) != l.vivos.contains_key(&b)
+        {
+            e.cancelled = true;
+            return e;
+        }
         let mundo = |p: &Player| p.get_world().get_dimension();
         let na_arena = st.cfg.arena.dentro(&mundo(pa), pa.get_position()) && st.cfg.arena.dentro(&mundo(pb), pb.get_position());
         if !na_arena && !(st.book.pvp_de(&a) && st.book.pvp_de(&b)) {
@@ -782,6 +790,9 @@ fn arena_tick(st: &mut State, server: &Server) -> Feito {
         let k = c::game::key(p);
         let lutando = st.luta.as_ref().is_some_and(|l| l.vivos.contains_key(&k));
         let dentro = a.dentro(&p.get_world().get_dimension(), p.get_position());
+        if lutando {
+            sem_poderes(p, &mut f);
+        }
         if lutando && !dentro && st.luta.as_ref().is_some_and(|l| l.fase != Fase::Chamada || now > l.abre.saturating_sub(u64::from(a.chamada_min) * 60) + 20) {
             if let Some(l) = st.luta.as_mut() {
                 let nome = l.nomes.get(&k).cloned().unwrap_or_default();
@@ -852,6 +863,19 @@ fn arena_tick(st: &mut State, server: &Server) -> Feito {
     f
 }
 
+/// A fighter fights in Survival with no flight and no god mode (basics /fly, /god, /admin).
+fn sem_poderes(p: &Player, f: &mut Feito) {
+    if !matches!(p.get_gamemode(), GameMode::Survival) {
+        f.cmds.push(format!("gamemode survival {}", p.get_name()));
+    }
+    let mut ab = p.get_abilities();
+    if ab.invulnerable || ab.allow_flying || ab.flying {
+        (ab.invulnerable, ab.allow_flying, ab.flying) = (false, false, false);
+        p.set_abilities(ab);
+        p.set_invulnerable(false);
+    }
+}
+
 /// Takes the fighters to the niches. `abre`: when the bars open.
 fn chamar(st: &mut State, server: &Server, f: &mut Feito, abre: u64, now: u64) {
     st.book.virar_semana(now);
@@ -867,7 +891,7 @@ fn chamar(st: &mut State, server: &Server, f: &mut Feito, abre: u64, now: u64) {
         let gente: Vec<(String, String)> = cl
             .members
             .iter()
-            .filter(|m| i.escala.is_empty() || i.escala.iter().any(|n| n.eq_ignore_ascii_case(&m.name)))
+            .filter(|m| m.pode_lutar(abre) && (i.escala.is_empty() || i.escala.iter().any(|n| n.eq_ignore_ascii_case(&m.name))))
             .filter_map(|m| players.iter().find(|p| c::game::key(p) == m.key).map(|p| (m.key.clone(), p.get_name())))
             .take(st.cfg.guerra_max_lutadores)
             .collect();
@@ -996,6 +1020,13 @@ impl EventHandler<PlayerCommandSendEvent> for OnArenaCommand {
         {
             e.cancelled = true;
             c::tell(&e.player, &format!("{A}&cNa guerra so vale /cc, /msg e /guerra. Saiu da arena, esta fora."));
+        } else if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut())
+            && st.luta.is_some()
+            && e.command.trim_start_matches('/').split_whitespace().map(str::to_ascii_lowercase).collect::<Vec<_>>() == ["warp", "arena"]
+            && !e.player.has_permission(&format!("{NS}:admin"))
+        {
+            e.cancelled = true;
+            c::tell(&e.player, &format!("{A}&cGuerra em andamento: assista com &b/warp arquibancada"));
         }
         e
     }

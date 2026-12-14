@@ -65,7 +65,8 @@ Decidido em 14/12/2026: nada fica com o servidor, o pote todo é rateado entre o
 - Só entra quem já era do clã antes das inscrições fecharem, para impedir que um clã traga reforço de última hora.
 - Quem sai do jogo durante a luta conta como morto.
 - Na arena não funcionam teleporte, `/back`, `/home` nem `/spawn`. O combat tag já bloqueia teleportes depois de golpes.
-- Só jogadores no modo sobrevivência.
+- Só jogadores no modo sobrevivência. O plugin força o modo e tira voo e god de quem luta.
+- Durante a luta, flecha ou tridente de quem não luta não acerta os lutadores, e `/warp arena` fica bloqueado: espectador usa `/warp arquibancada`.
 
 ## Em aberto
 

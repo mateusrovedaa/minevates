@@ -129,6 +129,12 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   clan vencedor, vivo ou não. Os comandos `abrir`/`fechar` da arena também ligam e desligam o
   PvP da região `arena` (`rg flag arena pvp allow|deny`), que fica negado fora da luta para a
   visita. Teste: `tests/bots/guerra.sh`.
+- `clans`, regras da guerra no código: o lutador é posto no sobrevivência e perde voo e god
+  (`/fly`, `/god`, `/admin` do basics) enquanto está na luta, checado a cada segundo. Só é
+  chamado quem entrou no clan antes das 20h do dia da luta (`desde` de cada membro em
+  `clans.json`; membros antigos valem como de antes). Durante a luta, lutador e quem não luta
+  não se ferem (flecha ou tridente da arquibancada) e `/warp arena` é negado a quem não é
+  admin.
 - `graves`: quem não é o dono abre o túmulo como um baú (45 espaços) e pega só o
   que quiser; o resto fica. Só se tira da janela, não se põe. Um jogador por vez
   em cada túmulo (senão um item sairia duas vezes); a janela fecha a mais de 6
