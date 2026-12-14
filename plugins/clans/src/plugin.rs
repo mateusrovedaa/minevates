@@ -668,6 +668,10 @@ fn guerra(st: &mut State, sender: &CommandSender, server: &Server, w: &[String])
                 out.push(format!("&8- &f[{}] &7escala: {}", i.tag, if i.escala.is_empty() { "a definir".to_owned() } else { i.escala.join(", ") }));
             }
             out.push("&7/guerra inscrever &8| &7/guerra sair &8| &7/guerra escalar <nicks> &8(lider, ate 6)".into());
+            // MINEVATES PATCH: the fee comes from the clan's bank, so say how to fill it
+            if let Some(cl) = st.book.of(&me) {
+                out.push(format!("&7Caixa do [{}]: &f{} &8| &7/clan caixa depositar <valor> &8(qualquer membro) &8| &7/clan caixa sacar <valor> &8(lider)", cl.tag, pilas(cl.caixa)));
+            }
             if admin {
                 out.push("&7Admin: /guerra resultado <1o> [2o] &8| &7/guerra cancelar &8| &7/guerra comecar &8| &7/guerra parar".into());
             }

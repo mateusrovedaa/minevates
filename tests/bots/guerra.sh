@@ -38,7 +38,7 @@ z2 = 10
 T
 servidor basics regions graves clans
 ATAQUES=$(for i in $(seq 1 80); do printf 'attack type=159; wait 0.5; '; done)
-bot Alfa "wait 8; cmd clan create AAA; wait 1; cmd clan caixa depositar 60; wait 1; cmd guerra inscrever; wait 14; $ATAQUES wait 3; chat oi; wait 5; quit"
+bot Alfa "wait 8; cmd clan create AAA; wait 1; cmd clan caixa depositar 60; wait 1; cmd guerra inscrever; wait 1; cmd guerra; wait 13; $ATAQUES wait 3; chat oi; wait 5; quit"
 bot Beta "wait 8; cmd clan create BBB; wait 1; cmd clan caixa depositar 60; wait 1; cmd guerra inscrever; wait 95; respawn; wait 5; quit"
 for b in Alfa Beta; do c "gamemode survival $b"; done
 c "tp Alfa 0.5 120 -5.5"; c "tp Beta 0.5 120 5.5"
@@ -46,13 +46,16 @@ c "fill -10 119 -10 10 119 10 minecraft:stone"; c "fill -10 120 -10 10 126 10 mi
 c "give Alfa minecraft:netherite_sword"; c "give Beta minecraft:dirt 5"
 sleep 14
 confere "dois clans inscritos" tem "guerra" "BBB"
+confere "/guerra mostra o caixa e como depositar" grep -q "Caixa do \\[AAA\\]: .*depositar" "$W/Alfa.log"
 c "guerra comecar"; sleep 3
 # grades fechadas (PvP da regiao negado): Alfa bate e Beta continua vivo
 sleep 14
 confere "antes de abrir, ninguem morre" nao grep -q "Beta.*\(died\|slain\|was\)" server.log
 sleep 22
 confere "depois de abrir, Alfa derruba Beta" grep -q "venceu a guerra" "$W/Alfa.log"
-confere "sem tumulo na arena: a terra caiu no chao" tem "execute if entity @e[type=minecraft:item,x=-10,y=110,z=-10,dx=20,dy=25,dz=20]" "Test passed"
+# a terra do Beta caiu no chao (ou o Alfa, colado nele, ja pegou)
+caiu() { tem "execute if entity @e[type=minecraft:item,x=-10,y=110,z=-10,dx=20,dy=25,dz=20]" "Test passed" || tem "clear Alfa minecraft:dirt 0" "Found 5 "; }
+confere "sem tumulo na arena: a terra caiu no chao" caiu
 confere "Alfa ganhou a maca" tem "clear Alfa minecraft:enchanted_golden_apple 0" "Found 1 "
 sleep 20
 confere "estrela de campeao no chat" grep -q "AAA★" "$W/Beta.log"

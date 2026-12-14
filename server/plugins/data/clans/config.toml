@@ -3,13 +3,13 @@ max-members = 20
 create-cost = 0.0
 home-delay = 3
 chat-format = "&8[&b{tag}&8] &f{player}&7: &b{message}"
-guerra-taxa = 200.0
+guerra-taxa = 100.0
 guerra-min-clas = 2
 guerra-max-lutadores = 6
 pvp-espera-horas = 72
 pvp-custo = 500.0
 # Itens dados a cada lutador do clan vencedor da guerra (como no /give). Ex.: ["minecraft:enchanted_golden_apple 1"]
-guerra-premio-itens = []
+guerra-premio-itens = ["minecraft:enchanted_golden_apple 1"]
 
 [arena]
 automatica = true
