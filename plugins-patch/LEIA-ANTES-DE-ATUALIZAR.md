@@ -123,6 +123,12 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
 - `clans`: fora de guerra a arena é aberta para visita; durante a guerra, quem não luta
   recebe um aviso e um `/spawn` a cada 10 s (antes, a cada segundo, sempre, o que dava
   flood porque o `/spawn` espera 3 s parado).
+- `clans`: o clan que vence a guerra é o campeão até a próxima guerra com resultado: a tag
+  aparece com ★ dourada no chat (`campeao` em `clans.json`). `guerra-premio-itens` (lista,
+  como no `/give`, ex.: `["minecraft:enchanted_golden_apple 1"]`) é dado a cada lutador do
+  clan vencedor, vivo ou não. Os comandos `abrir`/`fechar` da arena também ligam e desligam o
+  PvP da região `arena` (`rg flag arena pvp allow|deny`), que fica negado fora da luta para a
+  visita. Teste: `tests/bots/guerra.sh`.
 - `graves`: quem não é o dono abre o túmulo como um baú (45 espaços) e pega só o
   que quiser; o resto fica. Só se tira da janela, não se põe. Um jogador por vez
   em cada túmulo (senão um item sairia duas vezes); a janela fecha a mais de 6

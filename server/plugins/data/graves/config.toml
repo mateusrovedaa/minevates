@@ -4,11 +4,11 @@ public-minutes = 30
 take-armor = true
 
 # Minevates: areas sem tumulo (arena da guerra de clans). Quem morre ali deixa tudo cair, como no jogo normal.
-# Preencha os cantos quando a arena estiver pronta e rode /graves reload:
-# [[sem-tumulo]]
-# nome = "arena"
-# mundo = "minecraft:overworld"
-# x1 = 0
-# z1 = 0
-# x2 = 0
-# z2 = 0
+# Depois de mudar: /graves reload
+[[sem-tumulo]]
+nome = "arena"
+mundo = "minecraft:overworld"
+x1 = 270
+z1 = -330
+x2 = 330
+z2 = -270

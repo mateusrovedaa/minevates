@@ -8,6 +8,7 @@
 #   PORTA        porta local (padrao 25599)
 #   MUNDO        pasta de mundo copiada como world/ antes de ligar (padrao: mundo novo)
 #   CONFIG       linhas extras para a secao [world] do pumpkin.toml (ex.: "spawn_cap_only_near_players = false")
+#   DADOS        pasta copiada por cima de plugins/data/ antes de ligar (configs do teste)
 set -u
 RAIZ=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 : "${PUMPKIN_BIN:?defina PUMPKIN_BIN com o binario do Pumpkin para o Mac}"
@@ -32,6 +33,7 @@ servidor() {
     cp "$f" "plugins/$p.wasm"
     [ -d "$RAIZ/server/plugins/data/$p" ] && cp -R "$RAIZ/server/plugins/data/$p" plugins/data/
   done
+  [ -n "${DADOS:-}" ] && cp -R "$DADOS"/. plugins/data/
   [ -n "${MUNDO:-}" ] && cp -R "$MUNDO" world
   rm -f console.in && mkfifo console.in
   exec 3<>console.in

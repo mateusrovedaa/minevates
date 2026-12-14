@@ -3,7 +3,100 @@ max-members = 20
 create-cost = 0.0
 home-delay = 3
 chat-format = "&8[&b{tag}&8] &f{player}&7: &b{message}"
-# Minevates: guerra de clans semanal (docs/guerra-de-clas.md). Sexta 22h, inscricoes ate sexta 20h.
 guerra-taxa = 200.0
 guerra-min-clas = 2
 guerra-max-lutadores = 6
+pvp-espera-horas = 72
+pvp-custo = 500.0
+# Itens dados a cada lutador do clan vencedor da guerra (como no /give). Ex.: ["minecraft:enchanted_golden_apple 1"]
+guerra-premio-itens = []
+
+[arena]
+automatica = true
+mundo = "minecraft:overworld"
+min = [
+    270,
+    190,
+    -330,
+]
+max = [
+    330,
+    226,
+    -270,
+]
+nichos = [
+    [
+    274.5,
+    201.0,
+    -299.5,
+],
+    [
+    326.5,
+    209.0,
+    -299.5,
+],
+    [
+    300.5,
+    201.0,
+    -325.5,
+],
+    [
+    300.5,
+    209.0,
+    -273.5,
+],
+    [
+    326.5,
+    201.0,
+    -299.5,
+],
+    [
+    274.5,
+    209.0,
+    -299.5,
+],
+    [
+    300.5,
+    201.0,
+    -273.5,
+],
+    [
+    300.5,
+    209.0,
+    -325.5,
+],
+]
+abrir = [
+    "rg flag arena pvp allow",
+    "fill 277 201 -302 277 204 -298 minecraft:air",
+    "fill 323 201 -302 323 204 -298 minecraft:air",
+    "fill 298 201 -323 302 204 -323 minecraft:air",
+    "fill 298 201 -277 302 204 -277 minecraft:air",
+    "fill 277 209 -302 277 212 -298 minecraft:air",
+    "fill 323 209 -302 323 212 -298 minecraft:air",
+    "fill 298 209 -323 302 212 -323 minecraft:air",
+    "fill 298 209 -277 302 212 -277 minecraft:air",
+]
+fechar = [
+    "rg flag arena pvp deny",
+    "fill 277 201 -302 277 204 -298 minecraft:iron_bars",
+    "fill 323 201 -302 323 204 -298 minecraft:iron_bars",
+    "fill 298 201 -323 302 204 -323 minecraft:iron_bars",
+    "fill 298 201 -277 302 204 -277 minecraft:iron_bars",
+    "fill 277 209 -302 277 212 -298 minecraft:iron_bars",
+    "fill 323 209 -302 323 212 -298 minecraft:iron_bars",
+    "fill 298 209 -323 302 212 -323 minecraft:iron_bars",
+    "fill 298 209 -277 302 212 -277 minecraft:iron_bars",
+]
+chamada-min = 5
+limite-min = 30
+saque-seg = 60
+livres = [
+    "cc",
+    "guerra",
+    "msg",
+    "tell",
+    "w",
+    "r",
+    "m",
+]

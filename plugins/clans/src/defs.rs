@@ -20,6 +20,8 @@ pub struct Config {
     pub guerra_min_clas: usize,
     /// MINEVATES PATCH: most fighters a clan brings.
     pub guerra_max_lutadores: usize,
+    /// MINEVATES PATCH: items each fighter of the winning clan gets (`"item count"`, as `/give`).
+    pub guerra_premio_itens: Vec<String>,
     /// MINEVATES PATCH: the arena (docs/arena.md); see `arena.rs`.
     pub arena: crate::arena::ArenaCfg,
     /// MINEVATES PATCH: hours a leader waits between two changes of the clan's PvP.
@@ -39,6 +41,7 @@ impl Default for Config {
             guerra_taxa: 200.0,
             guerra_min_clas: 2,
             guerra_max_lutadores: 6,
+            guerra_premio_itens: Vec::new(),
             arena: crate::arena::ArenaCfg::default(),
             pvp_espera_horas: 72,
             pvp_custo: 500.0,
@@ -255,6 +258,8 @@ pub struct Book {
     pub pvp: std::collections::BTreeSet<String>,
     /// MINEVATES PATCH: this week's clan war.
     pub guerra: Guerra,
+    /// MINEVATES PATCH: the tag of the clan that won the last war (★ in chat until the next one).
+    pub campeao: Option<String>,
 }
 
 // ---- MINEVATES PATCH: weekly clan war ---------------------------------------------------
@@ -448,6 +453,7 @@ impl Book {
             pago.push((tag.clone(), v));
         }
         self.guerra.encerrada = true;
+        self.campeao = tags.first().cloned();
         Ok(pago)
     }
 
@@ -817,6 +823,7 @@ mod minevates_guerra_tests {
         assert_eq!(b.resultado(&["XXX".into()], &cfg, SEXTA_12H), Err(Erro::Resultado));
         // 3 clans: 60% and 30% of 600; 10% stays with the server
         assert_eq!(b.resultado(&["bbb".into(), "AAA".into()], &cfg, SEXTA_12H), Ok(vec![("BBB".into(), 360.0), ("AAA".into(), 180.0)]));
+        assert_eq!(b.campeao.as_deref(), Some("BBB"), "the winner is the champion");
         assert_eq!(b.by_tag("BBB").unwrap().caixa, 660.0);
         assert_eq!(b.resultado(&["AAA".into()], &cfg, SEXTA_12H), Err(Erro::Resultado), "only once");
         // Next week starts clean, nothing given back for a war with a result

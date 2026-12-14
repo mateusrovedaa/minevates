@@ -97,4 +97,6 @@ Pronta no código, sobe no próximo reinício. Config em `[arena]` no config.tom
 4. Sobrou um clã (ou deu 30 min: vence quem tem mais gente de pé): resultado e prêmio nos caixas sozinhos, aviso no chat e no Discord. Os vencedores têm 60 s para o saque, depois vão ao spawn; grades fecham e a arena é limpa.
 5. Sempre: quem não é admin nem lutador e aparece dentro da arena (tpa, pérola, home) vai para o spawn.
 
+Prêmio além das pilas (14/12/2026): o clan vencedor fica com ★ dourada na tag do chat até a próxima guerra com resultado, e cada lutador dele recebe os itens de `guerra-premio-itens` (ex.: 1 maçã de Notch). Testado de ponta a ponta com bots em `tests/bots/guerra.sh`.
+
 Admin: `/guerra comecar` (chama agora e abre em 30 s, para teste) e `/guerra parar`.

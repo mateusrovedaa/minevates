@@ -825,8 +825,11 @@ fn arena_tick(st: &mut State, server: &Server) -> Feito {
             }
         }
         Some(Fase::Valendo) => {
-            let Some(ordem) = st.luta.as_ref().and_then(|l| l.ordem(now)) else { return f };
-            fim(st, &mut f, &ordem, now);
+            let Some(l) = st.luta.as_ref() else { return f };
+            let Some(ordem) = l.ordem(now) else { return f };
+            // Everyone the winning clan brought, standing or not
+            let nomes: Vec<String> = st.book.by_tag(&ordem[0]).map(|cl| l.nomes.iter().filter(|(k, _)| cl.members.iter().any(|m| &m.key == *k)).map(|(_, n)| n.clone()).collect()).unwrap_or_default();
+            fim(st, &mut f, &ordem, &nomes, now);
         }
         Some(Fase::Saque(ate)) => {
             if now >= ate
@@ -881,7 +884,8 @@ fn chamar(st: &mut State, server: &Server, f: &mut Feito, abre: u64, now: u64) {
         1 => {
             let ordem = vec![chamados[0].0.clone()];
             f.todos.push(format!("{A}&7So [{}] apareceu: vence por W.O.", ordem[0]));
-            fim(st, f, &ordem, now);
+            let nomes: Vec<String> = chamados[0].1.iter().map(|(_, n)| n.clone()).collect();
+            fim(st, f, &ordem, &nomes, now);
             st.luta = None;
             return;
         }
@@ -905,7 +909,8 @@ fn chamar(st: &mut State, server: &Server, f: &mut Feito, abre: u64, now: u64) {
     st.luta = Some(luta);
 }
 
-fn fim(st: &mut State, f: &mut Feito, ordem: &[String], now: u64) {
+/// `vencedores`: names of the winning clan's fighters, who get `guerra-premio-itens`.
+fn fim(st: &mut State, f: &mut Feito, ordem: &[String], vencedores: &[String], now: u64) {
     match st.book.resultado(ordem, &st.cfg, now) {
         Ok(pago) => {
             save(st);
@@ -913,6 +918,12 @@ fn fim(st: &mut State, f: &mut Feito, ordem: &[String], now: u64) {
             f.todos.push(format!("{A}&6&lFIM! &e[{}] venceu a guerra de clans!", ordem[0]));
             f.todos.extend(linhas.iter().map(|l| format!("&e{l}")));
             f.discord.push(format!("🏆 [{}] venceu a guerra de clans!\n{}", ordem[0], linhas.join("\n")));
+            for n in vencedores {
+                for item in &st.cfg.guerra_premio_itens {
+                    f.cmds.push(format!("give {n} {item}"));
+                }
+            }
+            f.todos.push(format!("{A}&6★ &e[{}] e o clan campeao ate a proxima guerra", ordem[0]));
             c::log_info(&format!("guerra: {}", linhas.join("; ")));
         }
         Err(_) => f.todos.push(format!("{A}&cA guerra acabou mas o resultado nao fechou: um admin confere com /guerra")),
@@ -1122,7 +1133,9 @@ impl Plugin for Clans {
             }
             "clan" => {
                 let clan = st.book.of(&text("player"));
-                serde_json::json!({ "ok": true, "tag": clan.map(|c| c.tag.clone()), "name": clan.map(|c| c.name.clone()), "color": clan.and_then(|c| c.color.clone()) })
+                // MINEVATES PATCH: the last war's winner shows a gold star after the tag
+                let tag = clan.map(|c| if st.book.campeao.as_ref() == Some(&c.tag) { format!("{}&6★", c.tag) } else { c.tag.clone() });
+                serde_json::json!({ "ok": true, "tag": tag, "name": clan.map(|c| c.name.clone()), "color": clan.and_then(|c| c.color.clone()) })
             }
             other => return Err(format!("unknown kind {other}")),
         };
