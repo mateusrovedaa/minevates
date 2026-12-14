@@ -47,6 +47,57 @@
       },
       "members": {},
       "owners": {}
+    },
+    {
+      "id": "arena",
+      "world": "minecraft:overworld",
+      "min": [
+        270,
+        190,
+        -330
+      ],
+      "max": [
+        330,
+        226,
+        -270
+      ],
+      "priority": 20,
+      "flags": {
+        "build": "deny",
+        "entry": "allow",
+        "explosions": "deny",
+        "fire-spread": "deny",
+        "mob-spawning": "deny",
+        "pvp": "deny"
+      },
+      "members": {},
+      "owners": {}
+    },
+    {
+      "id": "arena-arquibancada",
+      "world": "minecraft:overworld",
+      "min": [
+        270,
+        227,
+        -330
+      ],
+      "max": [
+        330,
+        240,
+        -270
+      ],
+      "priority": 20,
+      "flags": {
+        "build": "deny",
+        "explosions": "deny",
+        "fall-damage": "deny",
+        "fire-spread": "deny",
+        "greeting": "&6Arquibancada da Arena &7- guerra de clans, sexta 22h",
+        "mob-spawning": "deny",
+        "pvp": "deny"
+      },
+      "members": {},
+      "owners": {}
     }
   ]
 }

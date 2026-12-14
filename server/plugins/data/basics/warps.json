@@ -1,1 +1,18 @@
-{}
+{
+  "arena": {
+    "dim": "minecraft:overworld",
+    "x": 312.5,
+    "y": 208.9375,
+    "z": -299.5,
+    "yaw": 90.0,
+    "pitch": 0.0
+  },
+  "arquibancada": {
+    "dim": "minecraft:overworld",
+    "x": 300.5302027498639,
+    "y": 228.0,
+    "z": -299.7289775461334,
+    "yaw": -12.310693,
+    "pitch": 74.691216
+  }
+}
