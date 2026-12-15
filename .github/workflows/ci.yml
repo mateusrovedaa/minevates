@@ -21,3 +21,17 @@ jobs:
         with:
           workspaces: plugins
       - run: cargo test --workspace --quiet
+
+  checagens:
+    name: Checagens do PR
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # A descricao vai por variavel de ambiente, nunca colada no script
+      - run: tools/ci/checagens.sh
+        env:
+          BASE: origin/${{ github.base_ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}

@@ -19,7 +19,17 @@ quebrar nada.
    e de preferência num reinício. Você não precisa de acesso ao painel.
 
 Não tem issue para o que você quer fazer? Abra uma antes, com o modelo de
-sugestão ou de bug, e espere um ok. Assim você não perde trabalho.
+sugestão ou de bug. Recurso novo só deve ser programado depois que a issue
+ganhar o rótulo `aprovada`; correção de bug não precisa esperar. Assim você não
+perde trabalho. O que faz sentido para o servidor está em
+[docs/principios.md](docs/principios.md).
+
+Issues e PRs novos passam por uma triagem assistida por IA, que põe os rótulos
+e questiona o que precisar. Os rótulos de status dizem em que pé cada um está:
+`precisa-debate` (a ideia precisa de conversa), `aguardando-autor` (há perguntas
+ou ajustes para você), `decisao` (só a administração decide) e
+`pronto-para-revisao`. O CI também confere se o PR está ligado a uma issue
+(`Closes #N` ou `Refs #N`) e se os `.sh` estão com quebra de linha LF.
 
 ## O que tem em cada pasta
 
