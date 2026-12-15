@@ -286,6 +286,49 @@ pub fn setup(state: Option<Setup>, there: bool, right: &dyn Fn() -> bool) -> Set
     }
 }
 
+/// O que o dono precisa saber do bloco.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    Works,
+    Failed,
+}
+
+/// O aviso de um spawner, guardado até o dono estar no jogo para receber.
+#[derive(Debug, Default)]
+pub struct Notice {
+    /// O dono espera saber quando ligar: acabou de colocar, ou houve uma falha.
+    waiting: bool,
+    failing: bool,
+    owed: Option<News>,
+}
+
+impl Notice {
+    /// De um spawner que acabou de ser colocado.
+    pub fn fresh() -> Self {
+        Notice { waiting: true, ..Notice::default() }
+    }
+
+    /// Acompanha o `setup`. Devolve true quando é uma falha nova, para o log.
+    pub fn step(&mut self, step: Setup) -> bool {
+        match step {
+            Setup::Done if self.waiting => {
+                *self = Notice { owed: Some(News::Works), ..Notice::default() };
+                false
+            }
+            Setup::Rest(0) if !self.failing => {
+                *self = Notice { waiting: true, failing: true, owed: Some(News::Failed) };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// O que dizer agora. Sem o dono no jogo, o aviso continua guardado.
+    pub fn deliver(&mut self, online: bool) -> Option<News> {
+        if online { self.owed.take() } else { None }
+    }
+}
+
 /// `m:ss`
 pub fn clock(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)

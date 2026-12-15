@@ -19,7 +19,7 @@ use pumpkin_plugin_api::wit::pumpkin::plugin::server::CommandSender as ServerSen
 use pumpkin_plugin_api::world::{Entity, World};
 use pumpkin_plugin_api::{BillboardMode, Context, EntityDisplayExt, EntityType, ItemStack, Plugin, PluginMetadata, Server, StatisticCategory, register_plugin};
 
-use crate::book::{Active, Book, Break, Event, Issued, PUSH, Pending, Pos, Refusal, Setup, clock, piston_moves, setup};
+use crate::book::{Active, Book, Break, Event, Issued, News, Notice, PUSH, Pending, Pos, Refusal, Setup, clock, piston_moves, setup};
 use crate::defs::{Config, clan_id, configured, merge_command};
 use crate::{disk, ids};
 use crate::menu::{self, Win};
@@ -57,10 +57,8 @@ pub(crate) struct State {
     texts: HashMap<(String, Pos), Entity>,
     /// Em que pé está cada bloco nesta execução.
     setups: HashMap<(String, Pos), Setup>,
-    /// Spawners que não ligaram, de que já avisou.
-    failed: HashSet<(String, Pos)>,
-    /// Spawners recém-colocados: o dono é avisado quando o mob estiver no bloco.
-    fresh: HashSet<(String, Pos)>,
+    /// O que falta dizer aos donos.
+    notices: HashMap<(String, Pos), Notice>,
     /// Spawners sem lugar para voltar, de que o dono já foi avisado.
     blocked: HashSet<(String, Pos)>,
     /// Comandos do console para rodar com o estado solto: rodam na hora e disparam eventos.
@@ -227,26 +225,14 @@ fn keep_up(st: &mut State, server: &Server, w: &World, a: &Active, seen: bool) {
     let right = || w.get_block_entity_nbt(BlockPos { x: a.pos.0, y: a.pos.1, z: a.pos.2 }).is_some_and(|nbt| configured(&nbt, &a.mob, pace));
     let step = setup(before, is_spawner(&block), &right);
     st.setups.insert(place.clone(), step);
-    match step {
-        Setup::Send(_) => {
-            if !is_spawner(&block) {
-                st.commands.push(setblock(&a.dim, a.pos, BLOCK));
-            }
-            st.commands.push(merge_command(&a.dim, a.pos, &a.mob, pace));
+    if matches!(step, Setup::Send(_)) {
+        if !is_spawner(&block) {
+            st.commands.push(setblock(&a.dim, a.pos, BLOCK));
         }
-        // O aviso sai uma vez, e quem foi avisado da falha também sabe quando liga
-        Setup::Done if st.fresh.remove(&place) | st.failed.remove(&place) => {
-            if let Some(owner) = player_of(server, &a.owner) {
-                say(&owner, &format!("&aSpawner ligado! &7Tempo: &f{}&7. Ele não para nem com você fora do jogo.", clock(a.left)));
-            }
-        }
-        Setup::Rest(0) if st.failed.insert(place.clone()) => {
-            c::log_info(&format!("não consegui ligar o spawner de {} em {:?} ({}, {}): tentando uma vez por minuto", a.owner_name, a.pos, a.dim, a.mob));
-            if let Some(owner) = player_of(server, &a.owner) {
-                say(&owner, "&cSeu spawner não ligou direito, e o tempo continua correndo. Fale com a administração.");
-            }
-        }
-        Setup::Done | Setup::Rest(_) => {}
+        st.commands.push(merge_command(&a.dim, a.pos, &a.mob, pace));
+    }
+    if st.notices.entry(place.clone()).or_default().step(step) {
+        c::log_info(&format!("não consegui ligar o spawner de {} em {:?} ({}, {}): tentando uma vez por minuto", a.owner_name, a.pos, a.dim, a.mob));
     }
     if !seen {
         st.texts.remove(&place);
@@ -263,6 +249,21 @@ fn keep_up(st: &mut State, server: &Server, w: &World, a: &Active, seen: bool) {
     }
     if let Some(td) = st.texts.get(&place).and_then(Entity::as_text_display) {
         td.set_text(c::color(&label(&st.cfg, a)));
+    }
+}
+
+/// Entrega os avisos guardados a quem está no jogo, mesmo longe do spawner.
+fn tell_owners(st: &mut State, server: &Server) {
+    for a in &st.book.active {
+        let Some(notice) = st.notices.get_mut(&(a.dim.clone(), a.pos)) else { continue };
+        let owner = player_of(server, &a.owner).filter(|p| !c::awaiting_login(p));
+        let Some(news) = notice.deliver(owner.is_some()) else { continue };
+        if let Some(p) = owner {
+            say(&p, &match news {
+                News::Works => format!("&aSpawner ligado! &7Tempo: &f{}&7. Ele não para nem com você fora do jogo.", clock(a.left)),
+                News::Failed => "&cSeu spawner não ligou direito, e o tempo continua correndo. Fale com a administração.".into(),
+            });
+        }
     }
 }
 
@@ -308,13 +309,13 @@ fn each_second(st: &mut State, server: &Server, seconds: u32) {
         let seen = people.iter().any(|(dim, x, z)| *dim == a.dim && (x - f64::from(a.pos.0)).hypot(z - f64::from(a.pos.2)) <= TEXT_RANGE);
         keep_up(st, server, w, &a, seen);
     }
+    tell_owners(st, server);
     for i in 0..st.book.removing.len() {
         let l = st.book.removing[i].clone();
         let Some(w) = worlds.get(&l.dim).filter(|w| loaded(w, l.pos)) else { continue };
         let place = (l.dim.clone(), l.pos);
         st.setups.remove(&place);
-        st.failed.remove(&place);
-        st.fresh.remove(&place);
+        st.notices.remove(&place);
         st.texts.remove(&place);
         let here = is_spawner(&block_name(w, l.pos));
         if here {
@@ -350,7 +351,7 @@ fn finish_placing(st: &mut State, server: &Server) {
         let a = p.active;
         let place = (a.dim.clone(), a.pos);
         st.setups.remove(&place);
-        st.fresh.insert(place);
+        st.notices.insert(place, Notice::fresh());
         keep_up(st, server, &w, &a, true);
     }
 }
@@ -688,9 +689,8 @@ impl Plugin for Spawners {
             placing: Vec::new(),
             asked: HashMap::new(),
             texts: HashMap::new(),
-            failed: HashSet::new(),
+            notices: HashMap::new(),
             setups: HashMap::new(),
-            fresh: HashSet::new(),
             blocked: HashSet::new(),
             commands: Vec::new(),
             unsaved: Cell::new(false),

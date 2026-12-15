@@ -1,4 +1,4 @@
-use crate::book::{Active, Book, Break, Event, Issued, Leaving, Pending, Pos, REST, Refusal, SETUP_TRIES, Setup, clock, piston_moves, setup};
+use crate::book::{Active, Book, Break, Event, Issued, Leaving, News, Notice, Pending, Pos, REST, Refusal, SETUP_TRIES, Setup, clock, piston_moves, setup};
 use crate::disk;
 use crate::defs::{AGAIN, BACK, Config, Mob, Pace, TIMES, clan_id, configured, merge_command, needs};
 
@@ -416,6 +416,47 @@ fn bloco_que_nunca_volta_nao_repete_sem_fim() {
     // e, se o problema passar, o spawner liga
     assert_eq!(setup(Some(Setup::Rest(REST)), false, &|| false), Setup::Send(SETUP_TRIES));
     assert_eq!(setup(Some(Setup::Rest(3)), true, &|| true), Setup::Done);
+}
+
+#[test]
+fn aviso_espera_o_dono_voltar() {
+    // falhou com o dono fora: o log sai na hora, e o aviso fica guardado
+    let mut n = Notice::default();
+    assert!(!n.step(Setup::Send(SETUP_TRIES)));
+    assert!(n.step(Setup::Rest(0)), "log");
+    for s in (1..=REST).map(Setup::Rest).chain([Setup::Send(SETUP_TRIES)]) {
+        assert!(!n.step(s));
+        assert_eq!(n.deliver(false), None);
+    }
+    assert!(!n.step(Setup::Rest(0)), "a mesma falha não vai para o log de novo");
+    assert_eq!(n.deliver(true), Some(News::Failed));
+    assert_eq!(n.deliver(true), None, "uma vez só");
+    n.step(Setup::Rest(0));
+    assert_eq!(n.deliver(true), None);
+    // recuperou com o dono fora
+    n.step(Setup::Done);
+    assert_eq!(n.deliver(false), None);
+    n.step(Setup::Done);
+    assert_eq!(n.deliver(true), Some(News::Works));
+    n.step(Setup::Done);
+    assert_eq!(n.deliver(true), None);
+    // falhou e recuperou sem o dono ver: só vale a notícia mais nova
+    n.step(Setup::Rest(0));
+    n.step(Setup::Done);
+    assert_eq!(n.deliver(true), Some(News::Works));
+    assert!(n.step(Setup::Rest(0)), "uma falha nova vai para o log");
+}
+
+#[test]
+fn so_o_spawner_novo_avisa_que_ligou() {
+    let mut old = Notice::default();
+    old.step(Setup::Done);
+    assert_eq!(old.deliver(true), None, "ao religar o servidor, silêncio");
+    let mut fresh = Notice::fresh();
+    fresh.step(Setup::Send(1));
+    assert_eq!(fresh.deliver(true), None);
+    fresh.step(Setup::Done);
+    assert_eq!((fresh.deliver(false), fresh.deliver(true), fresh.deliver(true)), (None, Some(News::Works), None));
 }
 
 // ---- dinheiro e arquivo -------------------------------------------------------------------------

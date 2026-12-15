@@ -23,7 +23,13 @@ bot Caio "wait 8; cmd clan join AAA; wait 22; cmd spawners; wait 2; click 0; wai
 sleep 45
 confere "o clan AAA liga o primeiro" bloco "200 120 200" minecraft:spawner
 confere "o segundo do mesmo clan e recusado" eval 'grep -q "limite de spawners ativos do seu clan" "$W/Caio.log" && nao bloco "203 120 195" minecraft:spawner'
-bot Bia "wait 3; cmd clan create BBB Lobos; wait 2; cmd spawners; wait 2; click 0; wait 1; click 52; wait 2; closewin; wait 1; slot 0; place 203 119 206; wait 4; quit"; sleep 24
+bot Bia "wait 3; cmd clan create BBB Lobos; wait 2; cmd spawners; wait 2; click 0; wait 1; click 52; wait 2; closewin; wait 1; slot 0; place 203 119 206; wait 0.2; quit"; sleep 21
 confere "outro clan de mesmo nome nao perde a vez" bloco "203 120 206" minecraft:spawner
+# a Bia sai antes ou logo depois de o bloco ligar: de um jeito ou de outro, e avisada uma vez so
+cp "$W/Bia.log" "$W/Bia1.log"; bot Bia "wait 5; quit"; sleep 7
+cp "$W/Bia.log" "$W/Bia2.log"; bot Bia "wait 5; quit"; sleep 7
+avisos() { cat "$W/Bia1.log" "$W/Bia2.log" "$W/Bia.log" | grep -c "Spawner ligado"; }
+confere "quem saiu logo depois de colocar e avisado ao voltar, uma vez" eval '[ "$(avisos)" = 1 ]'
+echo "    avisos: antes de sair $(grep -c "Spawner ligado" "$W/Bia1.log"), ao voltar $(grep -c "Spawner ligado" "$W/Bia2.log")"
 confere "nenhum panic" nao grep -qi "panic" server.log
 fim
