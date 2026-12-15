@@ -898,6 +898,9 @@ fn run(name: &str, sender: &CommandSender, server: &Server, w: &[String]) -> Vec
                 more::chat_to(st, server, &p, &msg, canal, false);
                 return Vec::new();
             }
+            if canal == Canal::Clan && !more::pode_clan(&p) {
+                return say("no_perm", &[]);
+            }
             if canal == Canal::Clan && !more::tem_clan(&p) {
                 return vec![more::SEM_CLAN.into()];
             }

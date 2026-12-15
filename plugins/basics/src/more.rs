@@ -160,11 +160,20 @@ pub(crate) fn tem_clan(p: &Player) -> bool {
     c::ipc("clans", &serde_json::json!({ "kind": "clan", "player": key(&p.get_id()) })).is_some_and(|v| v.get("tag").is_some_and(serde_json::Value::is_string))
 }
 
+/// MINEVATES PATCH: `/cc` came from Clans, and still asks for the permission it had there.
+pub(crate) fn pode_clan(p: &Player) -> bool {
+    p.has_permission("clans:use")
+}
+
 /// MINEVATES PATCH: one line of clan chat. Clans knows the members and how the line looks; this
 /// side delivers it, so mute, filter and log are the same in every channel.
 fn clan_chat(st: &mut State, server: &Server, p: &Player, message: &str) {
     let k = key(&p.get_id());
     let name = p.get_name();
+    if !pode_clan(p) {
+        c::tell(p, &fmt(&st.cfg.language, "no_perm", &[]));
+        return;
+    }
     let Some(v) = c::ipc("clans", &serde_json::json!({ "kind": "chat", "player": k, "name": name, "message": message })) else {
         c::tell(p, "&cO chat do clan não respondeu: tente de novo.");
         return;
@@ -181,6 +190,9 @@ fn clan_chat(st: &mut State, server: &Server, p: &Player, message: &str) {
     let line = format!("{}{line}", Canal::Clan.prefixo(None));
     for r in server.get_all_players() {
         let rk = key(&r.get_id());
+        if rk != k && st.players.get(&rk).is_some_and(|rd| rd.ignored.contains(&k)) {
+            continue;
+        }
         if members.iter().any(|m| m.as_str() == Some(rk.as_str())) && !c::awaiting_login(&r) {
             c::tell(&r, &line);
         }

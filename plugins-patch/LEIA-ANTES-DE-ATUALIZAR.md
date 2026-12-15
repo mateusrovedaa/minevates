@@ -124,7 +124,8 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   `default-channel` no `config.toml` do `basics` é o canal de quem entra: `"perto"` (o nosso) ou
   `"global"`; vazio (o padrão) deixa o chat normal global e sem `[G]`, como antes.
   O `/cc` saiu do `clans` e é do `basics`, que pede ao `clans` a linha pronta e os membros
-  (`kind: "chat"`). Por isso `/mute`, `/mutechat` e o filtro agora valem também no chat do clan.
+  (`kind: "chat"`). Por isso `/mute`, `/mutechat`, `/ignore` e o filtro agora valem também no chat do clan.
+  Ele continua pedindo a permissão `clans:use`.
   O `/clan c` vira `/cc` antes de rodar. Só o `[G]` vai para o Discord; o blocklog guarda os outros como `[perto]` e `[clan TAG]`.
   `livres`, da arena, libera os canais durante a guerra. (`/s` é do `/tphere`.)
   Teste: `tests/bots/canais-chat.sh`.
@@ -169,7 +170,7 @@ não tem cor de tag.
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
 - `basics-0.10.1-minevates.wasm`
-  sha256 `f7c3c7557b555afc0b1358c96c8dc60c6f309ca3e20f7cce91ac6f93e387e571`
+  sha256 `03b07b645ac9985631a85ba63f506b9fe164349a5ec42eed67b76f3463d4a7f5`
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `8ea2f5296251850404e7d407a8dcfd249ed4ae31afffbfc2a881226a5f30ba24`
 - `claims-0.10.1-minevates.wasm`
