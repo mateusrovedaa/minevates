@@ -2,12 +2,15 @@ name: CI
 
 on:
   pull_request:
+    # edited: corrigir a descricao do PR roda as checagens de novo
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
 jobs:
   plugins:
     name: Testes dos plugins
+    if: github.event.action != 'edited'
     runs-on: ubuntu-latest
     defaults:
       run:
