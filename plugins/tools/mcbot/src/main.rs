@@ -13,6 +13,7 @@
 //!   (block coordinates accept `~` and `~N`, relative to the block the bot stands in)
 //!   click <slot> [button] [mode]  (in the window the server opened)   closewin
 //!   button <id>  (press a button of the open window, e.g. an enchanting table offer 0-2)
+//!   beacon <effect id> [effect id]  (choose the effects in an open beacon; speed is 0)
 //!   useitem [yaw] [pitch]  (right click into the air with the held item; pitch 90 = down)
 //!   dialog <id>  (press a dialog button that sends that custom click)   input <flags>  (keys held)
 //!   respawn  (after a death)
@@ -27,7 +28,8 @@
 //! ...` (movement packets by the type of the entity that moved) since the last `counts`.
 //! Also printed: `BLOCK x y z <state id>` for single block updates, `WINDOW id type title`,
 //! `CONTENT window state slots` when a window's items arrive, `SLOT window state slot count=n`
-//! for one slot (5 is the helmet in the player's own window 0), `WINDOWCLOSED`, `LISTED true|false`
+//! for one slot (5 is the helmet in the player's own window 0), `DATA window index value` for a
+//! number of the window (a beacon's levels, a furnace's progress), `WINDOWCLOSED`, `LISTED true|false`
 //! when someone is shown in or hidden from the tab list, `INFOREMOVE <n>` when n leave it.
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -575,6 +577,12 @@ fn main() {
                     let slot = r.take(2).map_or(-1, |b| i16::from_be_bytes([b[0], b[1]]));
                     let count = r.varint().unwrap_or(0);
                     println!("SLOT {wid} {state} {slot} count={count}");
+                } else if id == cb::play::CONTAINER_SET_DATA.0 {
+                    // MINEVATES PATCH: the numbers of a window, for tests/bots/beacon.sh
+                    let wid = r.varint().unwrap_or(0);
+                    let mut short = || r.take(2).map_or(-1, |b| i16::from_be_bytes([b[0], b[1]]));
+                    let (index, value) = (short(), short());
+                    println!("DATA {wid} {index} {value}");
                 } else if id == cb::play::CONTAINER_CLOSE.0 {
                     *window.lock().unwrap() = (0, 0);
                     println!("WINDOWCLOSED");
@@ -871,6 +879,18 @@ fn main() {
                 let flags: u8 = rest.trim().parse().unwrap_or(0);
                 let _ = conn.lock().unwrap().send(sb::play::PLAYER_INPUT.0, &[flags]);
                 println!("INPUT {flags}");
+            }
+            "beacon" => {
+                // MINEVATES PATCH: choose the beacon's effects, for tests/bots/beacon.sh
+                let mut ids = rest.split_whitespace().filter_map(|v| v.parse::<i32>().ok());
+                let mut b = Vec::new();
+                for effect in [ids.next(), ids.next()] {
+                    b.push(u8::from(effect.is_some()));
+                    if let Some(effect) = effect {
+                        put_varint(&mut b, effect);
+                    }
+                }
+                let _ = conn.lock().unwrap().send(sb::play::SET_BEACON.0, &b);
             }
             "closewin" => {
                 let (wid, _) = *window.lock().unwrap();

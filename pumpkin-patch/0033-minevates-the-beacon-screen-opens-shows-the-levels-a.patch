@@ -1,0 +1,776 @@
+From 8cdb4612723af42769a4bc40e87bae9dfff31510 Mon Sep 17 00:00:00 2001
+From: rafael-miotti <180472592+rafael-miotti@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 08:45:22 -0300
+Subject: [PATCH] minevates: the beacon screen opens, shows the levels and
+ returns the payment
+
+Follows vanilla BeaconMenu: the block entity gives the menu its data (levels and
+effects, 0 for none) instead of an inventory it never had, effect ids start at 0,
+and the payment slot belongs to the menu.
+---
+ .../pumpkin-core/src/block/blocks/beacon.rs   |  12 +-
+ .../pumpkin-core/src/block/entities/beacon.rs | 206 +++++++--------
+ .../net/bedrock/play/item_stack_request.rs    |  35 +--
+ .../src/net/java/play/set_beacon.rs           |  31 +--
+ .../src/beacon_screen_handler.rs              | 237 ++++++++++++++----
+ 5 files changed, 291 insertions(+), 230 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/beacon.rs b/crates/pumpkin-core/src/block/blocks/beacon.rs
+index a1ee4e7b..16c66ffa 100644
+--- a/crates/pumpkin-core/src/block/blocks/beacon.rs
++++ b/crates/pumpkin-core/src/block/blocks/beacon.rs
+@@ -2,7 +2,7 @@ use std::sync::Arc;
+ use std::sync::Mutex;
+ 
+ use pumpkin_data::translation;
+-use pumpkin_inventory::Inventory;
++use pumpkin_inventory::PropertyDelegate;
+ use pumpkin_inventory::beacon_screen_handler::create_beacon_handler;
+ use pumpkin_inventory::player::player_inventory::PlayerInventory;
+ use pumpkin_inventory::screen_handler::{
+@@ -15,7 +15,7 @@ use crate::block::registry::BlockActionResult;
+ use crate::block::{BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs};
+ 
+ // Create the factory just like ChestScreenFactory
+-struct BeaconScreenFactory(Arc<dyn Inventory>);
++struct BeaconScreenFactory(Arc<dyn PropertyDelegate>);
+ 
+ impl ScreenHandlerFactory for BeaconScreenFactory {
+     fn create_screen_handler(
+@@ -24,7 +24,7 @@ impl ScreenHandlerFactory for BeaconScreenFactory {
+         player_inventory: &Arc<PlayerInventory>,
+         _player: &dyn InventoryPlayer,
+     ) -> Option<SharedScreenHandler> {
+-        let concrete_handler = create_beacon_handler(sync_id, player_inventory, self.0.clone());
++        let concrete_handler = create_beacon_handler(sync_id, player_inventory, &self.0);
+         let concrete_arc = Arc::new(Mutex::new(concrete_handler));
+ 
+         Some(concrete_arc as SharedScreenHandler)
+@@ -70,7 +70,9 @@ impl BlockBehaviour for BeaconBlock {
+         args: GetScreenHandlerFactoryArgs<'_>,
+     ) -> Option<Box<dyn ScreenHandlerFactory>> {
+         let block_entity = args.world.get_block_entity(args.position)?;
+-        let inventory = block_entity.get_inventory()?;
+-        Some(Box::new(BeaconScreenFactory(inventory)))
++        // MINEVATES PATCH: the block entity has no inventory, so asking for one never opened the
++        // screen. Vanilla `BeaconBlockEntity.createMenu` hands the menu its `ContainerData`.
++        let data = block_entity.to_property_delegate()?;
++        Some(Box::new(BeaconScreenFactory(data)))
+     }
+ }
+diff --git a/crates/pumpkin-core/src/block/entities/beacon.rs b/crates/pumpkin-core/src/block/entities/beacon.rs
+index 281d2f9d..4e613987 100644
+--- a/crates/pumpkin-core/src/block/entities/beacon.rs
++++ b/crates/pumpkin-core/src/block/entities/beacon.rs
+@@ -1,6 +1,5 @@
+ use pumpkin_data::data_component_impl::IDSetContent;
+ use pumpkin_data::tag::Taggable;
+-use std::any::Any;
+ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+ use std::sync::{Arc, Mutex};
+ 
+@@ -12,7 +11,8 @@ use pumpkin_util::math::position::BlockPos;
+ 
+ use crate::block::entities::BlockEntity;
+ use crate::world::World;
+-use pumpkin_inventory::{Clearable, Inventory};
++use pumpkin_inventory::PropertyDelegate;
++use pumpkin_inventory::beacon_screen_handler::{decode_effect, encode_effect};
+ 
+ pub struct BeaconBlockEntity {
+     pub position: BlockPos,
+@@ -20,7 +20,6 @@ pub struct BeaconBlockEntity {
+     pub secondary_effect: AtomicI32,
+     pub levels: AtomicI32,
+     pub dirty: AtomicBool,
+-    pub payment: Arc<Mutex<ItemStack>>,
+ 
+     // Vanilla Parity Fields
+     pub custom_name: Mutex<Option<String>>,
+@@ -46,7 +45,6 @@ impl BeaconBlockEntity {
+             secondary_effect: AtomicI32::new(-1),
+             levels: AtomicI32::new(0),
+             dirty: AtomicBool::new(false),
+-            payment: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
+             custom_name: Mutex::new(None),
+             lock_key: Mutex::new(None),
+             metadata: super::ContainerMetadata::default(),
+@@ -58,8 +56,8 @@ impl BeaconBlockEntity {
+     pub fn get_data(&self, id: usize) -> i32 {
+         match id {
+             Self::DATA_LEVELS => self.levels.load(Ordering::Relaxed),
+-            Self::DATA_PRIMARY => self.primary_effect.load(Ordering::Relaxed),
+-            Self::DATA_SECONDARY => self.secondary_effect.load(Ordering::Relaxed),
++            Self::DATA_PRIMARY => encode_effect(self.primary_effect.load(Ordering::Relaxed)),
++            Self::DATA_SECONDARY => encode_effect(self.secondary_effect.load(Ordering::Relaxed)),
+             _ => 0,
+         }
+     }
+@@ -67,56 +65,51 @@ impl BeaconBlockEntity {
+     pub fn set_data(&self, id: usize, value: i32) {
+         match id {
+             Self::DATA_LEVELS => self.levels.store(value, Ordering::Relaxed),
+-            Self::DATA_PRIMARY => self.primary_effect.store(value, Ordering::Relaxed),
+-            Self::DATA_SECONDARY => self.secondary_effect.store(value, Ordering::Relaxed),
++            Self::DATA_PRIMARY => self
++                .primary_effect
++                .store(decode_effect(value), Ordering::Relaxed),
++            Self::DATA_SECONDARY => self
++                .secondary_effect
++                .store(decode_effect(value), Ordering::Relaxed),
+             _ => {}
+         }
+-        self.mark_dirty();
++        self.dirty.store(true, Ordering::Relaxed);
+     }
+ 
++    // MINEVATES PATCH: effect ids are the registry's, which start at 0 (speed); the checks used
++    // the old ids, one higher, and refused or swapped every effect. See vanilla `BEACON_EFFECTS`.
+     #[must_use]
+     pub const fn is_valid_primary_effect(effect_id: i32, levels: i32) -> bool {
++        const SPEED: i32 = StatusEffect::SPEED.id as i32;
++        const HASTE: i32 = StatusEffect::HASTE.id as i32;
++        const RESISTANCE: i32 = StatusEffect::RESISTANCE.id as i32;
++        const JUMP_BOOST: i32 = StatusEffect::JUMP_BOOST.id as i32;
++        const STRENGTH: i32 = StatusEffect::STRENGTH.id as i32;
+         match effect_id {
+-            // Speed (1), Haste (3)
+-            1 | 3 => levels >= 1,
+-            // Resistance (11), Jump Boost (8)
+-            11 | 8 => levels >= 2,
+-            // Strength (5)
+-            5 => levels >= 3,
++            SPEED | HASTE => levels >= 1,
++            RESISTANCE | JUMP_BOOST => levels >= 2,
++            STRENGTH => levels >= 3,
+             _ => false,
+         }
+     }
+ 
++    /// At level 4: regeneration, or the primary effect again (level II).
+     #[must_use]
+-    pub const fn is_valid_secondary_effect(
+-        primary_id: i32,
++    pub fn is_valid_secondary_effect(
++        primary_id: Option<i32>,
+         secondary_id: i32,
+         levels: i32,
+     ) -> bool {
+-        if secondary_id <= 0 {
+-            return true;
+-        }
+-        if levels < 4 {
+-            return false;
+-        }
+-        // Regeneration (10) or identical to primary
+-        secondary_id == 10 || secondary_id == primary_id
++        levels >= 4
++            && (secondary_id == i32::from(StatusEffect::REGENERATION.id)
++                || Some(secondary_id) == primary_id)
+     }
+ 
++    /// The client only confirms with a first effect; without one the payment would buy nothing.
+     #[must_use]
+     pub fn validate_effects(primary: Option<i32>, secondary: Option<i32>, levels: i32) -> bool {
+-        let primary_id = primary.unwrap_or(0);
+-        let secondary_id = secondary.unwrap_or(0);
+-
+-        if primary_id > 0 && !Self::is_valid_primary_effect(primary_id, levels) {
+-            return false;
+-        }
+-
+-        if secondary_id > 0 && !Self::is_valid_secondary_effect(primary_id, secondary_id, levels) {
+-            return false;
+-        }
+-
+-        true
++        primary.is_some_and(|id| Self::is_valid_primary_effect(id, levels))
++            && secondary.is_none_or(|id| Self::is_valid_secondary_effect(primary, id, levels))
+     }
+ 
+     pub fn update_base(&self, world: &Arc<World>) -> i32 {
+@@ -166,7 +159,7 @@ impl BeaconBlockEntity {
+         let primary_id = self.primary_effect.load(Ordering::Relaxed);
+         let secondary_id = self.secondary_effect.load(Ordering::Relaxed);
+ 
+-        if primary_id <= 0 {
++        if primary_id < 0 {
+             return;
+         }
+ 
+@@ -277,7 +270,6 @@ impl BlockEntity for BeaconBlockEntity {
+             secondary_effect: AtomicI32::new(secondary),
+             levels: AtomicI32::new(levels),
+             dirty: AtomicBool::new(false),
+-            payment: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
+             custom_name: Mutex::new(custom_name),
+             lock_key: Mutex::new(lock_key),
+             metadata: super::ContainerMetadata::from_nbt(nbt),
+@@ -353,6 +345,10 @@ impl BlockEntity for BeaconBlockEntity {
+         }
+     }
+ 
++    fn to_property_delegate(self: Arc<Self>) -> Option<Arc<dyn PropertyDelegate>> {
++        Some(self)
++    }
++
+     fn is_dirty(&self) -> bool {
+         self.dirty.load(Ordering::Relaxed)
+     }
+@@ -401,8 +397,9 @@ impl BlockEntity for BeaconBlockEntity {
+         let name = name_guard.as_ref().and_then(|n| n.as_deref());
+         Some(build_beacon_actor(
+             self.position,
+-            self.primary_effect.load(Ordering::Relaxed),
+-            self.secondary_effect.load(Ordering::Relaxed),
++            // Bedrock numbers effects from 1, with 0 for none: the same as the menu data.
++            encode_effect(self.primary_effect.load(Ordering::Relaxed)),
++            encode_effect(self.secondary_effect.load(Ordering::Relaxed)),
+             name,
+         ))
+     }
+@@ -412,85 +409,17 @@ impl BlockEntity for BeaconBlockEntity {
+     }
+ }
+ 
+-impl Inventory for BeaconBlockEntity {
+-    fn size(&self) -> usize {
+-        1
++impl PropertyDelegate for BeaconBlockEntity {
++    fn get_property(&self, index: i32) -> i32 {
++        self.get_data(index as usize)
+     }
+ 
+-    fn is_empty(&self) -> bool {
+-        self.payment
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            .is_empty()
+-    }
+-
+-    fn get_stack(&self, slot: usize) -> ItemStack {
+-        if slot == 0 {
+-            self.payment
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                .clone()
+-        } else {
+-            ItemStack::EMPTY.clone()
+-        }
++    fn set_property(&self, index: i32, value: i32) {
++        self.set_data(index as usize, value);
+     }
+ 
+-    fn remove_stack(&self, slot: usize) -> ItemStack {
+-        if slot == 0 {
+-            let mut removed = ItemStack::EMPTY.clone();
+-            let mut guard = self
+-                .payment
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+-            std::mem::swap(&mut removed, &mut *guard);
+-            self.mark_dirty();
+-            removed
+-        } else {
+-            ItemStack::EMPTY.clone()
+-        }
+-    }
+-
+-    fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+-        if slot == 0 {
+-            let mut stack = self
+-                .payment
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+-            if stack.is_empty() {
+-                return ItemStack::EMPTY.clone();
+-            }
+-            let res = stack.split(amount);
+-            self.mark_dirty();
+-            res
+-        } else {
+-            ItemStack::EMPTY.clone()
+-        }
+-    }
+-
+-    fn set_stack(&self, slot: usize, stack: ItemStack) {
+-        if slot == 0 {
+-            *self
+-                .payment
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
+-            self.mark_dirty();
+-        }
+-    }
+-
+-    fn mark_dirty(&self) {
+-        self.dirty.store(true, Ordering::Relaxed);
+-    }
+-
+-    fn as_any(&self) -> &dyn Any {
+-        self
+-    }
+-}
+-
+-impl Clearable for BeaconBlockEntity {
+-    fn clear(&self) {
+-        if let Ok(mut payment) = self.payment.try_lock() {
+-            *payment = ItemStack::EMPTY.clone();
+-        }
++    fn get_properties_size(&self) -> i32 {
++        Self::NUM_DATA_VALUES as i32
+     }
+ }
+ 
+@@ -523,4 +452,49 @@ mod tests {
+         assert_eq!(nbt.get_int("secondary"), Some(1));
+         assert_eq!(nbt.get_bool("isMovable"), Some(false));
+     }
++
++    #[test]
++    fn effects_follow_the_pyramid_levels() {
++        let id = |effect: &StatusEffect| Some(i32::from(effect.id));
++        let speed = id(&StatusEffect::SPEED);
++        let strength = id(&StatusEffect::STRENGTH);
++        let regeneration = id(&StatusEffect::REGENERATION);
++        let valid = BeaconBlockEntity::validate_effects;
++
++        assert!(!valid(speed, None, 0));
++        assert!(valid(speed, None, 1));
++        assert!(valid(id(&StatusEffect::HASTE), None, 1));
++        assert!(!valid(id(&StatusEffect::RESISTANCE), None, 1));
++        assert!(valid(id(&StatusEffect::RESISTANCE), None, 2));
++        assert!(valid(id(&StatusEffect::JUMP_BOOST), None, 2));
++        assert!(!valid(strength, None, 2));
++        assert!(valid(strength, None, 3));
++        // Not beacon effects, though one id away from some
++        assert!(!valid(id(&StatusEffect::SLOWNESS), None, 4));
++        assert!(!valid(regeneration, None, 4));
++        // The second effect: level 4, regeneration or the first one again
++        assert!(!valid(speed, regeneration, 3));
++        assert!(valid(speed, regeneration, 4));
++        assert!(!valid(speed, speed, 3));
++        assert!(valid(speed, speed, 4));
++        assert!(!valid(speed, strength, 4));
++        // No first effect: nothing to apply, so the payment must stay
++        assert!(!valid(None, None, 4));
++        assert!(!valid(None, regeneration, 4));
++    }
++
++    #[test]
++    fn menu_data_round_trips_every_effect() {
++        let beacon = BeaconBlockEntity::new(BlockPos::new(0, 64, 0));
++        assert_eq!(beacon.get_data(BeaconBlockEntity::DATA_PRIMARY), 0);
++        beacon.set_data(BeaconBlockEntity::DATA_PRIMARY, 1);
++        assert_eq!(
++            beacon.primary_effect.load(Ordering::Relaxed),
++            i32::from(StatusEffect::SPEED.id)
++        );
++        assert_eq!(beacon.get_data(BeaconBlockEntity::DATA_PRIMARY), 1);
++        assert!(beacon.is_dirty());
++        beacon.set_data(BeaconBlockEntity::DATA_PRIMARY, 0);
++        assert_eq!(beacon.primary_effect.load(Ordering::Relaxed), -1);
++    }
+ }
+diff --git a/crates/pumpkin-core/src/net/bedrock/play/item_stack_request.rs b/crates/pumpkin-core/src/net/bedrock/play/item_stack_request.rs
+index ec187225..f7f7e571 100644
+--- a/crates/pumpkin-core/src/net/bedrock/play/item_stack_request.rs
++++ b/crates/pumpkin-core/src/net/bedrock/play/item_stack_request.rs
+@@ -656,41 +656,22 @@ impl BedrockClient {
+                                 result = 1;
+                                 break;
+                             };
+-                            let Some(beacon_entity) = beacon_handler
+-                                .inventory
+-                                .as_any()
+-                                .downcast_ref::<BeaconBlockEntity>()
+-                            else {
+-                                result = 1;
+-                                break;
+-                            };
+-                            if beacon_entity
+-                                .payment
+-                                .lock()
+-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                                .is_empty()
+-                            {
++                            // MINEVATES PATCH: the payment is the menu's own slot, and Bedrock
++                            // numbers effects from 1 (0 is none) where the registry starts at 0.
++                            if !beacon_handler.has_payment() {
+                                 result = 1;
+                                 break;
+                             }
+-                            let levels = beacon_entity.levels.load(Ordering::Relaxed);
++                            let levels = beacon_handler.levels();
+                             let primary_id =
+-                                (primary_effect_id.0 > 0).then_some(primary_effect_id.0);
++                                (primary_effect_id.0 > 0).then(|| primary_effect_id.0 - 1);
+                             let secondary_id =
+-                                (secondary_effect_id.0 > 0).then_some(secondary_effect_id.0);
++                                (secondary_effect_id.0 > 0).then(|| secondary_effect_id.0 - 1);
+ 
+                             if BeaconBlockEntity::validate_effects(primary_id, secondary_id, levels)
+                             {
+-                                beacon_entity
+-                                    .primary_effect
+-                                    .store(primary_id.unwrap_or(-1), Ordering::Relaxed);
+-                                beacon_entity
+-                                    .secondary_effect
+-                                    .store(secondary_id.unwrap_or(-1), Ordering::Relaxed);
+-
+-                                beacon_entity.remove_stack_specific(0, 1);
+-                                beacon_entity.mark_dirty();
+-                                let payment_stack = beacon_entity.get_stack(0);
++                                beacon_handler.update_effects(primary_id, secondary_id);
++                                let payment_stack = beacon_handler.payment.get_stack(0);
+                                 beacon_handler.sync_state();
+                                 record_update(
+                                     &mut updates,
+diff --git a/crates/pumpkin-core/src/net/java/play/set_beacon.rs b/crates/pumpkin-core/src/net/java/play/set_beacon.rs
+index abbbd07f..97132478 100644
+--- a/crates/pumpkin-core/src/net/java/play/set_beacon.rs
++++ b/crates/pumpkin-core/src/net/java/play/set_beacon.rs
+@@ -1,7 +1,6 @@
+ #[allow(clippy::wildcard_imports)]
+ use super::*;
+ use crate::block::entities::beacon::BeaconBlockEntity;
+-use pumpkin_inventory::Inventory;
+ use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
+ use pumpkin_protocol::java::server::play::SSetBeacon;
+ 
+@@ -28,39 +27,17 @@ impl JavaClient {
+                 return;
+             };
+ 
+-            let Some(beacon_entity) = beacon_handler
+-                .inventory
+-                .as_any()
+-                .downcast_ref::<BeaconBlockEntity>()
+-            else {
+-                return;
+-            };
+-
+-            // Check if payment slot has an item
+-            if beacon_entity
+-                .payment
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                .is_empty()
+-            {
++            // MINEVATES PATCH: the payment is the menu's own slot, as in vanilla `BeaconMenu`.
++            if !beacon_handler.has_payment() {
+                 return;
+             }
+ 
+-            let levels = beacon_entity.levels.load(Ordering::Relaxed);
++            let levels = beacon_handler.levels();
+             let primary_id = packet.primary_effect.map(|v| v.0);
+             let secondary_id = packet.secondary_effect.map(|v| v.0);
+ 
+             if BeaconBlockEntity::validate_effects(primary_id, secondary_id, levels) {
+-                beacon_entity
+-                    .primary_effect
+-                    .store(primary_id.unwrap_or(-1), Ordering::Relaxed);
+-                beacon_entity
+-                    .secondary_effect
+-                    .store(secondary_id.unwrap_or(-1), Ordering::Relaxed);
+-
+-                // Remove 1 item from payment slot
+-                beacon_entity.remove_stack_specific(0, 1);
+-                beacon_entity.mark_dirty();
++                beacon_handler.update_effects(primary_id, secondary_id);
+ 
+                 screen_handler.sync_state();
+ 
+diff --git a/crates/pumpkin-inventory/src/beacon_screen_handler.rs b/crates/pumpkin-inventory/src/beacon_screen_handler.rs
+index a7e129e6..284cfd0a 100644
+--- a/crates/pumpkin-inventory/src/beacon_screen_handler.rs
++++ b/crates/pumpkin-inventory/src/beacon_screen_handler.rs
+@@ -1,56 +1,119 @@
+-use std::{any::Any, sync::Arc};
++use std::{
++    any::Any,
++    sync::{
++        Arc,
++        atomic::{AtomicU8, Ordering},
++    },
++};
+ 
+-use crate::inventory::Inventory;
+-use pumpkin_data::{item_stack::ItemStack, screen::WindowType};
++use pumpkin_data::{item_stack::ItemStack, screen::WindowType, tag, tag::Taggable};
+ 
+ use crate::{
++    inventory::{Inventory, SimpleInventory},
+     player::player_inventory::PlayerInventory,
+-    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour},
+-    slot::NormalSlot,
++    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty},
++    slot::Slot,
++    window_property::PropertyDelegate,
+ };
+ 
++/// Effect id (-1 for none) to menu data, where 0 is none. Vanilla `BeaconMenu.encodeEffect`.
++#[must_use]
++pub const fn encode_effect(effect_id: i32) -> i32 {
++    if effect_id < 0 { 0 } else { effect_id + 1 }
++}
++
++/// Menu data back to an effect id (-1 for none). Vanilla `BeaconMenu.decodeEffect`.
++#[must_use]
++pub const fn decode_effect(data: i32) -> i32 {
++    if data <= 0 { -1 } else { data - 1 }
++}
++
+ /// Creates a beacon container screen handler.
+ ///
+ /// Beacons feature a single payment slot and a specialized UI for selecting status effects.
++/// `data` is the beacon's levels, primary and secondary effect.
+ pub fn create_beacon_handler(
+     sync_id: u8,
+     player_inventory: &Arc<PlayerInventory>,
+-    inventory: Arc<dyn Inventory>,
++    data: &Arc<dyn PropertyDelegate>,
+ ) -> BeaconScreenHandler {
+-    BeaconScreenHandler::new(sync_id, player_inventory, inventory)
++    BeaconScreenHandler::new(sync_id, player_inventory, data)
+ }
+ 
+ /// Screen handler specifically for Beacon blocks.
++// MINEVATES PATCH: follows vanilla `BeaconMenu`. The payment belongs to the open menu, not to the
++// block, and goes back to the player on close; the client gets the levels and effects as menu
++// data (without them every button stays off).
+ pub struct BeaconScreenHandler {
+-    /// The beacon's inventory (contains exactly 1 slot for payment).
+-    pub inventory: Arc<dyn Inventory>,
++    /// The payment slot of this menu.
++    pub payment: Arc<SimpleInventory>,
++    /// Levels, primary and secondary effect of the beacon.
++    data: Arc<dyn PropertyDelegate>,
+     /// Core screen handler behavior (slots, sync ID, listeners).
+     behaviour: ScreenHandlerBehaviour,
+ }
+ 
+ impl BeaconScreenHandler {
++    const DATA_LEVELS: i32 = 0;
++    const DATA_PRIMARY: i32 = 1;
++    const DATA_SECONDARY: i32 = 2;
++
++    const PAYMENT_SLOT: i32 = 0;
++    const INV_SLOT_START: i32 = 1;
++    const INV_SLOT_END: i32 = 28;
++    const USE_ROW_SLOT_START: i32 = 28;
++    const USE_ROW_SLOT_END: i32 = 37;
++
+     /// Creates a new beacon screen handler.
+     fn new(
+         sync_id: u8,
+         player_inventory: &Arc<PlayerInventory>,
+-        inventory: Arc<dyn Inventory>,
++        data: &Arc<dyn PropertyDelegate>,
+     ) -> Self {
++        let payment = Arc::new(SimpleInventory::new(1));
+         let mut handler = Self {
+-            inventory,
++            payment: payment.clone(),
++            data: data.clone(),
+             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(WindowType::Beacon)),
+         };
+ 
+-        handler.inventory.on_open();
+-
+-        // Add the single payment slot for the beacon (slot 0)
+-        handler.add_slot(Arc::new(NormalSlot::new(handler.inventory.clone(), 0)));
++        handler.add_slot(Arc::new(BeaconPaymentSlot {
++            inventory: payment,
++            id: AtomicU8::new(0),
++        }));
+ 
+         // Add the player's inventory slots (27 slots + 9 hotbar)
+-        let player_inventory_arc: Arc<dyn Inventory> = player_inventory.clone();
+-        handler.add_player_slots(&player_inventory_arc);
++        let player_inventory: Arc<dyn Inventory> = player_inventory.clone();
++        handler.add_player_slots(&player_inventory);
++
++        for index in 0..data.get_properties_size() {
++            handler.add_property(ScreenProperty::new(data.clone(), index as u8));
++        }
+ 
+         handler
+     }
++
++    /// Complete layers under the beacon (0-4).
++    #[must_use]
++    pub fn levels(&self) -> i32 {
++        self.data.get_property(Self::DATA_LEVELS)
++    }
++
++    #[must_use]
++    pub fn has_payment(&self) -> bool {
++        !self.payment.is_empty()
++    }
++
++    /// Sets the effects and takes the payment. Vanilla `BeaconMenu.updateEffects`.
++    pub fn update_effects(&self, primary: Option<i32>, secondary: Option<i32>) {
++        if self.has_payment() {
++            self.data
++                .set_property(Self::DATA_PRIMARY, encode_effect(primary.unwrap_or(-1)));
++            self.data
++                .set_property(Self::DATA_SECONDARY, encode_effect(secondary.unwrap_or(-1)));
++            self.payment.remove_stack_specific(0, 1);
++        }
++    }
+ }
+ 
+ impl ScreenHandler for BeaconScreenHandler {
+@@ -72,45 +135,109 @@ impl ScreenHandler for BeaconScreenHandler {
+ 
+     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
+         self.default_on_closed(player);
+-        self.inventory.on_close();
+-    }
+-
+-    /// Quick move logic specifically for the beacon UI.
+-    ///
+-    /// - From beacon payment slot (0): Move to player inventory
+-    /// - From player inventory (1+): Move to beacon payment slot
+-    fn quick_move(&mut self, _player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
+-        let mut stack_left = ItemStack::EMPTY.clone();
+-        let slot = self.get_behaviour().slots[slot_index as usize].clone();
+-
+-        if slot.has_stack() {
+-            let mut slot_stack = slot.get_stack();
+-            stack_left = slot_stack.clone();
+-
+-            if slot_index == 0 {
+-                // Move from the single beacon slot to the player inventory (slots 1 to end)
+-                if !self.insert_item(
+-                    &mut slot_stack,
+-                    1,
+-                    self.get_behaviour().slots.len() as i32,
+-                    true,
+-                ) {
+-                    return ItemStack::EMPTY.clone();
+-                }
+-            } else {
+-                // Move from player inventory into the beacon payment slot (slot 0)
+-                if !self.insert_item(&mut slot_stack, 0, 1, false) {
+-                    return ItemStack::EMPTY.clone();
+-                }
+-            }
+-
+-            if slot_stack.is_empty() {
+-                slot.set_stack(ItemStack::EMPTY.clone());
+-            } else {
+-                slot.set_stack(slot_stack);
+-            }
++        self.drop_inventory(player, self.payment.clone());
++    }
++
++    /// Vanilla `BeaconMenu.quickMoveStack`.
++    fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
++        let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
++            return ItemStack::EMPTY.clone();
++        };
++        if !slot.has_stack() {
++            return ItemStack::EMPTY.clone();
++        }
++
++        let mut stack = slot.get_cloned_stack();
++        let clicked = stack.clone();
++        let (start, end, from_last) = if slot_index == Self::PAYMENT_SLOT {
++            (Self::INV_SLOT_START, Self::USE_ROW_SLOT_END, true)
++        } else if !self.has_payment() && is_payment(&stack) && stack.item_count == 1 {
++            (Self::PAYMENT_SLOT, Self::INV_SLOT_START, false)
++        } else if slot_index < Self::INV_SLOT_END {
++            (Self::USE_ROW_SLOT_START, Self::USE_ROW_SLOT_END, false)
++        } else {
++            (Self::INV_SLOT_START, Self::INV_SLOT_END, false)
++        };
++        if !self.insert_item(&mut stack, start, end, from_last) {
++            return ItemStack::EMPTY.clone();
++        }
++
++        slot.set_stack(if stack.is_empty() {
++            ItemStack::EMPTY.clone()
++        } else {
++            stack.clone()
++        });
++
++        if stack.item_count == clicked.item_count {
++            return ItemStack::EMPTY.clone();
+         }
++        slot.on_take_item(player, &stack);
++
++        clicked
++    }
++}
+ 
+-        stack_left
++fn is_payment(stack: &ItemStack) -> bool {
++    stack
++        .item
++        .has_tag(&tag::Item::MINECRAFT_BEACON_PAYMENT_ITEMS)
++}
++
++/// Takes one ingot or gem. Vanilla `BeaconMenu.PaymentSlot`.
++struct BeaconPaymentSlot {
++    inventory: Arc<SimpleInventory>,
++    id: AtomicU8,
++}
++
++impl Slot for BeaconPaymentSlot {
++    fn get_inventory(&self) -> Arc<dyn Inventory> {
++        self.inventory.clone()
++    }
++
++    fn get_index(&self) -> usize {
++        0
++    }
++
++    fn set_id(&self, id: usize) {
++        self.id.store(id as u8, Ordering::Relaxed);
++    }
++
++    fn can_insert(&self, stack: &ItemStack) -> bool {
++        is_payment(stack)
++    }
++
++    fn get_max_item_count(&self) -> u8 {
++        1
++    }
++
++    fn mark_dirty(&self) {
++        self.inventory.mark_dirty();
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use pumpkin_data::item::Item;
++
++    #[test]
++    fn effect_data_keeps_zero_for_none() {
++        assert_eq!(encode_effect(-1), 0);
++        assert_eq!(encode_effect(0), 1);
++        for id in -1..40 {
++            assert_eq!(decode_effect(encode_effect(id)), id);
++        }
++    }
++
++    #[test]
++    fn payment_slot_takes_one_ingot_or_gem() {
++        let slot = BeaconPaymentSlot {
++            inventory: Arc::new(SimpleInventory::new(1)),
++            id: AtomicU8::new(0),
++        };
++        assert!(!slot.can_insert(&ItemStack::new(1, &Item::DIRT)));
++        let left = slot.insert_stack(ItemStack::new(5, &Item::IRON_INGOT));
++        assert_eq!(left.item_count, 4);
++        assert_eq!(slot.get_stack().item_count, 1);
+     }
+ }
+-- 
+2.53.0
+
