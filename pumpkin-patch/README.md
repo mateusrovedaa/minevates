@@ -15,12 +15,17 @@ Para gerar de novo, num Mac com `zig` (brew) e `cargo-zigbuild`:
 O binário sai em `target/x86_64-unknown-linux-gnu/release/pumpkin` (cerca de
 25 minutos).
 
-Ainda não está no painel: 0033 a tela do beacon abre (issue #44). O bloco não entregava nada
+Ainda não estão no painel: 0033 a tela do beacon abre (issue #44). O bloco não entregava nada
 para a tela, e o clique falhava calado. Segue o `BeaconMenu` do jogo oficial: a tela recebe os
 níveis da pirâmide e os efeitos (sem isso os botões ficam apagados), os números dos efeitos
 começam em 0 (estavam um acima, e escolher velocidade desconectava o jogador), e a barra de
 pagamento é da tela de cada jogador e volta para o inventário ao fechar. Teste:
 `tests/bots/beacon.sh`.
+0034 o Wither nasce com o T montado em qualquer direção, deitado ou de cabeça para baixo, como no
+jogo oficial (só valia em pé; issue #46). 0035 trilho fica em cima de funil, caldeirão e
+composteira: o jogo oficial só pede a borda do topo do bloco de baixo (issue #45); no funil o
+jogador põe agachado, senão abre a janela dele. Testes: `tests/bots/wither.sh` e
+`tests/bots/trilho-funil.sh`.
 
 O binário de 13/12/2026 com os patches 0001 a 0032 tem sha256
 `a884a44041d896a0e94df6f2c8c40bcac85497201cc59d0acad231e6030f3f6d`: 0031 o limite de spawn natural conta só os

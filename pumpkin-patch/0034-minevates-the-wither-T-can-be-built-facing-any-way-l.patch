@@ -1,0 +1,92 @@
+From ca596354026dd6a997cd0ef725504e1a586c2ca2 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Tue, 15 Dec 2026 07:55:02 -0300
+Subject: [PATCH 34/35] minevates: the wither T can be built facing any way
+ (lying flat, upside down)
+
+---
+ .../src/block/blocks/wither_skull.rs          | 68 +++++++++++--------
+ 1 file changed, 38 insertions(+), 30 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/wither_skull.rs b/crates/pumpkin-core/src/block/blocks/wither_skull.rs
+index 6daeb115..fe075c8a 100644
+--- a/crates/pumpkin-core/src/block/blocks/wither_skull.rs
++++ b/crates/pumpkin-core/src/block/blocks/wither_skull.rs
+@@ -39,36 +39,44 @@ pub fn find_wither_pattern(world: &Arc<World>, skull_pos: &BlockPos) -> Option<W
+         block == &Block::WITHER_SKELETON_SKULL || block == &Block::WITHER_SKELETON_WALL_SKULL
+     };
+ 
+-    for dir in [BlockDirection::North, BlockDirection::West] {
+-        let opposite = dir.opposite();
+-        for center in [
+-            *skull_pos,
+-            skull_pos.offset(opposite.to_offset()),
+-            skull_pos.offset(dir.to_offset()),
+-        ] {
+-            let top_middle = center.down();
+-            let base = top_middle.down();
+-            let arm1 = top_middle.offset(dir.to_offset());
+-            let arm2 = top_middle.offset(opposite.to_offset());
+-            let skull1_pos = arm1.up();
+-            let skull2_pos = arm2.up();
+-            let under_arm1 = arm1.down();
+-            let under_arm2 = arm2.down();
+-
+-            if is_soul_block(world.get_block(&top_middle))
+-                && is_soul_block(world.get_block(&base))
+-                && is_soul_block(world.get_block(&arm1))
+-                && is_soul_block(world.get_block(&arm2))
+-                && is_skull(&center)
+-                && is_skull(&skull1_pos)
+-                && is_skull(&skull2_pos)
+-                && world.get_block_state(&under_arm1).is_air()
+-                && world.get_block_state(&under_arm2).is_air()
+-            {
+-                return Some(WitherPattern {
+-                    blocks: [center, skull1_pos, skull2_pos, top_middle, arm1, arm2, base],
+-                    center: base,
+-                });
++    // MINEVATES PATCH: like vanilla's BlockPattern, the T can face any way (standing, lying
++    // flat or upside down): `up` points from the base to the skulls, `side` along the arms.
++    for up in BlockDirection::all() {
++        for side in [BlockDirection::North, BlockDirection::West, BlockDirection::Up] {
++            if side == up || side == up.opposite() {
++                continue;
++            }
++            let opposite = side.opposite();
++            for center in [
++                *skull_pos,
++                skull_pos.offset(opposite.to_offset()),
++                skull_pos.offset(side.to_offset()),
++            ] {
++                let down = up.opposite().to_offset();
++                let top_middle = center.offset(down);
++                let base = top_middle.offset(down);
++                let arm1 = top_middle.offset(side.to_offset());
++                let arm2 = top_middle.offset(opposite.to_offset());
++                let skull1_pos = arm1.offset(up.to_offset());
++                let skull2_pos = arm2.offset(up.to_offset());
++                let under_arm1 = arm1.offset(down);
++                let under_arm2 = arm2.offset(down);
++
++                if is_soul_block(world.get_block(&top_middle))
++                    && is_soul_block(world.get_block(&base))
++                    && is_soul_block(world.get_block(&arm1))
++                    && is_soul_block(world.get_block(&arm2))
++                    && is_skull(&center)
++                    && is_skull(&skull1_pos)
++                    && is_skull(&skull2_pos)
++                    && world.get_block_state(&under_arm1).is_air()
++                    && world.get_block_state(&under_arm2).is_air()
++                {
++                    return Some(WitherPattern {
++                        blocks: [center, skull1_pos, skull2_pos, top_middle, arm1, arm2, base],
++                        center: base,
++                    });
++                }
+             }
+         }
+     }
+-- 
+2.55.0
+
