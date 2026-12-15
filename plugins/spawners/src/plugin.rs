@@ -19,8 +19,8 @@ use pumpkin_plugin_api::wit::pumpkin::plugin::server::CommandSender as ServerSen
 use pumpkin_plugin_api::world::{Entity, World};
 use pumpkin_plugin_api::{BillboardMode, Context, EntityDisplayExt, EntityType, ItemStack, Plugin, PluginMetadata, Server, StatisticCategory, register_plugin};
 
-use crate::book::{Active, Book, Break, Event, Issued, PULL, PUSH, Pending, Pos, Refusal, clock, piston_moves};
-use crate::defs::{Config, merge_command};
+use crate::book::{Active, Book, Break, Event, Issued, PUSH, Pending, Pos, Refusal, Setup, clock, piston_moves, setup};
+use crate::defs::{Config, clan_id, merge_command};
 use crate::{disk, ids};
 use crate::menu::{self, Win};
 
@@ -55,8 +55,12 @@ pub(crate) struct State {
     asked: HashMap<String, (String, Pos, u64)>,
     /// Texto acima de cada spawner, nesta execução do servidor.
     texts: HashMap<(String, Pos), Entity>,
-    /// Blocos que já receberam o mob e o ritmo nesta execução.
+    /// Blocos que já têm o mob e o ritmo nesta execução (ou de que o plugin desistiu).
     ready: HashSet<(String, Pos)>,
+    /// Quantas vezes já mandou o mob e o ritmo a cada bloco ainda sem confirmação.
+    setups: HashMap<(String, Pos), u8>,
+    /// Spawners recém-colocados: o dono é avisado quando o mob estiver no bloco.
+    fresh: HashSet<(String, Pos)>,
     /// Spawners sem lugar para voltar, de que o dono já foi avisado.
     blocked: HashSet<(String, Pos)>,
     /// Comandos do console para rodar com o estado solto: rodam na hora e disparam eventos.
@@ -130,11 +134,10 @@ pub(crate) fn code_of(stack: &ItemStack) -> Option<String> {
     }
 }
 
-/// Nome do clan; `None` quando o `clans` não respondeu. A tag não serve: a do campeão da guerra ganha
-/// uma estrela.
+/// Tag do clan; `None` quando o `clans` não respondeu.
 fn clan_of(k: &str) -> Option<Option<String>> {
     let answer = c::ipc("clans", &serde_json::json!({ "kind": "clan", "player": k }))?;
-    Some(answer.get("name")?.as_str().map(str::to_owned))
+    Some(answer.get("tag")?.as_str().map(|tag| clan_id(tag).to_owned()))
 }
 
 fn world_of(server: &Server, dim: &str) -> Option<World> {
@@ -200,6 +203,12 @@ fn label(cfg: &Config, a: &Active) -> String {
     format!("{color}{name} &7de &f{}\n&a{}", a.owner_name, clock(a.left))
 }
 
+/// O bloco já tem este mob? Os textos do NBT ficam inteiros nos bytes.
+fn has_mob(w: &World, (x, y, z): Pos, mob: &str) -> bool {
+    let id = format!("minecraft:{mob}");
+    w.get_block_entity_nbt(BlockPos { x, y, z }).is_some_and(|nbt| nbt.windows(id.len()).any(|part| part == id.as_bytes()))
+}
+
 /// Uma vez por segundo, para cada spawner ativo com o chunk carregado.
 fn keep_up(st: &mut State, server: &Server, w: &World, a: &Active, seen: bool) {
     let place = (a.dim.clone(), a.pos);
@@ -219,11 +228,30 @@ fn keep_up(st: &mut State, server: &Server, w: &World, a: &Active, seen: bool) {
         }
         st.commands.push(setblock(&a.dim, a.pos, BLOCK));
         st.ready.remove(&place);
+        st.setups.remove(&place);
     }
     st.blocked.remove(&place);
     if !st.ready.contains(&place) {
-        st.commands.push(merge_command(&a.dim, a.pos, &a.mob, st.cfg.active_pace(&a.mob)));
-        st.ready.insert(place.clone());
+        let step = setup(st.setups.get(&place).copied(), has_mob(w, a.pos, &a.mob));
+        if let Setup::Send(n) = step {
+            st.commands.push(merge_command(&a.dim, a.pos, &a.mob, st.cfg.active_pace(&a.mob)));
+            st.setups.insert(place.clone(), n);
+        } else {
+            st.setups.remove(&place);
+            st.ready.insert(place.clone());
+            let works = step == Setup::Done;
+            if !works {
+                c::log_info(&format!("o spawner de {} em {:?} ({}) não aceitou o mob {}", a.owner_name, a.pos, a.dim, a.mob));
+            }
+            let fresh = st.fresh.remove(&place);
+            if (fresh || !works) && let Some(owner) = player_of(server, &a.owner) {
+                say(&owner, &if works {
+                    format!("&aSpawner ligado! &7Tempo: &f{}&7. Ele não para nem com você fora do jogo.", clock(a.left))
+                } else {
+                    "&cSeu spawner não ligou direito. Fale com a administração.".into()
+                });
+            }
+        }
     }
     if !seen {
         st.texts.remove(&place);
@@ -290,6 +318,8 @@ fn each_second(st: &mut State, server: &Server, seconds: u32) {
         let Some(w) = worlds.get(&l.dim).filter(|w| loaded(w, l.pos)) else { continue };
         let place = (l.dim.clone(), l.pos);
         st.ready.remove(&place);
+        st.setups.remove(&place);
+        st.fresh.remove(&place);
         st.texts.remove(&place);
         let here = is_spawner(&block_name(w, l.pos));
         if here {
@@ -323,11 +353,11 @@ fn finish_placing(st: &mut State, server: &Server) {
             continue;
         };
         let a = p.active;
-        st.ready.remove(&(a.dim.clone(), a.pos));
+        let place = (a.dim.clone(), a.pos);
+        st.ready.remove(&place);
+        st.setups.remove(&place);
+        st.fresh.insert(place);
         keep_up(st, server, &w, &a, true);
-        if let Some(owner) = player_of(server, &a.owner) {
-            say(&owner, &format!("&aSpawner ligado! &7Tempo: &f{}&7. Ele não para nem com você fora do jogo.", clock(a.left)));
-        }
     }
 }
 
@@ -445,7 +475,7 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
 
 /// O servidor deixa pistões empurrarem spawners, o que o jogo oficial não faz. O bloco levado viraria uma
 /// cópia fora do nosso controle, e o plugin ainda poria outro no lugar.
-fn piston_hits(server: &Server, at: &BlockPos, direction: &str, reach: i32) -> bool {
+fn piston_hits(server: &Server, at: &BlockPos, direction: &str, push: bool) -> bool {
     let guard = try_lock();
     let Some(st) = guard.as_ref().and_then(|g| g.as_ref()) else { return false };
     let dir = match direction.to_ascii_lowercase().as_str() {
@@ -464,20 +494,22 @@ fn piston_hits(server: &Server, at: &BlockPos, direction: &str, reach: i32) -> b
     spots.filter(|(_, pos)| near(*pos)).any(|(dim, pos)| {
         let Some(w) = world_of(server, dim).filter(|w| loaded(w, pos)) else { return false };
         let name = |p: Pos| block_name(&w, p);
-        is_piston(&name(from))
+        // Ao recolher, só o pistão grudento puxa
+        is_piston(&name(from), push)
             && is_spawner(&name(pos))
-            && piston_moves(from, dir, reach, pos, &|p| w.get_block_state(BlockPos { x: p.0, y: p.1, z: p.2 }).is_air, &|p| matches!(name(p).trim_start_matches("minecraft:"), "slime_block" | "honey_block"))
+            && piston_moves(from, dir, push, pos, &|p| w.get_block_state(BlockPos { x: p.0, y: p.1, z: p.2 }).is_air, &|p| matches!(name(p).trim_start_matches("minecraft:"), "slime_block" | "honey_block"))
     })
 }
 
-fn is_piston(id: &str) -> bool {
-    matches!(id.trim_start_matches("minecraft:"), "piston" | "sticky_piston")
+fn is_piston(id: &str, push: bool) -> bool {
+    let id = id.trim_start_matches("minecraft:");
+    id == "sticky_piston" || (push && id == "piston")
 }
 
 struct OnPistonOut;
 impl EventHandler<BlockPistonExtendEvent> for OnPistonOut {
     fn handle(&self, server: Server, mut e: Data<BlockPistonExtendEvent>) -> Data<BlockPistonExtendEvent> {
-        e.cancelled = e.cancelled || piston_hits(&server, &e.block_pos, &e.direction, PUSH);
+        e.cancelled = e.cancelled || piston_hits(&server, &e.block_pos, &e.direction, true);
         e
     }
 }
@@ -485,7 +517,7 @@ impl EventHandler<BlockPistonExtendEvent> for OnPistonOut {
 struct OnPistonIn;
 impl EventHandler<BlockPistonRetractEvent> for OnPistonIn {
     fn handle(&self, server: Server, mut e: Data<BlockPistonRetractEvent>) -> Data<BlockPistonRetractEvent> {
-        e.cancelled = e.cancelled || piston_hits(&server, &e.block_pos, &e.direction, PULL);
+        e.cancelled = e.cancelled || piston_hits(&server, &e.block_pos, &e.direction, false);
         e
     }
 }
@@ -580,6 +612,7 @@ fn run(sender: &CommandSender, server: &Server, w: &[String]) -> Vec<String> {
             };
             st.cfg = cfg;
             st.ready.clear();
+            st.setups.clear();
             for (_, win) in st.wins.drain() {
                 win.inv.clear();
             }
@@ -663,6 +696,8 @@ impl Plugin for Spawners {
             asked: HashMap::new(),
             texts: HashMap::new(),
             ready: HashSet::new(),
+            setups: HashMap::new(),
+            fresh: HashSet::new(),
             blocked: HashSet::new(),
             commands: Vec::new(),
             unsaved: Cell::new(false),

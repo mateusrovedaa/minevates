@@ -1,6 +1,6 @@
-use crate::book::{Active, Book, Break, Event, Issued, Leaving, PULL, PUSH, Pending, Pos, Refusal, clock, piston_moves};
+use crate::book::{Active, Book, Break, Event, Issued, Leaving, Pending, Pos, Refusal, SETUP_TRIES, Setup, clock, piston_moves, setup};
 use crate::disk;
-use crate::defs::{Config, Mob, Pace, merge_command, needs};
+use crate::defs::{AGAIN, BACK, Config, Mob, Pace, TIMES, clan_id, merge_command, needs};
 
 fn known(_: &str) -> bool {
     true
@@ -312,22 +312,59 @@ fn erro_de_tipo_na_config_so_perde_a_entrada() {
 fn pistao_que_moveria_um_spawner() {
     let east = (1, 0, 0);
     // fila de blocos a partir do pistão em x=0; `S` é slime e ` ` é ar
-    let hits = |row: &str, reach, spot| {
+    // a fila começa na frente do pistão; `spot` é sempre um bloco
+    let hits = |row: &str, push, spot: Pos| {
         let row: Vec<char> = row.chars().collect();
-        let at = |p: Pos| if p.1 == 0 && p.2 == 0 && p.0 >= 1 { row.get(p.0 as usize - 1).copied().unwrap_or(' ') } else { ' ' };
-        piston_moves((0, 0, 0), east, reach, spot, &|p| at(p) == ' ', &|p| at(p) == 'S')
+        let at = |p: Pos| if p == spot { '#' } else if p.1 == 0 && p.2 == 0 && p.0 >= 1 { row.get(p.0 as usize - 1).copied().unwrap_or(' ') } else { ' ' };
+        piston_moves((0, 0, 0), east, push, spot, &|p| at(p) == ' ', &|p| at(p) == 'S')
     };
-    assert!(hits("#", PUSH, (1, 0, 0)));
-    assert!(hits("###", PUSH, (3, 0, 0)));
-    assert!(!hits("# #", PUSH, (3, 0, 0)), "o ar no meio para o empurrão");
-    assert!(!hits("#", PUSH, (-1, 0, 0)));
-    assert!(!hits("#", PUSH, (1, 1, 0)));
-    assert!(hits("#S", PUSH, (2, 1, 0)), "slime leva os vizinhos");
-    assert!(!hits("#S", PUSH, (40, 1, 0)));
+    assert!(hits("#", true, (1, 0, 0)));
+    assert!(hits("###", true, (3, 0, 0)));
+    assert!(!hits("# #", true, (3, 0, 0)), "o ar no meio para o empurrão");
+    assert!(!hits("#", true, (-1, 0, 0)));
+    assert!(!hits("#", true, (1, 1, 0)));
+    assert!(hits("#S", true, (2, 1, 0)), "slime leva os vizinhos");
+    assert!(hits("#S##", true, (4, 0, 0)));
+    assert!(!hits("#S", true, (40, 1, 0)));
+    for apart in [(2, 2, 0), (-1, 0, 0), (4, 0, 0), (1, 1, 0), (5, 3, 5)] {
+        assert!(!hits("#S", true, apart), "slime sem ligação com o spawner: {apart:?}");
+    }
+    assert!(!hits("# S", true, (3, 1, 0)), "o slime depois do ar não se move");
     // ao recolher, o primeiro lugar é a cabeça do pistão, e só o segundo é puxado
-    assert!(hits("H#", PULL, (2, 0, 0)));
-    assert!(!hits("H##", PULL, (3, 0, 0)));
-    assert!(hits("HS#", PULL, (3, 0, 0)));
+    assert!(hits("H#", false, (2, 0, 0)));
+    assert!(!hits("H##", false, (3, 0, 0)));
+    assert!(hits("HS#", false, (3, 0, 0)));
+    assert!(!hits("H S", false, (3, 1, 0)));
+}
+
+#[test]
+fn os_botoes_nunca_ficam_no_lugar_de_um_mob() {
+    // um mob no lugar de um botão da tela seguinte viraria compra num clique repetido
+    let mut cfg = Config::default();
+    let mob = cfg.mobs[0].clone();
+    cfg.mobs.extend(std::iter::repeat_n(mob, 60));
+    let taken: Vec<u32> = cfg.layout().into_iter().map(|(slot, _)| slot).collect();
+    assert_eq!(taken.len(), 45, "lista cheia");
+    for slot in TIMES.into_iter().chain([BACK, AGAIN]) {
+        assert!(!taken.contains(&slot) && slot < 54, "{slot}");
+    }
+    assert!(!TIMES.contains(&BACK) && !TIMES.contains(&AGAIN));
+}
+
+#[test]
+fn clan_e_a_tag_sem_a_estrela_do_campeao() {
+    assert_eq!(clan_id("MVT"), "MVT");
+    assert_eq!(clan_id("MVT&6★"), "MVT");
+}
+
+#[test]
+fn configuracao_do_bloco_se_repete_ate_dar_certo() {
+    assert_eq!(setup(None, false), Setup::Send(1));
+    assert_eq!(setup(None, true), Setup::Send(1), "o ritmo pode ter mudado: manda pelo menos uma vez");
+    assert_eq!(setup(Some(1), true), Setup::Done);
+    assert_eq!(setup(Some(1), false), Setup::Send(2));
+    assert_eq!(setup(Some(SETUP_TRIES), true), Setup::Done);
+    assert_eq!(setup(Some(SETUP_TRIES), false), Setup::GiveUp);
 }
 
 // ---- dinheiro e arquivo -------------------------------------------------------------------------

@@ -26,7 +26,7 @@ PY
 }
 # conta <issued|active>: quantos ha no arquivo
 conta() { [ "$(python3 -c "import json;print(len(json.load(open('$ESTADO'))['$1']))" 2>/dev/null || echo 0)" = "$2" ]; }
-COMPRA="cmd spawners; wait 2; click 0; wait 1; click 19; wait 2; closewin; wait 1"
+COMPRA="cmd spawners; wait 2; click 0; wait 1; click 46; wait 2; closewin; wait 1"
 
 bot Zed "wait 70; quit"; c "gamemode creative Zed"; c "gamerule spawn_mobs false"; c "difficulty peaceful"; c "tp Zed 206.5 120 206.5"; sleep 3
 c "fill 192 119 192 208 126 208 minecraft:stone"; c "fill 193 120 193 207 125 207 minecraft:air"

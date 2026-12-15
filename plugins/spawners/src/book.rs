@@ -1,5 +1,5 @@
 //! O que o plugin guarda: itens vendidos e ainda não usados, spawners ativos e os que faltam tirar.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,9 +11,9 @@ pub type Pos = (i32, i32, i32);
 /// apertado, por isso o começo: cada tentativa antes dele recomeça a conta.
 const CONFIRM: std::ops::RangeInclusive<u64> = 4..=15;
 
-/// Alcance de um pistão em blocos: empurra até 12 e, ao recolher, puxa o que está depois da cabeça.
+/// Alcance de um pistão em blocos: empurra até 12.
 pub const PUSH: i32 = 13;
-pub const PULL: i32 = 2;
+const MASS: usize = 64;
 
 /// Por quantos segundos um lugar continua vigiado depois que o bloco saiu. O chunk é salvo a cada 5
 /// minutos: numa queda antes disso, o spawner volta do disco e tem que sair de novo.
@@ -45,7 +45,7 @@ pub struct Pending {
 pub struct Active {
     pub owner: String,
     pub owner_name: String,
-    /// Nome do clan do dono quando colocou.
+    /// Tag do clan do dono quando colocou.
     pub clan: Option<String>,
     pub mob: String,
     pub dim: String,
@@ -231,23 +231,53 @@ impl Book {
     }
 }
 
-/// O pistão em `from`, virado para `dir`, moveria o bloco de `spot`? Um bloco grudento na fila leva os
-/// vizinhos junto; aí vale qualquer lugar ao alcance.
-pub fn piston_moves(from: Pos, dir: Pos, reach: i32, spot: Pos, air: &dyn Fn(Pos) -> bool, sticky: &dyn Fn(Pos) -> bool) -> bool {
-    let far = [spot.0 - from.0, spot.1 - from.1, spot.2 - from.2].into_iter().map(i32::abs).max().unwrap_or(0);
-    if far > PUSH + 1 {
-        return false;
-    }
-    for i in 1..=reach {
-        let p = (from.0 + dir.0 * i, from.1 + dir.1 * i, from.2 + dir.2 * i);
-        if p == spot || sticky(p) {
+/// O pistão em `from`, virado para `dir`, moveria o bloco de `spot`? Segue as regras do servidor: a fila
+/// anda até o ar, e slime e mel levam os vizinhos. Não confere o limite de 12 blocos nem os que não se
+/// movem; nesses casos, o próprio pistão costuma não andar.
+pub fn piston_moves(from: Pos, dir: Pos, push: bool, spot: Pos, air: &dyn Fn(Pos) -> bool, sticky: &dyn Fn(Pos) -> bool) -> bool {
+    let add = |a: Pos, b: Pos, n: i32| (a.0 + b.0 * n, a.1 + b.1 * n, a.2 + b.2 * n);
+    let far = |p: Pos| [p.0 - from.0, p.1 - from.1, p.2 - from.2].into_iter().any(|d| d.abs() > PUSH + 1);
+    let head = add(from, dir, 1);
+    let (start, way) = if push { (head, 1) } else { (add(from, dir, 2), -1) };
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![start];
+    while let Some(p) = todo.pop() {
+        if p == from || (!push && p == head) || far(p) || seen.contains(&p) || air(p) {
+            continue;
+        }
+        // Uma massa de slime desse tamanho não se move mesmo: não vale ler o mundo por ela
+        if p == spot || seen.len() >= MASS {
             return true;
         }
-        if air(p) {
-            return false;
+        seen.insert(p);
+        todo.push(add(p, dir, way));
+        if sticky(p) {
+            todo.extend([(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].map(|side| add(p, side, 1)));
         }
     }
     false
+}
+
+/// Quantas vezes, uma por segundo, o plugin tenta dar o mob a um bloco.
+pub const SETUP_TRIES: u8 = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setup {
+    /// Mandar o mob e o ritmo; é a tentativa deste número.
+    Send(u8),
+    Done,
+    GiveUp,
+}
+
+/// O próximo passo para configurar um bloco: `sent` é quantas vezes já mandou, e `has_mob`, se o bloco
+/// já tem o mob certo.
+pub fn setup(sent: Option<u8>, has_mob: bool) -> Setup {
+    match sent {
+        None => Setup::Send(1),
+        Some(_) if has_mob => Setup::Done,
+        Some(n) if n < SETUP_TRIES => Setup::Send(n + 1),
+        Some(_) => Setup::GiveUp,
+    }
 }
 
 /// `m:ss`

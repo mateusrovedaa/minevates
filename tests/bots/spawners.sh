@@ -38,7 +38,7 @@ entra() { bot "$1" "wait 8; quit"; c "gamemode survival $1"; c "tp $1 $2"; c "cl
 entra Ana "203.5 120 200.5" 5000; entra Bia "203.5 120 203.5" 5000
 
 echo "- liberar"
-cena Ana "cmd spawners; wait 2; click 0; wait 1; click 19; wait 1"
+cena Ana "cmd spawners; wait 2; click 0; wait 1; click 46; wait 1"
 confere "sem abates, o menu recusa" disse "Abates: 0/1"
 confere "e nada foi cobrado nem entregue" eval 'saldo Ana 5000 && vendidos 0'
 alvo skeleton &
@@ -53,12 +53,14 @@ confere "um abate de zumbi libera" nao disse "Abates: 0/1"
 c "kill @e[type=!minecraft:player]"
 
 echo "- comprar"
-( sleep 3; c "eco set Ana 499" ) & cena Ana "wait 2; cmd spawners; wait 2; click 0; wait 1; click 19; wait 1"
+ESTADO=$W/plugins/data/spawners/spawners.json; gravado() { stat -c %Y.%i "$ESTADO" 2>/dev/null; }; ANTES=$(gravado)
+( sleep 3; c "eco set Ana 499" ) & cena Ana "wait 2; cmd spawners; wait 2; click 0; wait 1; click 46; wait 1"
 confere "499 pilas: recusa" disse "precisa de 500 pilas e tem 499"
 confere "499 pilas: nao cobra" eval 'saldo Ana 499 && vendidos 0'
-( sleep 3; c "eco set Ana 5000"; c "give Ana minecraft:dirt 2304" ) & cena Ana "wait 4; cmd spawners; wait 2; click 0; wait 1; click 19; wait 1"
+confere "499 pilas: nem grava no disco" eval '[ "$(gravado)" = "$ANTES" ]'
+( sleep 3; c "eco set Ana 5000"; c "give Ana minecraft:dirt 2304" ) & cena Ana "wait 4; cmd spawners; wait 2; click 0; wait 1; click 46; wait 1"
 confere "inventario cheio: recusa sem cobrar" eval 'disse "inventário está cheio" && saldo Ana 5000 && vendidos 0'
-( sleep 3; c "clear Ana"; c "eco set Ana 5000" ) & cena Ana "wait 3; cmd spawners; wait 2; click 0; wait 1; click 19; click 19; click 19; wait 2"
+( sleep 3; c "clear Ana"; c "eco set Ana 5000" ) & cena Ana "wait 3; cmd spawners; wait 2; click 0; wait 1; click 46; click 46; click 46; wait 2"
 confere "tres cliques seguidos compram um so" eval 'saldo Ana 4500 && vendidos 1'
 ( sleep 4; no_bau Ana && touch "$W/tem-item" ) & cena Ana "wait 5"
 confere "o item esta no inventario" test -e "$W/tem-item"
@@ -95,7 +97,7 @@ confere "e o texto tambem" nao tem "execute positioned 200 121 200 if entity @e[
 
 echo "- limite, copia e quebra"
 c "kill @e[type=!minecraft:player]"
-( sleep 3; c "clear Ana"; c "eco set Ana 5000" ) & cena Ana "wait 3; cmd spawners; wait 2; click 0; wait 1; click 25; wait 2; click 25; wait 2; closewin; wait 1; slot 0; place 200 119 200; wait 2; slot 1; place 203 119 198; wait 2; slot 0"
+( sleep 3; c "clear Ana"; c "eco set Ana 5000" ) & cena Ana "wait 3; cmd spawners; wait 2; click 0; wait 1; click 52; wait 2; click 52; wait 2; closewin; wait 1; slot 0; place 200 119 200; wait 2; slot 1; place 203 119 198; wait 2; slot 0"
 confere "dois de 60 min custam 3400" saldo Ana 1600
 confere "o segundo ativo e recusado" disse "limite de spawners ativos"
 confere "e continua guardado" eval 'vendidos 1 && nao bloco "203 120 198" minecraft:spawner'

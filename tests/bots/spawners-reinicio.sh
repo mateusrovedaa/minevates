@@ -25,7 +25,7 @@ c "fill 192 119 192 208 126 208 minecraft:stone"; c "fill 193 120 193 207 125 20
 bot Ana "wait 8; quit"; c "gamemode survival Ana"; c "tp Ana 203.5 120 200.5"; c "clear Ana"; c "eco set Ana 50000"; sleep 9
 
 echo "- reinicio normal (60 min = 240 s)"
-compra 25 "200 119 200"
+compra 52 "200 119 200"
 A=$(falta); confere "comecou (faltam $A s)" entre "$A" 200 240
 echo stop >&3; for _ in $(seq 40); do kill -0 "$SP" 2>/dev/null || break; sleep 1; done
 liga 2
@@ -40,7 +40,7 @@ echo "- queda logo depois de colocar, em cima de uma camada de neve"
 c "spawners remover Ana"; sleep 2; confere "remover tira o bloco" nao bloco "200 120 200" minecraft:spawner
 c "setblock 200 120 200 minecraft:snow"; sleep 1; confere "ha neve no lugar" bloco "200 120 200" minecraft:snow
 c "save-all"; sleep 3
-compra 25 "200 119 200"
+compra 52 "200 119 200"
 confere "colocou de novo" grep -q "Spawner ligado" "$W/Ana.log"
 kill -9 "$SP"; wait "$SP" 2>/dev/null
 liga 3
@@ -68,7 +68,7 @@ confere "(o chunk esta carregado)" bloco "200 119 200" minecraft:stone
 confere "o bloco nao volta para sempre" nao bloco "200 120 200" minecraft:spawner
 
 echo "- o tempo acaba com o chunk descarregado (15 min = 60 s)"
-compra 19 "200 119 200"
+compra 46 "200 119 200"
 confere "colocou" grep -q "Spawner ligado" "$W/Ana.log"
 sleep 62
 confere "ninguem por perto: acabou" ativos 0

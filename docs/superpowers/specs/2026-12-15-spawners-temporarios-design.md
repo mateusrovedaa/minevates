@@ -91,7 +91,11 @@ Estrutura interna, desenho exato do menu, textos das mensagens e intervalo de gr
 - O menu tem um botão que entrega de novo os spawners pagos e não usados (espera de 30 s). O código de cada item só vale uma vez.
 - Depois que o bloco sai, o lugar fica vigiado por 15 minutos, e todos são conferidos de novo quando o servidor liga: uma queda podia trazer o spawner de volta do disco, para sempre.
 - A compra é gravada antes da cobrança, e o uso do item antes de o bloco aparecer. Se o servidor cair no meio, a compra interrompida espera a administração, que confere o saldo e decide com `/spawners compra <código> <vale|cancela>`: o saldo sozinho não prova nada, porque pode ter mudado por outro motivo. O estado tem uma cópia, sempre do último estado confirmado.
-- O plugin cancela o pistão que moveria um spawner.
+- O plugin cancela o pistão que moveria um spawner, pelas regras do servidor: um slime sem ligação com ele não conta, e ao recolher só o pistão grudento puxa.
+- Os botões do menu ficam na última linha, que nunca tem mobs: um clique repetido no mob não compra sem querer.
+- O clan é identificado pela tag, sem a estrela do campeão, porque dois clans podem ter o mesmo nome.
+- O plugin confere se o bloco recebeu o mob, tenta até 10 vezes e só então avisa "Spawner ligado".
+- Limite conhecido: o `basics` confirma a cobrança mesmo quando não consegue gravar o saldo. Vale para toda a loja e não muda aqui.
 - Para quebrar, o dono solta o botão, espera 4 segundos e quebra de novo.
 - O limite do clan usa o clan atual de cada dono, conferido a cada colocação. Quem sai do clan, coloca e volta ainda passa do limite.
 - O menu e o item dizem o que o mob precisa para nascer (escuro, grama e luz, água).

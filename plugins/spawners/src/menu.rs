@@ -10,14 +10,10 @@ use pumpkin_plugin_api::text::TextComponent;
 use pumpkin_plugin_api::{ItemStack, Screen};
 
 use crate::book::{Issued, Pending};
-use crate::defs::{Config, MINUTES, needs};
+use crate::defs::{AGAIN, BACK, Config, MINUTES, TIMES, needs};
 use crate::plugin::{NS, State, code_of, key, kills, say};
 
 const SCREEN: Screen = Screen::Generic9x6;
-/// Um slot para cada duração, na ordem de `MINUTES`.
-const TIMES: [u32; 4] = [19, 21, 23, 25];
-const BACK: u32 = 49;
-const AGAIN: u32 = 53;
 /// Segundos entre dois pedidos de receber de novo.
 const AGAIN_EVERY: u64 = 30;
 
@@ -150,10 +146,11 @@ fn item(cfg: &Config, code: &str, sold: &Issued) -> ItemStack {
 }
 
 fn buy(st: &mut State, p: &Player, k: &str, mob: &str, minutes: u32) {
-    // Um clique duplo não pode comprar dois
+    // Um clique duplo não pode comprar dois, e quem insiste sem poder pagar não pesa no servidor
     if st.last_buy.get(k).is_some_and(|t| t.elapsed().as_millis() < 1500) {
         return;
     }
+    st.last_buy.insert(k.to_owned(), Instant::now());
     let (Some((def, class)), Some(price)) = (st.cfg.mob(mob), st.cfg.price(mob, minutes)) else { return };
     let (name, need) = (def.name.clone(), class.kills);
     if !st.cfg.enabled || kills(p, mob) < need {
@@ -162,6 +159,10 @@ fn buy(st: &mut State, p: &Player, k: &str, mob: &str, minutes: u32) {
     let Some(slot) = free_slot(p) else { return say(p, "&cSeu inventário está cheio. Nada foi cobrado.") };
     let player = p.get_name();
     let Some(before) = c::game::money::balance(&player) else { return say(p, "&cA loja não respondeu. Nada foi cobrado, tente de novo.") };
+    let poor = |have: f64| format!("&cVocê precisa de {} e tem {}.", pilas(price), pilas(have));
+    if before < price {
+        return say(p, &poor(before)); // sem gravar nada
+    }
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let mut code = format!("{nanos:x}");
     while st.book.issued.contains_key(&code) {
@@ -179,11 +180,10 @@ fn buy(st: &mut State, p: &Player, k: &str, mob: &str, minutes: u32) {
     if !matches!(paid, Some(Ok(_))) {
         st.save();
         return match paid {
-            Some(Err(have)) => say(p, &format!("&cVocê precisa de {} e tem {}.", pilas(price), pilas(have))),
+            Some(Err(have)) => say(p, &poor(have)),
             _ => say(p, "&cA loja não respondeu. Nada foi cobrado, tente de novo."),
         };
     }
-    st.last_buy.insert(k.to_owned(), Instant::now());
     let stack = item(&st.cfg, &code, &sold);
     st.book.issued.insert(code, sold);
     // Se esta gravação falhar, o disco ainda tem a compra pendente, e o relógio tenta de novo

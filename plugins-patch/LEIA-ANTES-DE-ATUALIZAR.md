@@ -159,8 +159,8 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   pilas em `/spawners` ou pela `/shop` e coloca um spawner que some sozinho em 15,
   30, 45 ou 60 minutos. O tempo corre sempre, com o dono fora e com o chunk
   descarregado. Só o dono coloca e quebra; quebrar encerra, sem item nem XP, e
-  explosão não tira: o bloco volta. Limites por jogador e por clan (pergunta ao
-  `clans`), preços, abates e ritmo em `plugins/data/spawners/config.toml`. Cobra e
+  explosão não tira: o bloco volta. Limites por jogador e por clan (pergunta a tag ao
+  `clans`, porque o nome pode se repetir), preços, abates e ritmo em `plugins/data/spawners/config.toml`. Cobra e
   devolve pelo `basics`. O estado fica em `plugins/data/spawners/spawners.json`, com
   uma cópia em `spawners.copia.json` (se os dois se estragarem, o plugin não liga, para
   não apagar itens pagos: restaure um deles de um backup):
@@ -172,7 +172,8 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   confira ao trocar de versão do Pumpkin, o teste `ids_dos_abates_sao_os_do_jogo`
   acusa. Comandos da administração: `/spawners listar`, `remover <jogador>`,
   `recarregar`, `abrir <jogador>` e `compra <código> <vale|cancela>`, para uma compra
-  interrompida por uma queda (aparece no `listar` e no log; confira o saldo). Precisa de `fs.read.data` e `fs.write.data` no
+  interrompida por uma queda (aparece no `listar` e no log; confira o saldo). Limite conhecido:
+  o `basics` confirma a cobrança mesmo quando não consegue gravar o saldo (vale para toda a loja). Precisa de `fs.read.data` e `fs.write.data` no
   `pumpkin.toml`. Para instalar: o `.wasm`, o `config.toml`, o `pumpkin.toml` e o item
   `minecraft:spawner` da `shop.toml`, na mesma vez.
 
@@ -206,7 +207,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `skins-0.10.1-minevates.wasm`
   sha256 `987ef39c9cce52cb014c00970de271435d86cdd25337982624293094eb5f3bee`
 - `spawners-minevates.wasm`
-  sha256 `2f7e885c26ccb67a6ceedb0eb8a755ec1c221e4d49fffbb002da93146968968b`
+  sha256 `842cf0856daf85b002054cf3368cd25cbab28bf3c908b67d279bf6d39bb96b78`
 
 Na pasta `plugins/` do servidor fica um backup de cada plugin: o anterior à
 última mudança (`<plugin>.wasm.bak-antes-…`) ou, nos que só foram traduzidos, o

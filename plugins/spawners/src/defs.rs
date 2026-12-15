@@ -260,3 +260,14 @@ pub fn merge_command(dim: &str, pos: (i32, i32, i32), mob: &str, pace: Pace) -> 
         pace.count
     )
 }
+
+/// Botões da última linha do menu, que a lista de mobs nunca ocupa: com um mob no mesmo lugar, um clique
+/// repetido nele compraria sem querer. `TIMES` segue a ordem de `MINUTES`.
+pub const TIMES: [u32; 4] = [46, 47, 51, 52];
+pub const BACK: u32 = 49;
+pub const AGAIN: u32 = 53;
+
+/// O que identifica um clan. O nome pode se repetir; a tag não, mas a do campeão vem com uma estrela.
+pub fn clan_id(tag: &str) -> &str {
+    tag.split('&').next().unwrap_or(tag)
+}
