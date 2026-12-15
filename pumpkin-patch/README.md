@@ -13,7 +13,13 @@ Para gerar de novo, num Mac com `zig` (brew) e `cargo-zigbuild`:
     cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 -p pumpkin
 
 O binário sai em `target/x86_64-unknown-linux-gnu/release/pumpkin` (cerca de
-25 minutos). O de 13/12/2026 com os patches 0001 a 0032 tem sha256
+25 minutos). O de 15/12/2026 com os patches 0001 a 0035 tem sha256
+`2a122e96a40f59357fa7d17323e52f4f2044d875c7c1554c660e677197b235b5`: 0033 o beacon abre (o bloco
+não achava o inventário e cancelava o clique; issue #44), 0034 o Wither nasce com o T montado em
+qualquer direção, deitado ou de cabeça para baixo, como no jogo oficial (só valia em pé; #46),
+0035 trilho fica em cima de funil, caldeirão e composteira (o jogo oficial só pede a borda do
+topo; #45). Testes: `tests/bots/beacon-wither.sh` e `tests/bots/trilho-funil.sh`.
+O de 13/12/2026 com os patches 0001 a 0032 tem sha256
 `a884a44041d896a0e94df6f2c8c40bcac85497201cc59d0acad231e6030f3f6d`: 0031 o limite de spawn natural conta só os
 mobs em chunks que algum jogador vê (antes contava todo bicho na memória, até os parados longe,
 e com muitos deles nenhum bicho pacífico nascia), 0032 salva no disco e tira da memória as

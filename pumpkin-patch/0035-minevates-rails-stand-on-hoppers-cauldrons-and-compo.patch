@@ -1,0 +1,41 @@
+From 2073ea6394095c5fb91cfd82d1c5324e58ff0f5d Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Tue, 15 Dec 2026 07:55:02 -0300
+Subject: [PATCH 35/35] minevates: rails stand on hoppers, cauldrons and
+ composters (rigid top like vanilla)
+
+---
+ .../src/block/blocks/redstone/rails/common.rs   | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/redstone/rails/common.rs b/crates/pumpkin-core/src/block/blocks/redstone/rails/common.rs
+index 4d4882be..5aa43058 100644
+--- a/crates/pumpkin-core/src/block/blocks/redstone/rails/common.rs
++++ b/crates/pumpkin-core/src/block/blocks/redstone/rails/common.rs
+@@ -37,7 +37,22 @@ pub(super) fn rail_placement_is_valid(world: &World, block: &Block, pos: &BlockP
+ 
+ pub(super) fn can_place_rail_at(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
+     let state = world.get_block_state(&pos.down());
+-    state.is_side_solid(BlockDirection::Up)
++    if state.is_side_solid(BlockDirection::Up) {
++        return true;
++    }
++    // MINEVATES PATCH: vanilla only needs a rigid top (`canSupportRigidBlock`): the outer ring of
++    // the face, so rails also stand on hoppers, cauldrons and composters, whose top has a hole.
++    // ponytail: the extracted data has no RIGID flag, so these are listed by hand.
++    let block = world.get_block(&pos.down());
++    [
++        &pumpkin_data::Block::HOPPER,
++        &pumpkin_data::Block::CAULDRON,
++        &pumpkin_data::Block::WATER_CAULDRON,
++        &pumpkin_data::Block::LAVA_CAULDRON,
++        &pumpkin_data::Block::POWDER_SNOW_CAULDRON,
++        &pumpkin_data::Block::COMPOSTER,
++    ]
++    .contains(&block)
+ }
+ 
+ pub(super) fn compute_placed_rail_shape(
+-- 
+2.55.0
+
