@@ -53,6 +53,8 @@ d = json.load(open(sys.argv[1]))
 dono = next(iter(d["issued"].values()))["owner"]
 item = {"owner": dono, "mob": "zombie", "minutes": 15}
 d["pending"] = [{"code": c, "item": item, "player": "Ana", "before": 5000.0, "price": 500.0} for c in ("paga", "naopaga")]
+# dois spawners falharam com a Ana fora, e o tempo deles ja acabou
+d["failures"] = [{"owner": dono, "mob": m, "dim": "minecraft:overworld", "pos": [190, 120, z], "ended": True} for z, m in ((190, "zombie"), (191, "cow"))]
 json.dump(d, open(sys.argv[1], "w"))
 PY
 liga 3; sleep 4
@@ -63,6 +65,11 @@ c "spawners compra paga vale"; c "spawners compra naopaga cancela"; sleep 1
 confere "e decide uma a uma" python3 -c "
 import json; d=json.load(open('$ESTADO')); assert 'paga' in d['issued'] and 'naopaga' not in d['issued'] and not d['pending']"
 confere "e o saldo nao muda" saldo 4500
+
+cena "wait 2"
+confere "a falha de um spawner que ja acabou espera o dono voltar" eval 'disse "Zumbi.*já acabou" && disse "Vaca.*já acabou"'
+cena "wait 2"
+confere "e avisa uma vez so" nao disse "já acabou"
 
 echo "- arquivo do estado estragado"
 cai; cp "$ESTADO" "$W/certo.json"; head -c 40 "$W/certo.json" > "$ESTADO"

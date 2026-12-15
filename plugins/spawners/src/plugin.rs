@@ -19,7 +19,7 @@ use pumpkin_plugin_api::wit::pumpkin::plugin::server::CommandSender as ServerSen
 use pumpkin_plugin_api::world::{Entity, World};
 use pumpkin_plugin_api::{BillboardMode, Context, EntityDisplayExt, EntityType, ItemStack, Plugin, PluginMetadata, Server, StatisticCategory, register_plugin};
 
-use crate::book::{Active, Book, Break, Event, Issued, News, Notice, PUSH, Pending, Pos, Refusal, Setup, clock, piston_moves, setup};
+use crate::book::{Active, Book, Break, Event, Issued, Notice, PUSH, Pending, Pos, Refusal, Setup, clock, piston_moves, setup};
 use crate::defs::{Config, clan_id, configured, merge_command};
 use crate::{disk, ids};
 use crate::menu::{self, Win};
@@ -57,7 +57,7 @@ pub(crate) struct State {
     texts: HashMap<(String, Pos), Entity>,
     /// Em que pé está cada bloco nesta execução.
     setups: HashMap<(String, Pos), Setup>,
-    /// O que falta dizer aos donos.
+    /// Se falta dizer ao dono que o spawner ligou.
     notices: HashMap<(String, Pos), Notice>,
     /// Spawners sem lugar para voltar, de que o dono já foi avisado.
     blocked: HashSet<(String, Pos)>,
@@ -210,8 +210,9 @@ fn keep_up(st: &mut State, server: &Server, w: &World, a: &Active, seen: bool) {
         // disco sem ele. Só cobre o que o jogo também cobriria ao colocar: ar, água, grama baixa, neve.
         let there = w.get_block_state(BlockPos { x: a.pos.0, y: a.pos.1, z: a.pos.2 });
         if !there.is_air && !there.replaceable {
+            st.notices.entry(place.clone()).or_default().stopped();
             if !st.blocked.contains(&place)
-                && let Some(p) = player_of(server, &a.owner)
+                && let Some(p) = ready_player(server, &a.owner)
             {
                 say(&p, &format!("&cSeu spawner não pode voltar: há um bloco no lugar dele ({} {} {}). Tire o bloco; o tempo continua correndo.", a.pos.0, a.pos.1, a.pos.2));
                 st.blocked.insert(place);
@@ -231,7 +232,13 @@ fn keep_up(st: &mut State, server: &Server, w: &World, a: &Active, seen: bool) {
         }
         st.commands.push(merge_command(&a.dim, a.pos, &a.mob, pace));
     }
+    if step == Setup::Done && st.book.recovered(&a.dim, a.pos) {
+        st.notices.insert(place.clone(), Notice::fresh());
+        st.save();
+    }
     if st.notices.entry(place.clone()).or_default().step(step) {
+        st.book.fail(a);
+        st.save();
         c::log_info(&format!("não consegui ligar o spawner de {} em {:?} ({}, {}): tentando uma vez por minuto", a.owner_name, a.pos, a.dim, a.mob));
     }
     if !seen {
@@ -252,17 +259,33 @@ fn keep_up(st: &mut State, server: &Server, w: &World, a: &Active, seen: bool) {
     }
 }
 
-/// Entrega os avisos guardados a quem está no jogo, mesmo longe do spawner.
-fn tell_owners(st: &mut State, server: &Server) {
+/// Quem está no jogo e já fez login: antes disso, um aviso se perderia.
+fn ready_player(server: &Server, k: &str) -> Option<Player> {
+    player_of(server, k).filter(|p| !c::awaiting_login(p))
+}
+
+/// Avisa das falhas os donos que estão no jogo. Devolve se o estado mudou.
+fn tell_failures(st: &mut State, server: &Server) -> bool {
+    let failures = if st.book.failures.is_empty() { vec![] } else { st.book.tell_failures(&|k| ready_player(server, k).is_some()) };
+    for f in &failures {
+        let name = st.cfg.mob(&f.mob).map_or(f.mob.as_str(), |(m, _)| m.name.as_str());
+        if let Some(p) = ready_player(server, &f.owner) {
+            let time = if f.ended { "já acabou" } else { "continua correndo" };
+            say(&p, &format!("&cSeu spawner de &f{name}&c não ligou direito, e o tempo dele {time}. Fale com a administração."));
+        }
+    }
+    !failures.is_empty()
+}
+
+/// Diz que o spawner ligou a quem está no jogo, mesmo longe dele.
+fn tell_works(st: &mut State, server: &Server) {
     for a in &st.book.active {
         let Some(notice) = st.notices.get_mut(&(a.dim.clone(), a.pos)) else { continue };
-        let owner = player_of(server, &a.owner).filter(|p| !c::awaiting_login(p));
-        let Some(news) = notice.deliver(owner.is_some()) else { continue };
-        if let Some(p) = owner {
-            say(&p, &match news {
-                News::Works => format!("&aSpawner ligado! &7Tempo: &f{}&7. Ele não para nem com você fora do jogo.", clock(a.left)),
-                News::Failed => "&cSeu spawner não ligou direito, e o tempo continua correndo. Fale com a administração.".into(),
-            });
+        let owner = ready_player(server, &a.owner);
+        if notice.deliver(owner.is_some())
+            && let Some(p) = owner
+        {
+            say(&p, &format!("&aSpawner ligado! &7Tempo: &f{}&7. Ele não para nem com você fora do jogo.", clock(a.left)));
         }
     }
 }
@@ -280,6 +303,7 @@ fn each_second(st: &mut State, server: &Server, seconds: u32) {
             say(&p, &text.replace("{mob}", &name));
         }
     }
+    changed |= tell_failures(st, server);
     if st.book.active.is_empty() && st.book.removing.is_empty() {
         if changed {
             st.save();
@@ -309,7 +333,7 @@ fn each_second(st: &mut State, server: &Server, seconds: u32) {
         let seen = people.iter().any(|(dim, x, z)| *dim == a.dim && (x - f64::from(a.pos.0)).hypot(z - f64::from(a.pos.2)) <= TEXT_RANGE);
         keep_up(st, server, w, &a, seen);
     }
-    tell_owners(st, server);
+    tell_works(st, server);
     for i in 0..st.book.removing.len() {
         let l = st.book.removing[i].clone();
         let Some(w) = worlds.get(&l.dim).filter(|w| loaded(w, l.pos)) else { continue };

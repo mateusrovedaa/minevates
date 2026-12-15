@@ -64,6 +64,17 @@ pub struct Leaving {
     pub gone: u32,
 }
 
+/// Um spawner que não ligou, e o dono ainda não sabe.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub owner: String,
+    pub mob: String,
+    pub dim: String,
+    pub pos: Pos,
+    /// O tempo já acabou.
+    pub ended: bool,
+}
+
 /// Todos os campos são obrigatórios no arquivo: um `{}` é um arquivo estragado, não um estado vazio.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Book {
@@ -71,6 +82,7 @@ pub struct Book {
     pub pending: Vec<Pending>,
     pub active: Vec<Active>,
     pub removing: Vec<Leaving>,
+    pub failures: Vec<Failure>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +175,29 @@ impl Book {
         true
     }
 
+    /// O spawner não ligou: o aviso espera o dono, mesmo depois do fim do tempo ou de um reinício.
+    pub fn fail(&mut self, a: &Active) {
+        if !self.failures.iter().any(|f| !f.ended && f.dim == a.dim && f.pos == a.pos) {
+            self.failures.push(Failure { owner: a.owner.clone(), mob: a.mob.clone(), dim: a.dim.clone(), pos: a.pos, ended: false });
+        }
+    }
+
+    /// O spawner deste lugar funciona. Havia uma falha que o dono ainda não sabia?
+    pub fn recovered(&mut self, dim: &str, pos: Pos) -> bool {
+        let before = self.failures.len();
+        self.failures.retain(|f| f.ended || f.dim != dim || f.pos != pos);
+        self.failures.len() < before
+    }
+
+    /// Tira as falhas dos donos que estão no jogo, para avisar.
+    pub fn tell_failures(&mut self, online: &dyn Fn(&str) -> bool) -> Vec<Failure> {
+        let (tell, keep) = std::mem::take(&mut self.failures).into_iter().partition(|f| online(&f.owner));
+        self.failures = keep;
+        tell
+    }
+
     fn leave(&mut self, a: &Active) {
+        self.failures.iter_mut().filter(|f| f.dim == a.dim && f.pos == a.pos).for_each(|f| f.ended = true);
         self.removing.push(Leaving { dim: a.dim.clone(), pos: a.pos, gone: 0 });
     }
 
@@ -286,20 +320,14 @@ pub fn setup(state: Option<Setup>, there: bool, right: &dyn Fn() -> bool) -> Set
     }
 }
 
-/// O que o dono precisa saber do bloco.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum News {
-    Works,
-    Failed,
-}
-
-/// O aviso de um spawner, guardado até o dono estar no jogo para receber.
+/// O aviso de que um spawner ligou, guardado até o dono estar no jogo. As falhas ficam no `Book`.
 #[derive(Debug, Default)]
 pub struct Notice {
     /// O dono espera saber quando ligar: acabou de colocar, ou houve uma falha.
     waiting: bool,
     failing: bool,
-    owed: Option<News>,
+    /// Ligou, e o dono ainda não sabe.
+    works: bool,
 }
 
 impl Notice {
@@ -308,24 +336,29 @@ impl Notice {
         Notice { waiting: true, ..Notice::default() }
     }
 
-    /// Acompanha o `setup`. Devolve true quando é uma falha nova, para o log.
+    /// Acompanha o `setup`. Devolve true quando é uma falha nova.
     pub fn step(&mut self, step: Setup) -> bool {
         match step {
-            Setup::Done if self.waiting => {
-                *self = Notice { owed: Some(News::Works), ..Notice::default() };
-                false
+            Setup::Done if self.waiting => *self = Notice { works: true, ..Notice::default() },
+            Setup::Done => {}
+            Setup::Send(_) => self.stopped(),
+            Setup::Rest(_) => {
+                let new = !self.failing;
+                *self = Notice { waiting: true, failing: true, works: false };
+                return new;
             }
-            Setup::Rest(0) if !self.failing => {
-                *self = Notice { waiting: true, failing: true, owed: Some(News::Failed) };
-                true
-            }
-            _ => false,
         }
+        false
     }
 
-    /// O que dizer agora. Sem o dono no jogo, o aviso continua guardado.
-    pub fn deliver(&mut self, online: bool) -> Option<News> {
-        if online { self.owed.take() } else { None }
+    /// Parou de funcionar: um "ligado" ainda não dito deixa de valer.
+    pub fn stopped(&mut self) {
+        self.waiting |= std::mem::take(&mut self.works);
+    }
+
+    /// É hora de dizer que ligou? Sem o dono no jogo, o aviso continua guardado.
+    pub fn deliver(&mut self, online: bool) -> bool {
+        online && std::mem::take(&mut self.works)
     }
 }
 

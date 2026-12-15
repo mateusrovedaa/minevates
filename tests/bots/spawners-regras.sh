@@ -31,5 +31,16 @@ cp "$W/Bia.log" "$W/Bia2.log"; bot Bia "wait 5; quit"; sleep 7
 avisos() { cat "$W/Bia1.log" "$W/Bia2.log" "$W/Bia.log" | grep -c "Spawner ligado"; }
 confere "quem saiu logo depois de colocar e avisado ao voltar, uma vez" eval '[ "$(avisos)" = 1 ]'
 echo "    avisos: antes de sair $(grep -c "Spawner ligado" "$W/Bia1.log"), ao voltar $(grep -c "Spawner ligado" "$W/Bia2.log")"
+
+# ligou com o dono fora, e depois alguem pos um bloco no lugar: nao pode dizer que esta ligado
+entra Duda "203.5 120 203.5"
+bot Duda "wait 4; cmd spawners; wait 2; click 0; wait 1; click 52; wait 2; closewin; wait 1; slot 0; place 201 119 205; wait 0.2; quit"; sleep 15
+confere "o spawner da Duda esta no lugar" bloco "201 120 205" minecraft:spawner
+confere "(e ela saiu antes do aviso)" nao grep -q "Spawner ligado" "$W/Duda.log"
+c "setblock 201 120 205 minecraft:stone"; sleep 3; bot Duda "wait 5; quit"; sleep 8
+confere "com um bloco no lugar, avisa da obstrucao" grep -q "não pode voltar" "$W/Duda.log"
+confere "e nao diz que ligou" nao grep -q "Spawner ligado" "$W/Duda.log"
+c "setblock 201 120 205 minecraft:air"; sleep 4; bot Duda "wait 5; quit"; sleep 8
+confere "livre de novo, o bloco volta e avisa que ligou" eval 'bloco "201 120 205" minecraft:spawner && grep -q "Spawner ligado" "$W/Duda.log"'
 confere "nenhum panic" nao grep -qi "panic" server.log
 fim

@@ -1,4 +1,4 @@
-use crate::book::{Active, Book, Break, Event, Issued, Leaving, News, Notice, Pending, Pos, REST, Refusal, SETUP_TRIES, Setup, clock, piston_moves, setup};
+use crate::book::{Active, Book, Break, Event, Issued, Leaving, Notice, Pending, Pos, REST, Refusal, SETUP_TRIES, Setup, clock, piston_moves, setup};
 use crate::disk;
 use crate::defs::{AGAIN, BACK, Config, Mob, Pace, TIMES, clan_id, configured, merge_command, needs};
 
@@ -419,44 +419,82 @@ fn bloco_que_nunca_volta_nao_repete_sem_fim() {
 }
 
 #[test]
-fn aviso_espera_o_dono_voltar() {
-    // falhou com o dono fora: o log sai na hora, e o aviso fica guardado
+fn falha_vai_para_o_log_uma_vez() {
     let mut n = Notice::default();
     assert!(!n.step(Setup::Send(SETUP_TRIES)));
-    assert!(n.step(Setup::Rest(0)), "log");
-    for s in (1..=REST).map(Setup::Rest).chain([Setup::Send(SETUP_TRIES)]) {
-        assert!(!n.step(s));
-        assert_eq!(n.deliver(false), None);
+    assert!(n.step(Setup::Rest(0)));
+    for s in (1..=REST).map(Setup::Rest).chain([Setup::Send(SETUP_TRIES), Setup::Rest(0)]) {
+        assert!(!n.step(s), "{s:?}");
     }
-    assert!(!n.step(Setup::Rest(0)), "a mesma falha não vai para o log de novo");
-    assert_eq!(n.deliver(true), Some(News::Failed));
-    assert_eq!(n.deliver(true), None, "uma vez só");
-    n.step(Setup::Rest(0));
-    assert_eq!(n.deliver(true), None);
-    // recuperou com o dono fora
     n.step(Setup::Done);
-    assert_eq!(n.deliver(false), None);
-    n.step(Setup::Done);
-    assert_eq!(n.deliver(true), Some(News::Works));
-    n.step(Setup::Done);
-    assert_eq!(n.deliver(true), None);
-    // falhou e recuperou sem o dono ver: só vale a notícia mais nova
-    n.step(Setup::Rest(0));
-    n.step(Setup::Done);
-    assert_eq!(n.deliver(true), Some(News::Works));
-    assert!(n.step(Setup::Rest(0)), "uma falha nova vai para o log");
+    assert!(n.deliver(true), "quem passou por uma falha sabe quando liga");
+    assert!(n.step(Setup::Rest(0)), "uma falha nova");
 }
 
 #[test]
 fn so_o_spawner_novo_avisa_que_ligou() {
     let mut old = Notice::default();
     old.step(Setup::Done);
-    assert_eq!(old.deliver(true), None, "ao religar o servidor, silêncio");
+    assert!(!old.deliver(true), "ao religar o servidor, silêncio");
     let mut fresh = Notice::fresh();
     fresh.step(Setup::Send(1));
-    assert_eq!(fresh.deliver(true), None);
+    assert!(!fresh.deliver(true));
     fresh.step(Setup::Done);
-    assert_eq!((fresh.deliver(false), fresh.deliver(true), fresh.deliver(true)), (None, Some(News::Works), None));
+    fresh.step(Setup::Done);
+    assert_eq!((fresh.deliver(false), fresh.deliver(true), fresh.deliver(true)), (false, true, false));
+}
+
+#[test]
+fn nao_diz_que_ligou_se_parou_antes_de_avisar() {
+    let stops: [fn(&mut Notice); 3] = [Notice::stopped, |n| assert!(!n.step(Setup::Send(1))), |n| assert!(n.step(Setup::Rest(0)))];
+    for stop in stops {
+        let mut n = Notice::fresh();
+        n.step(Setup::Done);
+        stop(&mut n);
+        assert!(!n.deliver(true));
+        n.step(Setup::Done);
+        assert!(n.deliver(true), "voltou a funcionar");
+    }
+    // quem já foi avisado não ouve de novo a cada explosão
+    let mut told = Notice::fresh();
+    told.step(Setup::Done);
+    assert!(told.deliver(true));
+    told.step(Setup::Send(1));
+    told.step(Setup::Done);
+    assert!(!told.deliver(true));
+}
+
+#[test]
+fn falha_espera_o_dono_mesmo_depois_do_fim() {
+    let failed = || {
+        let mut b = Book { active: vec![active("ana", None, 0, 9), active("bia", None, 1, 900)], ..Book::default() };
+        let (ana, bia) = (b.active[0].clone(), b.active[1].clone());
+        b.fail(&ana);
+        b.fail(&ana);
+        b.fail(&bia);
+        assert_eq!(b.failures.len(), 2, "uma por spawner");
+        b
+    };
+    let told = |b: &mut Book, who: &str| b.tell_failures(&|o| o == who).into_iter().map(|f| (f.owner, f.ended)).collect::<Vec<_>>();
+    // ainda ativo
+    assert_eq!(told(&mut failed(), "ana"), [("ana".to_owned(), false)]);
+    // acabou com o dono fora, e o servidor ainda reiniciou
+    let mut b = failed();
+    b.tick(10);
+    let mut b: Book = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+    b.restarted();
+    assert_eq!(told(&mut b, "caio"), []);
+    assert_eq!(told(&mut b, "ana"), [("ana".to_owned(), true)]);
+    assert_eq!(told(&mut b, "ana"), [], "uma vez só");
+    assert_eq!(b.failures.len(), 1, "a da Bia continua");
+    // voltou a funcionar antes de o dono saber
+    assert!(b.recovered(DIM, (1, 64, 0)) && !b.recovered(DIM, (1, 64, 0)));
+    assert!(b.failures.is_empty());
+    // o spawner seguinte no mesmo lugar não apaga a falha do que já acabou
+    let mut b = failed();
+    b.end("ana");
+    assert!(!b.recovered(DIM, (0, 64, 0)));
+    assert_eq!(told(&mut b, "ana"), [("ana".to_owned(), true)]);
 }
 
 // ---- dinheiro e arquivo -------------------------------------------------------------------------
