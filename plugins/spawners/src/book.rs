@@ -53,6 +53,7 @@ pub struct Active {
     /// Segundos que faltam.
     pub left: u32,
     pub warned: bool,
+    pub notice: Notice,
 }
 
 /// Um lugar de onde o spawner tem que sair.
@@ -83,6 +84,15 @@ pub struct Book {
     pub active: Vec<Active>,
     pub removing: Vec<Leaving>,
     pub failures: Vec<Failure>,
+}
+
+/// O que um passo do `setup` mudou nos avisos.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Step {
+    /// Uma falha nova, para o log.
+    pub failed: bool,
+    /// Precisa gravar.
+    pub changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +183,32 @@ impl Book {
             self.issued.insert(p.code, p.item);
         }
         true
+    }
+
+    /// Acompanha o `setup` do spawner deste lugar.
+    pub fn step(&mut self, dim: &str, pos: Pos, step: Setup) -> Step {
+        let Some(i) = self.at(dim, pos) else { return Step::default() };
+        let before = self.active[i].notice;
+        let failed = self.active[i].notice.step(step);
+        if failed {
+            let a = self.active[i].clone();
+            self.fail(&a);
+        }
+        let recovered = step == Setup::Done && self.recovered(dim, pos);
+        Step { failed, changed: recovered || self.active[i].notice != before }
+    }
+
+    /// O spawner deste lugar parou, sem passar pelo `setup`. Devolve se precisa gravar.
+    pub fn stopped(&mut self, dim: &str, pos: Pos) -> bool {
+        let Some(i) = self.at(dim, pos) else { return false };
+        let before = self.active[i].notice;
+        self.active[i].notice.stopped();
+        self.active[i].notice != before
+    }
+
+    /// Os spawners que ligaram e cujos donos, no jogo agora, ainda não sabem.
+    pub fn tell_works(&mut self, online: &dyn Fn(&str) -> bool) -> Vec<Active> {
+        self.active.iter_mut().filter_map(|a| (a.notice.works && a.notice.deliver(online(&a.owner))).then(|| a.clone())).collect()
     }
 
     /// O spawner não ligou: o aviso espera o dono, mesmo depois do fim do tempo ou de um reinício.
@@ -320,8 +356,9 @@ pub fn setup(state: Option<Setup>, there: bool, right: &dyn Fn() -> bool) -> Set
     }
 }
 
-/// O aviso de que um spawner ligou, guardado até o dono estar no jogo. As falhas ficam no `Book`.
-#[derive(Debug, Default)]
+/// O aviso de que um spawner ligou, guardado até o dono estar no jogo. Vai para o arquivo com o
+/// spawner, para valer depois de um reinício. O aviso de uma falha fica em `Book::failures`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notice {
     /// O dono espera saber quando ligar: acabou de colocar, ou houve uma falha.
     waiting: bool,

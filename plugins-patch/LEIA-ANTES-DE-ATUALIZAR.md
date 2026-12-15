@@ -207,7 +207,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `skins-0.10.1-minevates.wasm`
   sha256 `987ef39c9cce52cb014c00970de271435d86cdd25337982624293094eb5f3bee`
 - `spawners-minevates.wasm`
-  sha256 `fd25f328418ec1aeca10483d1266700910e40e1f4ef50c54922e490aa6ded1a2`
+  sha256 `80b2ee464156a0e79582b46544bff2421938397ca4d7ee5c95d07af883fdd2bd`
 
 Na pasta `plugins/` do servidor fica um backup de cada plugin: o anterior à
 última mudança (`<plugin>.wasm.bak-antes-…`) ou, nos que só foram traduzidos, o

@@ -57,8 +57,6 @@ pub(crate) struct State {
     texts: HashMap<(String, Pos), Entity>,
     /// Em que pé está cada bloco nesta execução.
     setups: HashMap<(String, Pos), Setup>,
-    /// Se falta dizer ao dono que o spawner ligou.
-    notices: HashMap<(String, Pos), Notice>,
     /// Spawners sem lugar para voltar, de que o dono já foi avisado.
     blocked: HashSet<(String, Pos)>,
     /// Comandos do console para rodar com o estado solto: rodam na hora e disparam eventos.
@@ -210,7 +208,9 @@ fn keep_up(st: &mut State, server: &Server, w: &World, a: &Active, seen: bool) {
         // disco sem ele. Só cobre o que o jogo também cobriria ao colocar: ar, água, grama baixa, neve.
         let there = w.get_block_state(BlockPos { x: a.pos.0, y: a.pos.1, z: a.pos.2 });
         if !there.is_air && !there.replaceable {
-            st.notices.entry(place.clone()).or_default().stopped();
+            if st.book.stopped(&a.dim, a.pos) {
+                st.save();
+            }
             if !st.blocked.contains(&place)
                 && let Some(p) = ready_player(server, &a.owner)
             {
@@ -232,13 +232,11 @@ fn keep_up(st: &mut State, server: &Server, w: &World, a: &Active, seen: bool) {
         }
         st.commands.push(merge_command(&a.dim, a.pos, &a.mob, pace));
     }
-    if step == Setup::Done && st.book.recovered(&a.dim, a.pos) {
-        st.notices.insert(place.clone(), Notice::fresh());
+    let news = st.book.step(&a.dim, a.pos, step);
+    if news.changed {
         st.save();
     }
-    if st.notices.entry(place.clone()).or_default().step(step) {
-        st.book.fail(a);
-        st.save();
+    if news.failed {
         c::log_info(&format!("não consegui ligar o spawner de {} em {:?} ({}, {}): tentando uma vez por minuto", a.owner_name, a.pos, a.dim, a.mob));
     }
     if !seen {
@@ -277,17 +275,15 @@ fn tell_failures(st: &mut State, server: &Server) -> bool {
     !failures.is_empty()
 }
 
-/// Diz que o spawner ligou a quem está no jogo, mesmo longe dele.
-fn tell_works(st: &mut State, server: &Server) {
-    for a in &st.book.active {
-        let Some(notice) = st.notices.get_mut(&(a.dim.clone(), a.pos)) else { continue };
-        let owner = ready_player(server, &a.owner);
-        if notice.deliver(owner.is_some())
-            && let Some(p) = owner
-        {
+/// Diz que o spawner ligou a quem está no jogo, mesmo longe dele. Devolve se o estado mudou.
+fn tell_works(st: &mut State, server: &Server) -> bool {
+    let works = st.book.tell_works(&|k| ready_player(server, k).is_some());
+    for a in &works {
+        if let Some(p) = ready_player(server, &a.owner) {
             say(&p, &format!("&aSpawner ligado! &7Tempo: &f{}&7. Ele não para nem com você fora do jogo.", clock(a.left)));
         }
     }
+    !works.is_empty()
 }
 
 fn each_second(st: &mut State, server: &Server, seconds: u32) {
@@ -333,13 +329,12 @@ fn each_second(st: &mut State, server: &Server, seconds: u32) {
         let seen = people.iter().any(|(dim, x, z)| *dim == a.dim && (x - f64::from(a.pos.0)).hypot(z - f64::from(a.pos.2)) <= TEXT_RANGE);
         keep_up(st, server, w, &a, seen);
     }
-    tell_works(st, server);
+    changed |= tell_works(st, server);
     for i in 0..st.book.removing.len() {
         let l = st.book.removing[i].clone();
         let Some(w) = worlds.get(&l.dim).filter(|w| loaded(w, l.pos)) else { continue };
         let place = (l.dim.clone(), l.pos);
         st.setups.remove(&place);
-        st.notices.remove(&place);
         st.texts.remove(&place);
         let here = is_spawner(&block_name(w, l.pos));
         if here {
@@ -375,7 +370,6 @@ fn finish_placing(st: &mut State, server: &Server) {
         let a = p.active;
         let place = (a.dim.clone(), a.pos);
         st.setups.remove(&place);
-        st.notices.insert(place, Notice::fresh());
         keep_up(st, server, &w, &a, true);
     }
 }
@@ -449,7 +443,7 @@ fn accept(st: &mut State, p: &Player, code: String, pos: Pos) -> Result<(), Stri
         Refusal::ClanLimit => format!("&cO limite de spawners ativos do seu clan ({}) já foi atingido.", st.cfg.max_per_clan),
     })?;
     let left = item.minutes.saturating_mul(st.cfg.seconds_per_minute);
-    let active = Active { owner, owner_name: p.get_name(), clan, mob: item.mob.clone(), dim, pos, left, warned: left <= 60 };
+    let active = Active { owner, owner_name: p.get_name(), clan, mob: item.mob.clone(), dim, pos, left, warned: left <= 60, notice: Notice::fresh() };
     // Grava o uso antes de o bloco existir: numa queda, o item nunca vale junto com o bloco
     if st.change(|b| b.activate(&code, active.clone())).is_none() {
         return Err("&cNão consegui gravar o spawner. Guarde o item e tente de novo.".into());
@@ -713,7 +707,6 @@ impl Plugin for Spawners {
             placing: Vec::new(),
             asked: HashMap::new(),
             texts: HashMap::new(),
-            notices: HashMap::new(),
             setups: HashMap::new(),
             blocked: HashSet::new(),
             commands: Vec::new(),

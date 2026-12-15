@@ -15,4 +15,4 @@ basics.wasm  746ff44c4721c6e1e8bae64527850983776e38f736dad2cfe53722cf024ca8a3  m
 clans.wasm  75a0c77c4811aaf872b2428d8efa63bb2ccc1978fd17603f1498786f92dd8c10  modificado
 oldpvp.wasm  35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a  nosso (minevates/plugins-patch)
 eventos.wasm  88ae669e006d37285b59898213a823d8b825c21e25aaac65ae34b2bbc276a2ad  nosso (minevates/plugins-patch)
-spawners.wasm  fd25f328418ec1aeca10483d1266700910e40e1f4ef50c54922e490aa6ded1a2  nosso (minevates/plugins-patch; ainda não instalado)
+spawners.wasm  80b2ee464156a0e79582b46544bff2421938397ca4d7ee5c95d07af883fdd2bd  nosso (minevates/plugins-patch; ainda não instalado)

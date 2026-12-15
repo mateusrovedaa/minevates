@@ -55,6 +55,9 @@ item = {"owner": dono, "mob": "zombie", "minutes": 15}
 d["pending"] = [{"code": c, "item": item, "player": "Ana", "before": 5000.0, "price": 500.0} for c in ("paga", "naopaga")]
 # dois spawners falharam com a Ana fora, e o tempo deles ja acabou
 d["failures"] = [{"owner": dono, "mob": m, "dim": "minecraft:overworld", "pos": [190, 120, z], "ended": True} for z, m in ((190, "zombie"), (191, "cow"))]
+# e este falhou, a Ana ja foi avisada, e o servidor reiniciou antes de ele voltar a funcionar
+d["active"] = [{"owner": dono, "owner_name": "Ana", "clan": None, "mob": "zombie", "dim": "minecraft:overworld", "pos": [200, 120, 205],
+                "left": 900, "warned": False, "notice": {"waiting": True, "failing": True, "works": False}}]
 json.dump(d, open(sys.argv[1], "w"))
 PY
 liga 3; sleep 4
@@ -66,10 +69,13 @@ confere "e decide uma a uma" python3 -c "
 import json; d=json.load(open('$ESTADO')); assert 'paga' in d['issued'] and 'naopaga' not in d['issued'] and not d['pending']"
 confere "e o saldo nao muda" saldo 4500
 
-cena "wait 2"
+cena "wait 5"
 confere "a falha de um spawner que ja acabou espera o dono voltar" eval 'disse "Zumbi.*já acabou" && disse "Vaca.*já acabou"'
-cena "wait 2"
-confere "e avisa uma vez so" nao disse "já acabou"
+confere "o que volta a funcionar depois do reinicio avisa" eval 'disse "Spawner ligado" && grep -q "Modified block data of 200, 120, 205" $LOG'
+cena "wait 5"
+confere "e avisa uma vez so" eval 'nao disse "já acabou" && nao disse "Spawner ligado"'
+cai; liga 7; cena "wait 5"
+confere "nem repete depois de outro reinicio" eval 'nao disse "já acabou" && nao disse "Spawner ligado"'
 
 echo "- arquivo do estado estragado"
 cai; cp "$ESTADO" "$W/certo.json"; head -c 40 "$W/certo.json" > "$ESTADO"
@@ -80,5 +86,5 @@ confere "um estado vazio nao passa por bom" tem "spawners listar" "2 item(ns) ve
 cai; echo x > "$ESTADO"; echo x > "$PASTA/spawners.copia.json"
 liga 5; sleep 3
 confere "sem copia boa, o plugin nao liga e nao apaga nada" eval '[ "$(cat "$ESTADO")" = x ] && nao grep -q "Loaded spawners" server5.log'
-confere "nenhum panic" nao grep -qi "panic" server.log server2.log server3.log server4.log server5.log server6.log
+confere "nenhum panic" nao grep -qi "panic" server.log server2.log server3.log server4.log server5.log server6.log server7.log
 fim

@@ -1,4 +1,4 @@
-use crate::book::{Active, Book, Break, Event, Issued, Leaving, Notice, Pending, Pos, REST, Refusal, SETUP_TRIES, Setup, clock, piston_moves, setup};
+use crate::book::{Active, Book, Break, Event, Issued, Leaving, Notice, Pending, Pos, REST, Refusal, SETUP_TRIES, Setup, Step, clock, piston_moves, setup};
 use crate::disk;
 use crate::defs::{AGAIN, BACK, Config, Mob, Pace, TIMES, clan_id, configured, merge_command, needs};
 
@@ -90,7 +90,7 @@ fn issue(b: &mut Book, code: &str, owner: &str) {
 }
 
 fn active(owner: &str, clan: Option<&str>, x: i32, left: u32) -> Active {
-    Active { owner: owner.into(), owner_name: owner.into(), clan: clan.map(Into::into), mob: "zombie".into(), dim: DIM.into(), pos: (x, 64, 0), left, warned: false }
+    Active { owner: owner.into(), owner_name: owner.into(), clan: clan.map(Into::into), mob: "zombie".into(), dim: DIM.into(), pos: (x, 64, 0), left, warned: false, notice: Notice::default() }
 }
 
 fn refusal(b: &Book, code: &str, owner: &str, clan: Option<&str>, x: i32) -> Option<Refusal> {
@@ -495,6 +495,56 @@ fn falha_espera_o_dono_mesmo_depois_do_fim() {
     b.end("ana");
     assert!(!b.recovered(DIM, (0, 64, 0)));
     assert_eq!(told(&mut b, "ana"), [("ana".to_owned(), true)]);
+}
+
+/// O que sobra do estado depois de um reinício.
+fn reboot(b: &Book) -> Book {
+    let mut b: Book = serde_json::from_str(&serde_json::to_string(b).unwrap()).unwrap();
+    b.restarted();
+    b
+}
+
+#[test]
+fn avisos_atravessam_um_reinicio() {
+    let spot = (0, 64, 0);
+    let everyone = |_: &str| true;
+    let failing = || {
+        let mut b = Book { active: vec![active("ana", None, 0, 900)], ..Book::default() };
+        assert_eq!(b.step(DIM, spot, Setup::Rest(0)), Step { failed: true, changed: true });
+        b
+    };
+    // a Ana soube da falha, antes ou depois do reinício; quando o spawner volta, ela sabe também
+    for told_before in [true, false] {
+        let mut b = failing();
+        if told_before {
+            assert_eq!(b.tell_failures(&everyone).len(), 1);
+        }
+        let mut b = reboot(&b);
+        assert_eq!(b.tell_failures(&everyone).len(), usize::from(!told_before));
+        // a mesma falha continua: nem log nem aviso de novo
+        b.step(DIM, spot, Setup::Send(1));
+        assert_eq!(b.step(DIM, spot, Setup::Rest(0)), Step { failed: false, changed: false });
+        assert!(b.tell_failures(&everyone).is_empty());
+        assert!(b.step(DIM, spot, Setup::Done).changed);
+        // e mais um reinício antes de ela entrar
+        let mut b = reboot(&b);
+        assert!(b.tell_works(&|_| false).is_empty());
+        assert_eq!(b.tell_works(&everyone).len(), 1);
+        assert!(reboot(&b).tell_works(&everyone).is_empty(), "uma vez só");
+    }
+    // voltou antes de ela saber da falha: só a notícia mais nova
+    let mut b = reboot(&failing());
+    b.step(DIM, spot, Setup::Done);
+    assert!(b.tell_failures(&everyone).is_empty());
+    assert_eq!(b.tell_works(&everyone).len(), 1);
+    // colocou, e o servidor caiu antes do aviso
+    let mut b = Book { active: vec![Active { notice: Notice::fresh(), ..active("ana", None, 0, 900) }], ..Book::default() };
+    b = reboot(&b);
+    b.step(DIM, spot, Setup::Done);
+    assert_eq!(b.tell_works(&everyone).len(), 1);
+    // funcionando, nada muda: não grava à toa
+    assert_eq!(b.step(DIM, spot, Setup::Done), Step::default());
+    assert_eq!(b.step(DIM, (9, 9, 9), Setup::Done), Step::default());
 }
 
 // ---- dinheiro e arquivo -------------------------------------------------------------------------
