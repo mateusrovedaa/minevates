@@ -28,6 +28,23 @@ composteira: o jogo oficial só pede a borda do topo do bloco de baixo (issue #4
 jogador põe agachado, senão abre a janela dele. Testes: `tests/bots/wither.sh` e
 `tests/bots/trilho-funil.sh`.
 
+O binário de 15/12/2026 com os patches 0001 a 0036 e 0040, no painel desde o reinício do fim da
+tarde de 15/12, tem sha256 `51cea6d71808da3f9ee81b44ee6f00d44740bf47a51d510ec58d667baa1086cb`
+(0037 a 0039 ainda estão em revisão, nos PRs #62, #63 e #64).
+0036 a barra de evento não derruba mais quem sai e volta (issue #58). O Pumpkin
+guardava o jogador na lista da barra depois que ele saía; na volta não mandava a barra de novo,
+mas mandava as atualizações dela, e o jogo caía com "Packet handling error" (BossHealthOverlay),
+de novo a cada volta, até o evento acabar. Agora cada conexão sabe quais barras o jogo dela tem:
+atualização de barra que ele não tem não sai, e quem volta recebe a barra outra vez. Vale para
+todas as barras (eventos, anúncios do basics, dragão, invasões). Teste: `tests/bots/barra-volta.sh`.
+
+0040 (dupe ao dropar do slot de resultado do craft, PR #61; travou o servidor em 15/12). Com
+Q no resultado da mesa de trabalho (ou do 2x2 do inventário), o slot continuava mostrando o
+item depois de gastar os ingredientes, e o Q seguinte dropava outro sem gastar nada; o Ctrl+Q
+ficava dropando sem parar. Agora o resultado é refeito logo depois de gastar os ingredientes,
+como no jogo oficial (`CraftingMenu.slotsChanged`): o Ctrl+Q dropa só o que os ingredientes dão.
+Sem chave de configuração, porque é correção de bug. Teste: `tests/bots/mesa-ctrl-q.sh`.
+
 O binário de 13/12/2026 com os patches 0001 a 0032 tem sha256
 `a884a44041d896a0e94df6f2c8c40bcac85497201cc59d0acad231e6030f3f6d`: 0031 o limite de spawn natural conta só os
 mobs em chunks que algum jogador vê (antes contava todo bicho na memória, até os parados longe,

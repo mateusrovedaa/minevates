@@ -1,0 +1,102 @@
+From 23358d0f3ecc6aaa336d0a7c30fc7e1e603fedbf Mon Sep 17 00:00:00 2001
+From: guilherme-possebon
+ <47215500+guilherme-possebon@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 15:56:27 +0000
+Subject: [PATCH] minevates: crafting result follows the grid after each take
+ (Q and Ctrl+Q dupe)
+
+ResultSlot.on_take_item used the ingredients but kept the old result until
+the next container sync. Throwing from the result slot then dropped the same
+result again with an empty grid (Q twice gave two crafts for one set of
+ingredients), and Ctrl+Q (vanilla AbstractContainerMenu.doClick, THROW) looped
+while the stale result was still there. Recompute the result right after the
+ingredients are used, as vanilla does when CraftingContainer.setItem calls
+CraftingMenu.slotsChanged. Adds unit tests for Q and Ctrl+Q.
+---
+ .../src/crafting/crafting_screen_handler.rs   | 57 ++++++++++++++++++-
+ 1 file changed, 54 insertions(+), 3 deletions(-)
+
+diff --git a/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs b/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs
+index f6d992e22..03377a383 100644
+--- a/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs
++++ b/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs
+@@ -1147,6 +1147,11 @@ impl Slot for ResultSlot {
+             }
+         }
+         self.mark_dirty();
++        // MINEVATES PATCH: recompute the result right after the ingredients are used, as
++        // vanilla does when `CraftingContainer.setItem` calls `CraftingMenu.slotsChanged`.
++        // Without it the slot kept the old result until the next sync, so Q dropped it again
++        // with an empty grid and Ctrl+Q (`AbstractContainerMenu.doClick`, THROW) never stopped.
++        self.refill_output();
+     }
+     fn can_insert(&self, _stack: &ItemStack) -> bool {
+         false
+@@ -1370,10 +1375,13 @@ mod tests {
+         }
+ 
+         fn drop_item(&self, item: ItemStack, _retain_ownership: bool) {
+-            self.drops
++            let mut drops = self
++                .drops
+                 .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                .push(item);
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            drops.push(item);
++            // MINEVATES PATCH: stop a runaway throw loop instead of hanging the test.
++            assert!(drops.len() <= 64, "result slot kept dropping");
+         }
+ 
+         fn get_inventory(&self) -> Arc<PlayerInventory> {
+@@ -1864,4 +1872,47 @@ mod tests {
+         assert_eq!(source, 63);
+         assert_eq!(grid + source, 63 + 64);
+     }
++
++    fn dropped_count(player: &TestPlayer, item: &Item) -> u32 {
++        let drops = player
++            .drops
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        drops
++            .iter()
++            .filter(|stack| stack.item.id == item.id)
++            .map(|stack| u32::from(stack.item_count))
++            .sum()
++    }
++
++    // MINEVATES PATCH: Ctrl+Q on the result slot crafts once per ingredient set and stops
++    // when the grid runs out, like vanilla `AbstractContainerMenu.doClick` (THROW).
++    #[test]
++    fn throwing_all_from_result_slot_crafts_only_what_the_grid_holds() {
++        let (mut handler, _, player) = test_handler();
++        set_slot(&handler, 1, ItemStack::new(3, &Item::OAK_LOG));
++        refresh_result(&handler);
++        assert_eq!(grid_stack(&handler, 0).item.id, Item::OAK_PLANKS.id);
++
++        handler.on_slot_click(0, 1, SlotActionType::Throw, &player);
++
++        assert_eq!(dropped_count(&player, &Item::OAK_PLANKS), 12);
++        assert!(grid_stack(&handler, 1).is_empty());
++        assert!(grid_stack(&handler, 0).is_empty());
++    }
++
++    // MINEVATES PATCH: Q on the result slot drops one craft and the result follows the grid.
++    #[test]
++    fn throwing_one_from_result_slot_crafts_once() {
++        let (mut handler, _, player) = test_handler();
++        set_slot(&handler, 1, ItemStack::new(1, &Item::OAK_LOG));
++        refresh_result(&handler);
++
++        handler.on_slot_click(0, 0, SlotActionType::Throw, &player);
++        handler.on_slot_click(0, 0, SlotActionType::Throw, &player);
++
++        assert_eq!(dropped_count(&player, &Item::OAK_PLANKS), 4);
++        assert!(grid_stack(&handler, 1).is_empty());
++        assert!(grid_stack(&handler, 0).is_empty());
++    }
+ }
+-- 
+2.56.0.windows.2
+
