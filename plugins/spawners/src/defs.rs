@@ -261,6 +261,19 @@ pub fn merge_command(dim: &str, pos: (i32, i32, i32), mob: &str, pace: Pace) -> 
     )
 }
 
+/// O bloco tem exatamente o mob e o ritmo que o `merge_command` manda? `nbt` é o do bloco, em binário. O
+/// tamanho antes de cada texto impede confundir `zombie` com `zombie_villager`.
+pub fn configured(nbt: &[u8], mob: &str, pace: Pace) -> bool {
+    let text = |t: &str| [&(t.len() as u16).to_be_bytes()[..], t.as_bytes()].concat();
+    let has = |part: &[u8]| nbt.windows(part.len()).any(|w| w == part);
+    let short = |name: &str, value: u32| i16::try_from(value).is_ok_and(|v| has(&[&[2][..], &text(name), &v.to_be_bytes()].concat()));
+    // SpawnData: { entity: { id: "minecraft:<mob>" } }
+    has(&[&[10][..], &text("SpawnData"), &[10], &text("entity"), &[8], &text("id"), &text(&format!("minecraft:{mob}"))].concat())
+        && short("MinSpawnDelay", pace.min_seconds * 20)
+        && short("MaxSpawnDelay", pace.max_seconds * 20)
+        && short("SpawnCount", pace.count)
+}
+
 /// Botões da última linha do menu, que a lista de mobs nunca ocupa: com um mob no mesmo lugar, um clique
 /// repetido nele compraria sem querer. `TIMES` segue a ordem de `MINUTES`.
 pub const TIMES: [u32; 4] = [46, 47, 51, 52];

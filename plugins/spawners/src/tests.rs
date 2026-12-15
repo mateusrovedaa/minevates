@@ -1,6 +1,6 @@
-use crate::book::{Active, Book, Break, Event, Issued, Leaving, Pending, Pos, Refusal, SETUP_TRIES, Setup, clock, piston_moves, setup};
+use crate::book::{Active, Book, Break, Event, Issued, Leaving, Pending, Pos, REST, Refusal, SETUP_TRIES, Setup, clock, piston_moves, setup};
 use crate::disk;
-use crate::defs::{AGAIN, BACK, Config, Mob, Pace, TIMES, clan_id, merge_command, needs};
+use crate::defs::{AGAIN, BACK, Config, Mob, Pace, TIMES, clan_id, configured, merge_command, needs};
 
 fn known(_: &str) -> bool {
     true
@@ -357,14 +357,65 @@ fn clan_e_a_tag_sem_a_estrela_do_campeao() {
     assert_eq!(clan_id("MVT&6★"), "MVT");
 }
 
+/// NBT de um spawner como o servidor escreve: tipo, tamanho do nome, nome e valor, em big-endian.
+fn spawner_nbt(mob: &str, min: i16, max: i16, count: i16) -> Vec<u8> {
+    let text = |t: &str| [&(t.len() as u16).to_be_bytes()[..], t.as_bytes()].concat();
+    let tag = |kind: u8, name: &str, value: &[u8]| [&[kind][..], &text(name), value].concat();
+    let id = tag(8, "id", &text(&format!("minecraft:{mob}")));
+    [
+        vec![10],
+        tag(8, "id", &text("minecraft:mob_spawner")),
+        tag(2, "MinSpawnDelay", &min.to_be_bytes()),
+        tag(2, "MaxSpawnDelay", &max.to_be_bytes()),
+        tag(2, "SpawnCount", &count.to_be_bytes()),
+        tag(10, "SpawnData", &tag(10, "entity", &id)),
+        vec![0, 0, 0],
+    ]
+    .concat()
+}
+
+#[test]
+fn confere_o_mob_e_o_ritmo_exatos_do_bloco() {
+    let pace = Pace { min_seconds: 10, max_seconds: 40, count: 4 };
+    let right = spawner_nbt("zombie", 200, 800, 4);
+    assert!(configured(&right, "zombie", pace));
+    assert!(!configured(&spawner_nbt("zombie_villager", 200, 800, 4), "zombie", pace));
+    assert!(!configured(&right, "zombie_villager", pace));
+    assert!(!configured(&right, "zomb", pace));
+    assert!(!configured(&spawner_nbt("mob_spawner", 200, 800, 4), "zombie", pace));
+    for other in [(201, 800, 4), (200, 801, 4), (200, 800, 1)] {
+        assert!(!configured(&spawner_nbt("zombie", other.0, other.1, other.2), "zombie", pace), "{other:?}");
+    }
+    assert!(!configured(&[], "zombie", pace));
+}
+
 #[test]
 fn configuracao_do_bloco_se_repete_ate_dar_certo() {
-    assert_eq!(setup(None, false), Setup::Send(1));
-    assert_eq!(setup(None, true), Setup::Send(1), "o ritmo pode ter mudado: manda pelo menos uma vez");
-    assert_eq!(setup(Some(1), true), Setup::Done);
-    assert_eq!(setup(Some(1), false), Setup::Send(2));
-    assert_eq!(setup(Some(SETUP_TRIES), true), Setup::Done);
-    assert_eq!(setup(Some(SETUP_TRIES), false), Setup::GiveUp);
+    let go = |state, there, right| setup(state, there, &|| right);
+    assert_eq!(go(None, true, true), Setup::Send(1), "manda pelo menos uma vez");
+    assert_eq!(go(Some(Setup::Send(1)), true, true), Setup::Done);
+    assert_eq!(go(Some(Setup::Send(1)), true, false), Setup::Send(2));
+    assert_eq!(go(Some(Setup::Send(SETUP_TRIES)), true, true), Setup::Done);
+    assert_eq!(go(Some(Setup::Done), true, false), Setup::Done, "pronto, não lê mais o bloco");
+    assert_eq!(go(Some(Setup::Done), false, false), Setup::Send(1), "uma explosão levou o bloco");
+}
+
+#[test]
+fn bloco_que_nunca_volta_nao_repete_sem_fim() {
+    for there in [false, true] {
+        let (mut state, mut sent, mut failures) = (None, 0, 0);
+        for _ in 0..600 {
+            let next = setup(state, there, &|| false);
+            sent += u32::from(matches!(next, Setup::Send(_)));
+            failures += u32::from(next == Setup::Rest(0));
+            state = Some(next);
+        }
+        assert!(sent <= u32::from(SETUP_TRIES) + 10, "depois da falha, uma tentativa por minuto: {sent}");
+        assert!(failures >= 1);
+    }
+    // e, se o problema passar, o spawner liga
+    assert_eq!(setup(Some(Setup::Rest(REST)), false, &|| false), Setup::Send(SETUP_TRIES));
+    assert_eq!(setup(Some(Setup::Rest(3)), true, &|| true), Setup::Done);
 }
 
 // ---- dinheiro e arquivo -------------------------------------------------------------------------

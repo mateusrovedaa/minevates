@@ -20,7 +20,7 @@ use pumpkin_plugin_api::world::{Entity, World};
 use pumpkin_plugin_api::{BillboardMode, Context, EntityDisplayExt, EntityType, ItemStack, Plugin, PluginMetadata, Server, StatisticCategory, register_plugin};
 
 use crate::book::{Active, Book, Break, Event, Issued, PUSH, Pending, Pos, Refusal, Setup, clock, piston_moves, setup};
-use crate::defs::{Config, clan_id, merge_command};
+use crate::defs::{Config, clan_id, configured, merge_command};
 use crate::{disk, ids};
 use crate::menu::{self, Win};
 
@@ -55,10 +55,10 @@ pub(crate) struct State {
     asked: HashMap<String, (String, Pos, u64)>,
     /// Texto acima de cada spawner, nesta execução do servidor.
     texts: HashMap<(String, Pos), Entity>,
-    /// Blocos que já têm o mob e o ritmo nesta execução (ou de que o plugin desistiu).
-    ready: HashSet<(String, Pos)>,
-    /// Quantas vezes já mandou o mob e o ritmo a cada bloco ainda sem confirmação.
-    setups: HashMap<(String, Pos), u8>,
+    /// Em que pé está cada bloco nesta execução.
+    setups: HashMap<(String, Pos), Setup>,
+    /// Spawners que não ligaram, de que já avisou.
+    failed: HashSet<(String, Pos)>,
     /// Spawners recém-colocados: o dono é avisado quando o mob estiver no bloco.
     fresh: HashSet<(String, Pos)>,
     /// Spawners sem lugar para voltar, de que o dono já foi avisado.
@@ -203,12 +203,6 @@ fn label(cfg: &Config, a: &Active) -> String {
     format!("{color}{name} &7de &f{}\n&a{}", a.owner_name, clock(a.left))
 }
 
-/// O bloco já tem este mob? Os textos do NBT ficam inteiros nos bytes.
-fn has_mob(w: &World, (x, y, z): Pos, mob: &str) -> bool {
-    let id = format!("minecraft:{mob}");
-    w.get_block_entity_nbt(BlockPos { x, y, z }).is_some_and(|nbt| nbt.windows(id.len()).any(|part| part == id.as_bytes()))
-}
-
 /// Uma vez por segundo, para cada spawner ativo com o chunk carregado.
 fn keep_up(st: &mut State, server: &Server, w: &World, a: &Active, seen: bool) {
     let place = (a.dim.clone(), a.pos);
@@ -226,32 +220,33 @@ fn keep_up(st: &mut State, server: &Server, w: &World, a: &Active, seen: bool) {
             }
             return;
         }
-        st.commands.push(setblock(&a.dim, a.pos, BLOCK));
-        st.ready.remove(&place);
-        st.setups.remove(&place);
     }
     st.blocked.remove(&place);
-    if !st.ready.contains(&place) {
-        let step = setup(st.setups.get(&place).copied(), has_mob(w, a.pos, &a.mob));
-        if let Setup::Send(n) = step {
-            st.commands.push(merge_command(&a.dim, a.pos, &a.mob, st.cfg.active_pace(&a.mob)));
-            st.setups.insert(place.clone(), n);
-        } else {
-            st.setups.remove(&place);
-            st.ready.insert(place.clone());
-            let works = step == Setup::Done;
-            if !works {
-                c::log_info(&format!("o spawner de {} em {:?} ({}) não aceitou o mob {}", a.owner_name, a.pos, a.dim, a.mob));
+    let pace = st.cfg.active_pace(&a.mob);
+    let before = st.setups.get(&place).copied();
+    let right = || w.get_block_entity_nbt(BlockPos { x: a.pos.0, y: a.pos.1, z: a.pos.2 }).is_some_and(|nbt| configured(&nbt, &a.mob, pace));
+    let step = setup(before, is_spawner(&block), &right);
+    st.setups.insert(place.clone(), step);
+    match step {
+        Setup::Send(_) => {
+            if !is_spawner(&block) {
+                st.commands.push(setblock(&a.dim, a.pos, BLOCK));
             }
-            let fresh = st.fresh.remove(&place);
-            if (fresh || !works) && let Some(owner) = player_of(server, &a.owner) {
-                say(&owner, &if works {
-                    format!("&aSpawner ligado! &7Tempo: &f{}&7. Ele não para nem com você fora do jogo.", clock(a.left))
-                } else {
-                    "&cSeu spawner não ligou direito. Fale com a administração.".into()
-                });
+            st.commands.push(merge_command(&a.dim, a.pos, &a.mob, pace));
+        }
+        // O aviso sai uma vez, e quem foi avisado da falha também sabe quando liga
+        Setup::Done if st.fresh.remove(&place) | st.failed.remove(&place) => {
+            if let Some(owner) = player_of(server, &a.owner) {
+                say(&owner, &format!("&aSpawner ligado! &7Tempo: &f{}&7. Ele não para nem com você fora do jogo.", clock(a.left)));
             }
         }
+        Setup::Rest(0) if st.failed.insert(place.clone()) => {
+            c::log_info(&format!("não consegui ligar o spawner de {} em {:?} ({}, {}): tentando uma vez por minuto", a.owner_name, a.pos, a.dim, a.mob));
+            if let Some(owner) = player_of(server, &a.owner) {
+                say(&owner, "&cSeu spawner não ligou direito, e o tempo continua correndo. Fale com a administração.");
+            }
+        }
+        Setup::Done | Setup::Rest(_) => {}
     }
     if !seen {
         st.texts.remove(&place);
@@ -317,8 +312,8 @@ fn each_second(st: &mut State, server: &Server, seconds: u32) {
         let l = st.book.removing[i].clone();
         let Some(w) = worlds.get(&l.dim).filter(|w| loaded(w, l.pos)) else { continue };
         let place = (l.dim.clone(), l.pos);
-        st.ready.remove(&place);
         st.setups.remove(&place);
+        st.failed.remove(&place);
         st.fresh.remove(&place);
         st.texts.remove(&place);
         let here = is_spawner(&block_name(w, l.pos));
@@ -354,7 +349,6 @@ fn finish_placing(st: &mut State, server: &Server) {
         };
         let a = p.active;
         let place = (a.dim.clone(), a.pos);
-        st.ready.remove(&place);
         st.setups.remove(&place);
         st.fresh.insert(place);
         keep_up(st, server, &w, &a, true);
@@ -611,7 +605,6 @@ fn run(sender: &CommandSender, server: &Server, w: &[String]) -> Vec<String> {
                 }
             };
             st.cfg = cfg;
-            st.ready.clear();
             st.setups.clear();
             for (_, win) in st.wins.drain() {
                 win.inv.clear();
@@ -695,7 +688,7 @@ impl Plugin for Spawners {
             placing: Vec::new(),
             asked: HashMap::new(),
             texts: HashMap::new(),
-            ready: HashSet::new(),
+            failed: HashSet::new(),
             setups: HashMap::new(),
             fresh: HashSet::new(),
             blocked: HashSet::new(),

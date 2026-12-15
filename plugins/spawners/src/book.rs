@@ -258,25 +258,31 @@ pub fn piston_moves(from: Pos, dir: Pos, push: bool, spot: Pos, air: &dyn Fn(Pos
     false
 }
 
-/// Quantas vezes, uma por segundo, o plugin tenta dar o mob a um bloco.
+/// Quantas vezes seguidas, uma por segundo, o plugin tenta pôr o bloco com o mob certo.
 pub const SETUP_TRIES: u8 = 10;
+/// Depois disso, quantos segundos espera entre uma tentativa e outra.
+pub const REST: u8 = 60;
 
+/// Em que pé está o bloco de um spawner ativo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setup {
-    /// Mandar o mob e o ritmo; é a tentativa deste número.
+    /// Mandar o bloco, se faltar, o mob e o ritmo; é a tentativa deste número.
     Send(u8),
     Done,
-    GiveUp,
+    /// As tentativas falharam; há quantos segundos espera. Em 0, é hora de avisar.
+    Rest(u8),
 }
 
-/// O próximo passo para configurar um bloco: `sent` é quantas vezes já mandou, e `has_mob`, se o bloco
-/// já tem o mob certo.
-pub fn setup(sent: Option<u8>, has_mob: bool) -> Setup {
-    match sent {
-        None => Setup::Send(1),
-        Some(_) if has_mob => Setup::Done,
-        Some(n) if n < SETUP_TRIES => Setup::Send(n + 1),
-        Some(_) => Setup::GiveUp,
+/// O próximo passo, uma vez por segundo. `there`: o bloco está no lugar? `right`: com o mob e o ritmo certos?
+pub fn setup(state: Option<Setup>, there: bool, right: &dyn Fn() -> bool) -> Setup {
+    match state {
+        Some(Setup::Done) if there => Setup::Done,
+        None | Some(Setup::Done) => Setup::Send(1),
+        Some(_) if there && right() => Setup::Done,
+        Some(Setup::Send(n)) if n < SETUP_TRIES => Setup::Send(n + 1),
+        Some(Setup::Send(_)) => Setup::Rest(0),
+        Some(Setup::Rest(n)) if n < REST => Setup::Rest(n + 1),
+        Some(Setup::Rest(_)) => Setup::Send(SETUP_TRIES),
     }
 }
 

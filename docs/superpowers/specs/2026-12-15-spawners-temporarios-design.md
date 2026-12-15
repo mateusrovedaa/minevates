@@ -94,7 +94,7 @@ Estrutura interna, desenho exato do menu, textos das mensagens e intervalo de gr
 - O plugin cancela o pistão que moveria um spawner, pelas regras do servidor: um slime sem ligação com ele não conta, e ao recolher só o pistão grudento puxa.
 - Os botões do menu ficam na última linha, que nunca tem mobs: um clique repetido no mob não compra sem querer.
 - O clan é identificado pela tag, sem a estrela do campeão, porque dois clans podem ter o mesmo nome.
-- O plugin confere se o bloco recebeu o mob, tenta até 10 vezes e só então avisa "Spawner ligado".
+- O plugin confere se o bloco recebeu o mob e o ritmo exatos antes de avisar "Spawner ligado". Se falhar 10 vezes seguidas, avisa o dono e o log e passa a tentar uma vez por minuto.
 - Limite conhecido: o `basics` confirma a cobrança mesmo quando não consegue gravar o saldo. Vale para toda a loja e não muda aqui.
 - Para quebrar, o dono solta o botão, espera 4 segundos e quebra de novo.
 - O limite do clan usa o clan atual de cada dono, conferido a cada colocação. Quem sai do clan, coloca e volta ainda passa do limite.
