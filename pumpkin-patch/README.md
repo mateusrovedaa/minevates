@@ -15,7 +15,8 @@ Para gerar de novo, num Mac com `zig` (brew) e `cargo-zigbuild`:
 O binário sai em `target/x86_64-unknown-linux-gnu/release/pumpkin` (cerca de
 25 minutos).
 
-Ainda não estão no painel: 0033 a tela do beacon abre (issue #44). O bloco não entregava nada
+O binário de 15/12/2026 com os patches 0001 a 0035, no painel desde o reinício das 11h de 15/12, tem sha256
+`66ccc719d426b47505869aa645a0267a1ad4d6d5e0f62fd169c7d00330c0954c`: 0033 a tela do beacon abre (issue #44). O bloco não entregava nada
 para a tela, e o clique falhava calado. Segue o `BeaconMenu` do jogo oficial: a tela recebe os
 níveis da pirâmide e os efeitos (sem isso os botões ficam apagados), os números dos efeitos
 começam em 0 (estavam um acima, e escolher velocidade desconectava o jogador), e a barra de
