@@ -1,0 +1,155 @@
+# Spawners temporários (issue #47). O jogador compra em /spawners ou na /shop, com pilas, depois de
+# matar o mob o bastante. Depois de mudar: /spawners recarregar.
+enabled = true
+# Spawners ativos ao mesmo tempo. O limite do clan soma os de todos os membros.
+max-per-player = 1
+max-per-clan = 3
+# Só para testes com bots: quantos segundos dura um "minuto" do spawner. No servidor, sempre 60.
+seconds-per-minute = 60
+
+# kills: abates do mob para liberar a compra. prices: 15, 30, 45 e 60 minutos.
+# pace: nascem até `count` mobs a cada `min-seconds` a `max-seconds` (o do jogo é 4 a cada 10 a 40).
+[classes.comum]
+name = "Comum"
+color = "&f"
+kills = 50
+prices = [500.0, 950.0, 1350.0, 1700.0]
+pace = { min-seconds = 10, max-seconds = 40, count = 4 }
+
+[classes.raro]
+name = "Raro"
+color = "&9"
+kills = 40
+prices = [1000.0, 1900.0, 2700.0, 3400.0]
+pace = { min-seconds = 15, max-seconds = 45, count = 3 }
+
+[classes.epico]
+name = "Épico"
+color = "&5"
+kills = 30
+prices = [1750.0, 3325.0, 4725.0, 5950.0]
+pace = { min-seconds = 15, max-seconds = 45, count = 2 }
+
+[classes.mitico]
+name = "Mítico"
+color = "&d"
+kills = 20
+prices = [2500.0, 4750.0, 6750.0, 8500.0]
+pace = { min-seconds = 20, max-seconds = 40, count = 1 }
+
+[classes.lendario]
+name = "Lendário"
+color = "&6"
+kills = 10
+prices = [4000.0, 7600.0, 10800.0, 13600.0]
+pace = { min-seconds = 30, max-seconds = 60, count = 1 }
+
+# Aparecem no menu nesta ordem. Um mob pode ter `pace` próprio, que vence o da classe.
+# Wither, Ender Dragon, Warden e Elder Guardian são sempre recusados.
+
+[[mobs]]
+id = "zombie"
+name = "Zumbi"
+class = "comum"
+
+[[mobs]]
+id = "skeleton"
+name = "Esqueleto"
+class = "comum"
+
+[[mobs]]
+id = "spider"
+name = "Aranha"
+class = "comum"
+
+[[mobs]]
+id = "cow"
+name = "Vaca"
+class = "comum"
+
+[[mobs]]
+id = "pig"
+name = "Porco"
+class = "comum"
+
+[[mobs]]
+id = "chicken"
+name = "Galinha"
+class = "comum"
+
+[[mobs]]
+id = "enderman"
+name = "Enderman"
+class = "raro"
+
+[[mobs]]
+id = "guardian"
+name = "Guardião"
+class = "raro"
+
+[[mobs]]
+id = "magma_cube"
+name = "Cubo de magma"
+class = "raro"
+
+[[mobs]]
+id = "phantom"
+name = "Phantom"
+class = "raro"
+
+[[mobs]]
+id = "creeper"
+name = "Creeper"
+class = "epico"
+
+[[mobs]]
+id = "blaze"
+name = "Blaze"
+class = "epico"
+
+[[mobs]]
+id = "ghast"
+name = "Ghast"
+class = "epico"
+
+[[mobs]]
+id = "witch"
+name = "Bruxa"
+class = "epico"
+
+[[mobs]]
+id = "slime"
+name = "Slime"
+class = "epico"
+
+[[mobs]]
+id = "iron_golem"
+name = "Golem de ferro"
+class = "mitico"
+
+[[mobs]]
+id = "breeze"
+name = "Breeze"
+class = "mitico"
+
+[[mobs]]
+id = "drowned"
+name = "Afogado"
+class = "mitico"
+
+[[mobs]]
+id = "shulker"
+name = "Shulker"
+class = "lendario"
+
+[[mobs]]
+id = "evoker"
+name = "Invocador"
+class = "lendario"
+# Sempre dropa um totem: ritmo bem menor.
+pace = { min-seconds = 120, max-seconds = 240, count = 1 }
+
+[[mobs]]
+id = "wither_skeleton"
+name = "Esqueleto Wither"
+class = "lendario"

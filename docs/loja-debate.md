@@ -26,7 +26,7 @@ Base: um jogador ganha cerca de 240 pilas/dia só jogando e pode vender até 400
 | Elytra e caixa/casco de shulker | São a recompensa de End City. A End City existe e os shulkers foram corrigidos: não há motivo para a loja pular essa exploração. |
 | Totem, beacon, estrela do Nether, cabeça de Wither, maçã dourada encantada | Removem risco, chefes e metas de combate. |
 | `mending` e livros fortes (Fortuna III, Toque de Seda, Proteção IV, Afiação V, Inquebrável III) | São progressão e uma futura mercadoria de jogador; livros prontos anulam aldeões, pesca e encantamento. |
-| Ovos de mobs, spawners, villagers, blaze rod e nether wart | Iniciam farms ou pulam partes essenciais do Nether. |
+| Ovos de mobs, spawners permanentes, villagers, blaze rod e nether wart | Iniciam farms ou pulam partes essenciais do Nether. Exceção (issue #47): o spawner **temporário** do plugin `spawners`, que some em até 60 minutos, exige matar o mob antes e custa de 500 a 13.600 pilas. |
 | Pérola do Ender e olho do Ender | Sem limite de compra, dão acesso infinito e direto ao End; melhor deixar para o jogo e para o mercado. |
 
 ### Candidatos seguros, mas só alguns entram agora

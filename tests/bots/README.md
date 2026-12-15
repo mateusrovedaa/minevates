@@ -22,6 +22,9 @@ Variáveis (veja o começo do `lib.sh`):
 
 Os logs ficam em `$TMPDIR/minevates-bots/<teste>-<porta>/`.
 
+`spawners.sh` ataca mobs pelo número deles no registro do jogo. Se a versão do jogo mudar, passe
+os novos em `ZUMBI` e `ESQUELETO`.
+
 ## Escrever um teste
 
 ```bash
