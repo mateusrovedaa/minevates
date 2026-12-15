@@ -1,0 +1,158 @@
+From 08ddb89ec4683322e184e7b1195b8f1a40079a2f Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Tue, 15 Dec 2026 11:46:25 -0300
+Subject: [PATCH] minevates: boss bar updates only reach clients that have the
+ bar; a returning player gets it again
+
+A player who left during a plugin boss bar kept their UUID in the bar's list, so on return
+add_player sent nothing while title/health updates kept coming. The new client had no such bar
+and disconnected with a BossHealthOverlay NullPointerException, again on every return.
+Each connection now tracks the bars its client has: updates to unknown bars are skipped and
+add_player resends the bar when the client lacks it.
+---
+ crates/pumpkin-core/src/entity/player.rs      |  4 +++
+ crates/pumpkin-core/src/world/bossbar.rs      | 30 +++++++++++++++++++
+ crates/pumpkin-wasm-host-v0_1/src/boss_bar.rs |  4 +++
+ crates/pumpkin-wasm-host-v0_2/src/boss_bar.rs |  8 ++---
+ 4 files changed, 42 insertions(+), 4 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+index a8b5f1f1..775ba54f 100644
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -747,6 +747,9 @@ pub struct Player {
+     pub compass_target: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
+     pub respawn_location: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
+     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
++    /// MINEVATES PATCH: boss bars this connection's client has (added and not removed). An
++    /// update for any other bar makes the client throw and disconnect.
++    pub known_bossbars: Mutex<std::collections::HashSet<uuid::Uuid>>,
+     pub advancements: Arc<Mutex<PlayerAdvancement>>,
+     pub enchantment_seed: AtomicI32,
+     /// Ticks spent gliding, vanilla `fallFlyTicks`
+@@ -1096,6 +1099,7 @@ impl Player {
+             compass_target: AtomicCell::new(None),
+             respawn_location: AtomicCell::new(None),
+             hidden_players: Mutex::new(std::collections::HashSet::new()),
++            known_bossbars: Mutex::new(std::collections::HashSet::new()),
+             fishing_bobber: AtomicI32::new(-1),
+             bedrock_skin: ArcSwap::new(Arc::new(bedrock_skin)),
+             seen_credits: AtomicBool::new(false),
+diff --git a/crates/pumpkin-core/src/world/bossbar.rs b/crates/pumpkin-core/src/world/bossbar.rs
+index aff451bb..3af277e2 100644
+--- a/crates/pumpkin-core/src/world/bossbar.rs
++++ b/crates/pumpkin-core/src/world/bossbar.rs
+@@ -106,7 +106,21 @@ pub const fn bossbar_bedrock_id(uuid: &Uuid) -> VarLong {
+ 
+ /// Extra methods for [`Player`] to send and manage the bossbar.
+ impl Player {
++    /// MINEVATES PATCH: whether this connection's client has the bar. A player who left and came
++    /// back keeps the UUID but gets a new client without the bar; updating it there crashes the
++    /// client (`BossHealthOverlay` NPE, "Packet handling error").
++    pub fn knows_bossbar(&self, uuid: &Uuid) -> bool {
++        self.known_bossbars
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .contains(uuid)
++    }
++
+     pub fn send_bossbar(&self, bossbar: &Bossbar) {
++        self.known_bossbars
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .insert(bossbar.uuid);
+         let boss_action = BosseventAction::Add {
+             title: bossbar.title.clone(),
+             health: bossbar.health,
+@@ -135,6 +149,10 @@ impl Player {
+     }
+ 
+     pub fn remove_bossbar(&self, uuid: Uuid) {
++        self.known_bossbars
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .remove(&uuid);
+         let boss_action = BosseventAction::Remove;
+         let je_packet = CBossEvent::new(&uuid, boss_action);
+         let boss_id = bossbar_bedrock_id(&uuid);
+@@ -150,6 +168,9 @@ impl Player {
+     }
+ 
+     pub fn update_bossbar_health(&self, uuid: &Uuid, health: f32) {
++        if !self.knows_bossbar(uuid) {
++            return;
++        }
+         let boss_action = BosseventAction::UpdateHealth(health);
+         let je_packet = CBossEvent::new(uuid, boss_action);
+         let boss_id = bossbar_bedrock_id(uuid);
+@@ -158,6 +179,9 @@ impl Player {
+     }
+ 
+     pub fn update_bossbar_title(&self, uuid: &Uuid, title: TextComponent) {
++        if !self.knows_bossbar(uuid) {
++            return;
++        }
+         let text = title.clone().get_text();
+         let boss_action = BosseventAction::UpdateTile(title);
+         let je_packet = CBossEvent::new(uuid, boss_action);
+@@ -172,6 +196,9 @@ impl Player {
+         color: BossbarColor,
+         dividers: BossbarDivisions,
+     ) {
++        if !self.knows_bossbar(uuid) {
++            return;
++        }
+         let boss_action = BosseventAction::UpdateStyle {
+             color: (color as u8).into(),
+             dividers: (dividers as u8).into(),
+@@ -185,6 +212,9 @@ impl Player {
+     }
+ 
+     pub fn update_bossbar_flags(&self, uuid: &Uuid, flags: BossbarFlags) {
++        if !self.knows_bossbar(uuid) {
++            return;
++        }
+         let boss_action = BosseventAction::UpdateFlags(flags.bits());
+         let je_packet = CBossEvent::new(uuid, boss_action);
+         let boss_id = bossbar_bedrock_id(uuid);
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/boss_bar.rs b/crates/pumpkin-wasm-host-v0_1/src/boss_bar.rs
+index 882bab86..340b9847 100644
+--- a/crates/pumpkin-wasm-host-v0_1/src/boss_bar.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/boss_bar.rs
+@@ -266,8 +266,12 @@ impl boss_bar::HostBossBar for PluginHostState {
+         let mut pbb = self.get(&res)?.lock().await;
+         let uuid = player.gameprofile.id;
+ 
++        // MINEVATES PATCH: a player who left keeps the UUID in the list but comes back with a new
++        // client that lacks the bar, so send it again to that client
+         if !pbb.players.contains(&uuid) {
+             pbb.players.push(uuid);
++        }
++        if !player.knows_bossbar(&pbb.bossbar.uuid) {
+             player.send_bossbar(&pbb.bossbar);
+         }
+         Ok(())
+diff --git a/crates/pumpkin-wasm-host-v0_2/src/boss_bar.rs b/crates/pumpkin-wasm-host-v0_2/src/boss_bar.rs
+index 810121f3..5394a5d0 100644
+--- a/crates/pumpkin-wasm-host-v0_2/src/boss_bar.rs
++++ b/crates/pumpkin-wasm-host-v0_2/src/boss_bar.rs
+@@ -379,12 +379,12 @@ impl boss_bar::HostBossBarWithStore<PluginHostState> for HasSelf<PluginHostState
+             let bossbar = {
+                 let mut pbb = pbb_handle.state.lock_ignore_poison();
+                 let uuid = player.gameprofile.id;
+-                if pbb.players.contains(&uuid) {
+-                    None
+-                } else {
++                // MINEVATES PATCH: a player who left keeps the UUID in the list but comes back
++                // with a new client that lacks the bar, so send it again to that client
++                if !pbb.players.contains(&uuid) {
+                     pbb.players.push(uuid);
+-                    Some(pbb.bossbar.clone())
+                 }
++                (!player.knows_bossbar(&pbb.bossbar.uuid)).then(|| pbb.bossbar.clone())
+             };
+             if let Some(bossbar) = bossbar {
+                 player.send_bossbar(&bossbar);
+-- 
+2.55.0
+

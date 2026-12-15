@@ -28,7 +28,8 @@
 //! ...` (movement packets by the type of the entity that moved) since the last `counts`.
 //! Also printed: `BLOCK x y z <state id>` for single block updates, `WINDOW id type title`,
 //! `CONTENT window state slots` when a window's items arrive, `SLOT window state slot count=n`
-//! for one slot (5 is the helmet in the player's own window 0), `DATA window index value` for a
+//! for one slot (5 is the helmet in the player's own window 0), `BOSS <uuid start> <action>` for a
+//! boss bar packet (0 add, 1 remove, 2 health, 3 title), `DATA window index value` for a
 //! number of the window (a beacon's levels, a furnace's progress), `WINDOWCLOSED`, `LISTED true|false`
 //! when someone is shown in or hidden from the tab list, `INFOREMOVE <n>` when n leave it.
 use std::io::{Read, Write};
@@ -583,6 +584,11 @@ fn main() {
                     let mut short = || r.take(2).map_or(-1, |b| i16::from_be_bytes([b[0], b[1]]));
                     let (index, value) = (short(), short());
                     println!("DATA {wid} {index} {value}");
+                } else if id == cb::play::BOSS_EVENT.0 {
+                    // MINEVATES PATCH: boss bar packets (0 add, 1 remove, 2 health, 3 title, 4 style,
+                    // 5 flags), for tests/bots/barra-volta.sh
+                    let uuid = r.take(16).map(|b| b.iter().take(4).map(|x| format!("{x:02x}")).collect::<String>()).unwrap_or_default();
+                    println!("BOSS {uuid} {}", r.varint().unwrap_or(-1));
                 } else if id == cb::play::CONTAINER_CLOSE.0 {
                     *window.lock().unwrap() = (0, 0);
                     println!("WINDOWCLOSED");
