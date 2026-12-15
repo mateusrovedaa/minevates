@@ -331,12 +331,9 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
             out
         }
         Some("chat" | "c") => {
-            let Some(tag) = mine else { return vec![problem(th, &Problem::NotInAClan)] };
-            let text = rest(1);
-            if !text.trim().is_empty() {
-                tell_clan(server, &st.book, &tag, &defs::chat_line(&st.cfg, &tag, &name, &text));
-            }
-            Vec::new()
+            // MINEVATES PATCH: a player's `/clan c` is turned into `/cc` before it gets here
+            // (OnArenaCommand); clan chat is a channel of Basics.
+            vec![msg(th, "&f/cc <ข้อความ>", "&f/cc <mensagem>")]
         }
         Some("sethome") => {
             let Some(clan) = st.book.of_mut(&me) else { return vec![problem(th, &Problem::NotInAClan)] };
@@ -1011,15 +1008,19 @@ impl EventHandler<PlayerDeathEvent> for OnArenaDeath {
 struct OnArenaCommand;
 impl EventHandler<PlayerCommandSendEvent> for OnArenaCommand {
     fn handle(&self, _server: Server, mut e: Data<PlayerCommandSendEvent>) -> Data<PlayerCommandSendEvent> {
-        if e.cancelled {
+        // A player at the login prompt types a password: never touch that line
+        if e.cancelled || c::awaiting_login(&e.player) {
             return e;
+        }
+        if let Some(cc) = defs::como_cc(&e.command) {
+            e.command = cc;
         }
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut())
             && st.luta.as_ref().is_some_and(|l| l.vivos.contains_key(&c::game::key(&e.player)))
             && !st.cfg.arena.livre(&e.command)
         {
             e.cancelled = true;
-            c::tell(&e.player, &format!("{A}&cNa guerra so vale /cc, /msg e /guerra. Saiu da arena, esta fora."));
+            c::tell(&e.player, &format!("{A}&cNa guerra so vale o chat (/g, /p, /cc, /msg) e /guerra. Saiu da arena, esta fora."));
         } else if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut())
             && st.luta.is_some()
             && e.command.trim_start_matches('/').split_whitespace().map(str::to_ascii_lowercase).collect::<Vec<_>>() == ["warp", "arena"]
@@ -1068,16 +1069,6 @@ impl CommandHandler for Cmd {
     }
 }
 
-/// `/cc <message>`: clan chat.
-struct ChatCmd;
-impl CommandHandler for ChatCmd {
-    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
-        let mut w = vec!["chat".to_owned()];
-        w.extend(c::words(&args, "args"));
-        Ok(answer(&sender, &server, &w))
-    }
-}
-
 struct PvpCmd;
 impl CommandHandler for PvpCmd {
     fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
@@ -1115,8 +1106,6 @@ impl Plugin for Clans {
         *STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(State { cfg, book, invites: HashMap::new(), trips: Vec::new(), tick: 0, combat: HashMap::new(), teams: HashMap::new(), team_of: HashMap::new(), luta: None, luta_feita: 0, tiros: HashMap::new(), expulsos: HashMap::new() });
         let cmd = Command::new(&["clan".to_owned(), NS.to_owned()], "Clans").execute(Cmd).then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Cmd));
         context.register_command(cmd, &format!("{NS}:use"));
-        let chat = Command::new(&["cc".to_owned()], "Clan chat").then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(ChatCmd));
-        context.register_command(chat, &format!("{NS}:use"));
         let guerra = Command::new(&["guerra".to_owned()], "Guerra de clans").execute(GuerraCmd).then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(GuerraCmd));
         context.register_command(guerra, &format!("{NS}:use"));
         let pvp = Command::new(&["pvp".to_owned()], "Liga ou desliga o seu PvP").execute(PvpCmd).then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(PvpCmd));
@@ -1147,7 +1136,8 @@ impl Plugin for Clans {
     }
 
     /// `%clans_tag%`, `%clans_name%`, `%clans_rank%` for the Placeholders plugin; `{"kind":
-    /// "clan","player":<uuid hex>}` says a player's clan.
+    /// "clan","player":<uuid hex>}` says a player's clan. MINEVATES PATCH: `{"kind":"chat","player",
+    /// "name","message"}` answers a line of clan chat ready to send and the members' keys.
     fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
         let v: serde_json::Value = serde_json::from_slice(&message).map_err(|e| e.to_string())?;
         let guard = try_lock().ok_or("busy")?;
@@ -1172,6 +1162,14 @@ impl Plugin for Clans {
                 let tag = clan.map(|c| if st.book.campeao.as_ref() == Some(&c.tag) { format!("{}&6★", c.tag) } else { c.tag.clone() });
                 serde_json::json!({ "ok": true, "tag": tag, "name": clan.map(|c| c.name.clone()), "color": clan.and_then(|c| c.color.clone()) })
             }
+            "chat" => match st.book.of(&text("player")) {
+                Some(clan) => {
+                    let raw = |k: &str| v.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+                    let members: Vec<&str> = clan.members.iter().map(|m| m.key.as_str()).collect();
+                    serde_json::json!({ "ok": true, "tag": clan.tag, "line": defs::chat_line(&st.cfg, &clan.tag, raw("name"), raw("message")), "members": members })
+                }
+                None => serde_json::json!({ "ok": false }),
+            },
             other => return Err(format!("unknown kind {other}")),
         };
         serde_json::to_vec(&answer).map_err(|e| e.to_string())

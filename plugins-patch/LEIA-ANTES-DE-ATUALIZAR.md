@@ -117,9 +117,17 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   em combate. Depois do nome (tab e acima da cabeça) aparece ⚔ vermelho (ligado)
   ou ☮ verde (desligado): todo jogador entra num time do placar (`sem`, `sem_p`,
   `cla_<tag>`, `cla_<tag>_p`, `adm…`). Poção arremessada e lobo ainda passam.
-- `basics`: `/p <mensagem>` (ou `/perto`) fala só com quem está no mesmo mundo a até
-  `local-chat-radius` blocos (padrão 100), marcado `[Perto]`; não vai para o Discord e o
-  blocklog guarda como `[perto]`. O chat normal continua global. (`/s` é do `/tphere`.)
+- `basics` e `clans`: três canais de chat (issue #60), com marca e cor próprias: `[G]` Global
+  (`/g`, `/global`), `[P]` Perto (`/p`, `/perto`; mesmo mundo, até `local-chat-radius` blocos,
+  padrão 100) e `[C]` Clan (`/cc`). O comando sozinho troca o canal em que o jogador fala, até
+  ele sair; com mensagem, envia só aquela. `/chats` explica os canais. Todos recebem os três.
+  `default-channel` no `config.toml` do `basics` é o canal de quem entra: `"perto"` (o nosso) ou
+  `"global"`; vazio (o padrão) deixa o chat normal global e sem `[G]`, como antes.
+  O `/cc` saiu do `clans` e é do `basics`, que pede ao `clans` a linha pronta e os membros
+  (`kind: "chat"`). Por isso `/mute`, `/mutechat` e o filtro agora valem também no chat do clan.
+  O `/clan c` vira `/cc` antes de rodar. Só o `[G]` vai para o Discord; o blocklog guarda os outros como `[perto]` e `[clan TAG]`.
+  `livres`, da arena, libera os canais durante a guerra. (`/s` é do `/tphere`.)
+  Teste: `tests/bots/canais-chat.sh`.
 - `clans`: fora de guerra a arena é aberta para visita; durante a guerra, quem não luta
   recebe um aviso e um `/spawn` a cada 10 s (antes, a cada segundo, sempre, o que dava
   flood porque o `/spawn` espera 3 s parado).
@@ -161,13 +169,13 @@ não tem cor de tag.
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
 - `basics-0.10.1-minevates.wasm`
-  sha256 `746ff44c4721c6e1e8bae64527850983776e38f736dad2cfe53722cf024ca8a3`
+  sha256 `f7c3c7557b555afc0b1358c96c8dc60c6f309ca3e20f7cce91ac6f93e387e571`
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `8ea2f5296251850404e7d407a8dcfd249ed4ae31afffbfc2a881226a5f30ba24`
 - `claims-0.10.1-minevates.wasm`
   sha256 `c4385e74cf544b877cf01d5aaff5ff2d043c429c363415d3cf4c26157a89aa8c`
 - `clans-0.10.1-minevates.wasm`
-  sha256 `2924f48818e359c5f86c492d2fe738caebe775915ba8e57a2a5d924731d0eebd`
+  sha256 `a519dd09f88e0372333efad52b60582aa897fd11d049c344285cb6583be09b42`
 - `eventos-minevates.wasm`
   sha256 `88ae669e006d37285b59898213a823d8b825c21e25aaac65ae34b2bbc276a2ad`
 - `graves-0.10.1-minevates.wasm`
@@ -212,7 +220,7 @@ só é ignorado pelo Pumpkin se o nome não terminar em `.wasm`.
    Depois do commit, troque `758fd35` neste texto pelo hash do novo commit
    "vendor".
 
-3. Atualize sempre `basics` e `clans` juntos. O `oldpvp` só depende da API de
+3. Atualize sempre `basics` e `clans` juntos (sem o par, o `/cc` some ou fica com dois donos). O `oldpvp` só depende da API de
    plugins do Pumpkin: recompile se uma versão nova do Pumpkin não carregá-lo.
 4. Se voltar ao `basics` oficial, tire `{clan}` do `chat-format`, senão o
    texto `{clan}` aparece literalmente no chat. Se voltar ao `clans` oficial,

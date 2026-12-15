@@ -22,6 +22,7 @@ use pumpkin_plugin_api::uuid::Uuid;
 use pumpkin_plugin_api::world::World;
 use pumpkin_plugin_api::{Context, Plugin, PluginMetadata, Server, register_plugin};
 
+use crate::canal::{self, Canal};
 use crate::lang::fmt;
 use crate::store::{self, Burst, Config, Kits, Loc, PlayerData, Ranks, Worth};
 use crate::{extra, gui, holo, more, plus};
@@ -52,6 +53,10 @@ const COMMANDS: &[(&[&str], bool)] = &[
     (&["m", "pm", "whisper"], true),
     (&["r", "reply"], true),
     (&["perto", "p"], true),
+    // MINEVATES PATCH: chat channels; /cc was registered by Clans
+    (&["global", "g"], true),
+    (&["cc"], true),
+    (&["chats"], true),
     (&["broadcast", "bc"], false),
     (&["fly"], false),
     (&["god"], false),
@@ -219,6 +224,8 @@ pub(crate) struct State {
     combat: HashMap<String, Instant>,
     /// MINEVATES PATCH: victim key -> (attacker key, when) of the last PvP hit, for /ranking kills.
     last_pvp: HashMap<String, (String, Instant)>,
+    /// MINEVATES PATCH: channel each player picked with /g, /p or /cc, until they leave.
+    pub canais: HashMap<String, Canal>,
     /// /mutechat: only staff may talk.
     pub chat_locked: bool,
     pub started: Instant,
@@ -882,14 +889,24 @@ fn run(name: &str, sender: &CommandSender, server: &Server, w: &[String]) -> Vec
             more::social_spy(st, server, &from_name, &to, &msg);
             Vec::new()
         }
-        "perto" => {
+        // MINEVATES PATCH: alone, changes the player's channel; with a message, sends only that one
+        "global" | "perto" | "cc" => {
             let p = need_player!();
+            let canal = Canal::do_comando(name);
             let msg = rest(0);
-            if msg.is_empty() {
-                return say("usage", &[("arg", "/p <mensagem>".into())]);
+            if !msg.trim().is_empty() {
+                more::chat_to(st, server, &p, &msg, canal, false);
+                return Vec::new();
             }
-            more::local_chat(st, server, &p, &msg);
-            Vec::new()
+            if canal == Canal::Clan && !more::tem_clan(&p) {
+                return vec![more::SEM_CLAN.into()];
+            }
+            st.canais.insert(key(&p.get_id()), canal);
+            vec![canal.trocou(st.cfg.local_chat_radius)]
+        }
+        "chats" => {
+            let p = need_player!();
+            canal::ajuda(more::canal_de(st, &p), Canal::padrao(&st.cfg.default_channel), st.cfg.local_chat_radius)
         }
         "broadcast" => {
             let msg = rest(0);
@@ -1271,6 +1288,8 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
             }
             let (god, fly) = (d.god, d.fly);
             st.tp_guard.insert(k.clone(), Instant::now());
+            // Also when the leave was missed (state busy)
+            st.canais.remove(&k);
             st.index_name(&k);
             st.save(&k);
             if god {
@@ -1304,6 +1323,7 @@ impl EventHandler<PlayerLeaveEvent> for OnLeave {
             more::on_leave(st, &e.player);
             st.tp_guard.remove(&k);
             st.reply.remove(&k);
+            st.canais.remove(&k);
             st.burst.remove(&k);
             st.tpa_last.remove(&k);
             if let Some(d) = st.players.get_mut(&k) {
@@ -1634,6 +1654,7 @@ impl Plugin for Basics {
             tpa_last: HashMap::new(),
             combat: HashMap::new(),
             last_pvp: HashMap::new(),
+            canais: HashMap::new(),
             chat_locked: false,
             started: Instant::now(),
             wins: HashMap::new(),

@@ -17,6 +17,11 @@ back-cost = 30.0
 rtp-free-per-day = 3
 rtp-cost = 50.0
 msg-format = "&7[&f{from} &7-> &f{to}&7] &f{message}"
+# Canal em que o jogador fala ao entrar: "perto" ou "global". Vazio = chat global sem a marca [G].
+# /g, /p e /cc trocam o canal ate sair do servidor; /chats explica (issue #60).
+default-channel = "perto"
+# Alcance do chat de perto ([P]), em blocos, no mesmo mundo.
+local-chat-radius = 100.0
 chat-format = "{clan}{prefix}{name}{suffix}&7: &f{message}"
 motd = [
   "&fBem-vindo ao &fMine&9vates&f, {name}!",
@@ -27,6 +32,7 @@ motd = [
   "&f4. &7Marque sua casa com &b/sethome &7e volte com &b/home",
   "&f5. &7Clans: veja como funcionam em &b/clantutorial",
   "&f6. &7Dinheiro, loja e recompensas: &b/economia",
+  "&f7. &7Voce fala com quem esta perto. Para todos: &b/g <mensagem> &7(canais: &b/chats&7)",
   "&7Voltar ao spawn: &b/spawn   &7Rever este guia: &b/tutorial",
   "&7Ajuda completa: &bdati.dev.br/minevates",
   "&7Apoio: &fEnd Hosting &7- &bdati.dev.br",
@@ -39,6 +45,7 @@ announcements = [
   "&b[Dica] &fPegue sua recompensa diaria com &b/daily&f. Jogar tambem rende pilas!",
   "&b[Dica] &fMarque sua casa com &b/sethome &fe volte com &b/home&f. Para ir ate um amigo: &b/tpa <nick>&f.",
   "&b[Dica] &fTudo sobre as pilas, a moeda do servidor: &b/economia&f.",
+  "&b[Dica] &fSeu chat vai para quem esta perto. Fale com todos usando &b/g <mensagem>&f ou troque de canal: &b/chats&f.",
   "&b[Dica] &fDuvidas? Acesse &bdati.dev.br/minevates&f.",
   "&6[Guerra] &fToda sexta as 22h tem guerra de clans na arena (&b/warp arena&f). Lider ou oficial inscreve com &b/guerra inscrever&f.",
   "&6[Guerra] &fA inscricao sai do caixa do clan: qualquer membro deposita com &b/clan caixa depositar <valor>&f. Inscritos e saldo: &b/guerra&f.",

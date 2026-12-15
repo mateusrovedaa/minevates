@@ -93,6 +93,11 @@ limite-min = 30
 saque-seg = 60
 livres = [
     "cc",
+    "g",
+    "global",
+    "p",
+    "perto",
+    "chats",
     "guerra",
     "msg",
     "tell",

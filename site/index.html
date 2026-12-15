@@ -263,7 +263,8 @@ details.log li b{color:var(--ink)}
       </tbody></table>
       <h3 style="margin-top:20px">Membro</h3>
       <table class="cmds"><tbody>
-        <tr><td><code>/cc &lt;mensagem&gt;</code></td><td>Chat só do clan (também <code>/clan c</code>).</td></tr>
+        <tr><td><code>/cc &lt;mensagem&gt;</code></td><td>Envia uma mensagem só para o clan (também <code>/clan c</code>).</td></tr>
+        <tr><td><code>/cc</code></td><td>Passa a falar no chat do clan até você trocar de canal ou sair do servidor.</td></tr>
         <tr><td><code>/clan home</code></td><td>Vai para a base do clan após 3 segundos parado.</td></tr>
         <tr><td><code>/clan caixa</code></td><td>Mostra o caixa do clan. <code>/clan caixa depositar &lt;valor&gt;</code> põe dinheiro nele.</td></tr>
         <tr><td><code>/clan leave</code></td><td>Sai do clan. O líder precisa antes passar a liderança ou desfazer o clan.</td></tr>
@@ -323,10 +324,14 @@ details.log li b{color:var(--ink)}
     <div class="card"><h3>Conversa</h3><table class="cmds"><tbody>
       <tr><td><code>/m &lt;nick&gt; &lt;msg&gt;</code></td><td>Mensagem privada (também <code>/pm</code>).</td></tr>
       <tr><td><code>/r &lt;msg&gt;</code></td><td>Responde a última privada.</td></tr>
-      <tr><td><code>/p &lt;msg&gt;</code></td><td>Fala só com quem está a até 100 blocos de você.</td></tr>
       <tr><td><code>/mail send &lt;nick&gt; &lt;msg&gt;</code></td><td>Recado para quem está offline (a pessoa precisa já ter entrado no servidor). Ler: <code>/mail</code>. Apagar: <code>/mail clear</code>.</td></tr>
-      <tr><td><code>/cc &lt;msg&gt;</code></td><td>Chat do clan.</td></tr>
     </tbody></table></div>
+    <div class="card"><h3>Canais de chat</h3><table class="cmds"><tbody>
+      <tr><td><code>/g</code></td><td><b style="color:#55ff55">[G] Global</b>: todo mundo no servidor.</td></tr>
+      <tr><td><code>/p</code></td><td><b style="color:#ffff55">[P] Perto</b>: quem está no mesmo mundo, a até 100 blocos. É o canal de quem entra.</td></tr>
+      <tr><td><code>/cc</code></td><td><b style="color:#55ffff">[C] Clan</b>: só o seu clan, a qualquer distância.</td></tr>
+      <tr><td><code>/chats</code></td><td>Explica os canais e mostra o seu.</td></tr>
+    </tbody></table><p style="margin-top:10px;color:var(--soft);font-size:14px">O comando sozinho troca o canal em que você fala, até sair do servidor. Com mensagem, como <code>/g alguém vende ferro?</code>, envia só aquela. Você recebe os três, seja qual for o seu.</p></div>
     <div class="card"><h3>Ajuda</h3><table class="cmds"><tbody>
       <tr><td><code>/tutorial</code></td><td>Guia de entrada.</td></tr>
       <tr><td><code>/clantutorial</code></td><td>Guia de clans.</td></tr>
@@ -391,7 +396,7 @@ details.log li b{color:var(--ink)}
     <div class="card"><h3>Relâmpago automático</h3>
       <p>Sorteados de tempos em tempos, quando há gente suficiente online. Duram poucos minutos e pagam pilas aos primeiros colocados.</p>
       <ul class="rules" style="padding-left:1.2em">
-        <li><b>Corrida do chat</b>: aparece uma palavra embaralhada, uma conta ou uma pergunta. O primeiro a acertar no chat ganha.</li>
+        <li><b>Corrida do chat</b>: aparece uma palavra embaralhada, uma conta ou uma pergunta. O primeiro a acertar no chat ganha. Digite a resposta direto, em qualquer canal: com <code>/g</code> ou outro comando ela não conta.</li>
         <li><b>Febre do minério</b>: quem quebrar mais do minério sorteado em 10 minutos ganha.</li>
         <li><b>Drop em dobro</b>: por 10 minutos, os minérios dão um item a mais para todo mundo.</li>
       </ul>
@@ -419,7 +424,17 @@ details.log li b{color:var(--ink)}
   <h2>Novidades</h2>
   <p>O que mudou no servidor, da atualização mais recente para a mais antiga. Clique para abrir. Os avisos saem também no canal de changelog do Discord. O número ao lado de um item (como <a href="https://github.com/mateusrovedaa/minevates/issues/44">#44</a>) leva à issue do GitHub onde ele foi pedido e discutido.</p>
 
-  <details class="log" open><summary>15/12, tarde: queda ao voltar e dupe na mesa <span>atualização com reinício</span></summary><div>
+  <details class="log" open><summary>Canais de chat <span>na próxima atualização</span></summary><div>
+    <h4>Chat (<a href="https://github.com/mateusrovedaa/minevates/issues/60">#60</a>)</h4>
+    <ul>
+      <li>O chat agora tem três canais: <b>[G]</b> Global, <b>[P]</b> Perto (até 100 blocos) e <b>[C]</b> Clan. Você recebe os três.</li>
+      <li><b>Quem entra fala no Perto.</b> Para falar com todo mundo, use <code>/g &lt;mensagem&gt;</code>.</li>
+      <li><code>/g</code>, <code>/p</code> e <code>/cc</code> sem mensagem trocam o canal em que você fala, até sair do servidor. <code>/chats</code> explica tudo no jogo.</li>
+      <li>Quem está silenciado também não fala no chat do clan.</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>15/12, tarde: queda ao voltar e dupe na mesa <span>atualização com reinício</span></summary><div>
     <h4>Correções</h4>
     <ul>
       <li>Quem sai e volta durante um evento relâmpago não cai mais com "Packet handling error" (<a href="https://github.com/mateusrovedaa/minevates/issues/58">#58</a>).</li>

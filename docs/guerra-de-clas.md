@@ -93,7 +93,7 @@ Decidido em 14/12/2026: nada fica com o servidor, o pote todo é rateado entre o
 Pronta no código, sobe no próximo reinício. Config em `[arena]` no config.toml do clans (`automatica = false` volta ao modo manual).
 
 1. Sexta 21h55: os escalados online de cada clã inscrito vão para os nichos (sem escala, os membros online, até 6). A posição gira toda semana. Clã sem ninguém online fica de fora; se só um aparecer, vence por W.O.; se nenhum, a guerra é cancelada e as taxas voltam.
-2. 22h: as grades abrem. Durante a luta, lutador só usa /cc, /msg, /r e /guerra.
+2. 22h: as grades abrem. Durante a luta, lutador só usa o chat (/g, /p, /cc, /chats, /msg, /r) e /guerra.
 3. Morreu, deslogou ou saiu da arena: está fora. Clã sem ninguém de pé é eliminado.
 4. Sobrou um clã (ou deu 30 min: vence quem tem mais gente de pé): resultado e prêmio nos caixas sozinhos, aviso no chat e no Discord. Os vencedores têm 60 s para o saque, depois vão ao spawn; grades fecham e a arena é limpa.
 5. Sempre: quem não é admin nem lutador e aparece dentro da arena (tpa, pérola, home) vai para o spawn.
