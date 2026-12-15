@@ -406,8 +406,9 @@ details.log li b{color:var(--ink)}
       </ul>
     </div>
     <div class="card"><h3>Guerra de clans</h3>
-      <p>Toda sexta às 22h, na arena (<code>/warp arena</code>). O líder ou um oficial inscreve o clan até sexta às 20h com <code>/guerra inscrever</code>; a inscrição sai do caixa do clan e as inscrições somadas viram o prêmio.</p>
-      <p>Cada clan luta com até 6 membros e o próprio equipamento. O último clan de pé vence. Precisa de pelo menos 2 clans inscritos.</p>
+      <p>Toda sexta às 22h, na arena. O líder ou um oficial inscreve o clan até sexta às 20h com <code>/guerra inscrever</code>; a inscrição (100 pilas) sai do caixa do clan e as inscrições somadas viram o prêmio, todo dividido entre os clans vencedores.</p>
+      <p>Cada clan luta com até 6 membros e o próprio equipamento. O último clan de pé vence, ganha uma maçã dourada encantada por lutador e a ★ na tag até a próxima guerra. Precisa de pelo menos 2 clans inscritos.</p>
+      <p>Para assistir, <code>/warp arquibancada</code>.</p>
       <p><code>/guerra</code> mostra os inscritos; <code>/guerra escalar &lt;nicks&gt;</code> escolhe quem luta; <code>/guerra sair</code> desfaz a inscrição.</p>
     </div>
   </div>
@@ -416,9 +417,27 @@ details.log li b{color:var(--ink)}
 
 <section class="band" id="novidades"><div class="wrap">
   <h2>Novidades</h2>
-  <p>O que mudou no servidor, da atualização mais recente para a mais antiga. Clique para abrir. Os avisos saem também no canal de changelog do Discord.</p>
+  <p>O que mudou no servidor, da atualização mais recente para a mais antiga. Clique para abrir. Os avisos saem também no canal de changelog do Discord. O número ao lado de um item (como <a href="https://github.com/mateusrovedaa/minevates/issues/44">#44</a>) leva à issue do GitHub onde ele foi pedido e discutido.</p>
 
-  <details class="log" open><summary>14/12: loja maior, ranking e menos lag <span>atualização com reinício</span></summary><div>
+  <details class="log" open><summary>15/12: guerra de clans, beacon e Wither <span>entra no próximo reinício</span></summary><div>
+    <h4>Guerra de clans (<a href="https://github.com/mateusrovedaa/minevates/issues/26">#26</a>)</h4>
+    <ul>
+      <li><b>Inscrição de 100 pilas</b>, paga pelo caixa do clan. Qualquer membro deposita com <code>/clan caixa depositar &lt;valor&gt;</code>; <code>/guerra</code> mostra os inscritos e o saldo.</li>
+      <li><b>Todo o valor das inscrições vai para os clans</b>, direto no caixa: com 2 clans, tudo para o vencedor; com 3 ou 4, 65% e 35%; com 5 ou mais, 55%, 30% e 15%.</li>
+      <li>Cada lutador do clan vencedor ganha uma <b>maçã dourada encantada</b>, e o clan campeão fica com <b>★</b> na tag do chat até a próxima guerra.</li>
+      <li><b>Para assistir: <code>/warp arquibancada</code></b>. Durante a luta o <code>/warp arena</code> fica fechado, e flecha ou tridente de quem não luta não acerta os lutadores.</li>
+      <li>Só luta quem já era do clan antes das inscrições fecharem (sexta, 20h), no modo sobrevivência, sem voo e sem god.</li>
+      <li>Quem morre na arena não deixa túmulo: os itens ficam no chão para o saque.</li>
+    </ul>
+    <h4>Correções</h4>
+    <ul>
+      <li>O beacon abre de novo e aplica os efeitos; a barra que sobrar na tela volta para o inventário (<a href="https://github.com/mateusrovedaa/minevates/issues/44">#44</a>, corrigido pelo Rafael).</li>
+      <li>O Wither nasce com o T montado em qualquer direção, inclusive deitado no chão (<a href="https://github.com/mateusrovedaa/minevates/issues/46">#46</a>).</li>
+      <li>Trilho fica em cima de funil, caldeirão e composteira; no funil, coloque agachado (<a href="https://github.com/mateusrovedaa/minevates/issues/45">#45</a>).</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>14/12: loja maior, ranking e menos lag <span>atualização com reinício</span></summary><div>
     <h4>Loja</h4>
     <ul>
       <li><b>70 itens novos na /shop</b>: concreto em pó e vidro nas 16 cores, madeiras e plantas de vários biomas, blocos do Nether e do End, decoração e utilidades. Shift+clique compra a pilha.</li>
