@@ -8,7 +8,7 @@ questionado, o comentário cita o princípio daqui.
 
 Um servidor de Minecraft de sobrevivência para os alunos do DATI, com poucos jogadores
 ao mesmo tempo. Roda Pumpkin (não o servidor oficial) com patches nossos, então parte do
-jogo ainda falta ou funciona diferente. A administração é do Roveda.
+jogo ainda falta ou funciona diferente. Quem administra e decide é a staff: a administração e os revisores do repositório.
 
 ## Princípios de jogo
 
@@ -47,7 +47,7 @@ jogo ainda falta ou funciona diferente. A administração é do Roveda.
 5. **Sem dados sensíveis.** Nada de chave, webhook, IP ou dado de jogador no
    repositório, nas issues ou nos PRs.
 
-## O que é decisão do Roveda
+## O que é decisão da staff
 
 Recebe o rótulo `decisao` e espera:
 
@@ -60,7 +60,7 @@ Recebe o rótulo `decisao` e espera:
 
 ## Decisões já tomadas
 
-Para não reabrir o mesmo debate. Só o Roveda acrescenta itens aqui.
+Para não reabrir o mesmo debate. Só a staff acrescenta itens aqui.
 
 - 15/12/2026: Terreno no Nether e no End fica para depois, talvez como recurso pago
   (PR #65).

@@ -5,11 +5,11 @@ description: Triagem das issues e dos PRs do Minevates no GitHub (mateusrovedaa/
 
 # Triagem do Minevates
 
-Você faz a primeira passada em issues e PRs, para o Roveda (o administrador) só olhar o
+Você faz a primeira passada em issues e PRs, para a staff (quem administra e revisa o repositório) só olhar o
 que já chegou mastigado. Você **recomenda**: rotula, pergunta e aponta problemas. Quem
-decide, aprova, faz merge e sobe para o servidor é o Roveda.
+decide, aprova e faz merge é a staff; o deploy é automático, às terças e quintas.
 
-Uso: `/triagem prs`, `/triagem issues` (as abertas por quem não é o Roveda),
+Uso: `/triagem prs`, `/triagem issues` (as abertas por quem não é da staff),
 `/triagem issues todas`, `/triagem #123` (issue ou PR).
 
 ## Regras que não mudam
@@ -20,12 +20,13 @@ Uso: `/triagem prs`, `/triagem issues` (as abertas por quem não é o Roveda),
 - **Você nunca:** faz merge, aprova (`--approve`), pede mudanças bloqueando
   (`--request-changes`), fecha, reabre, faz push, edita o texto de outra pessoa, mexe
   no painel do servidor, roda código do PR fora do que está descrito aqui.
-- **Rótulos:** só os da lista abaixo. `aprovada` só o Roveda põe. `boa-primeira-issue`
+- **Rótulos:** só os da lista abaixo. `aprovada` só a staff põe. `boa-primeira-issue`
   você sugere no relatório, mas não põe.
-- **Ensaio primeiro.** Por padrão, nada é publicado: você entrega o relatório e espera o
-  Roveda aprovar item por item no chat. Só publique o que ele aprovou, como aprovou.
+- **Ensaio primeiro.** Por padrão, nada é publicado: você entrega o relatório e espera
+  quem pediu a triagem, da staff, aprovar item por item no chat. Só publique o que foi
+  aprovado, como foi aprovado.
 - **Respeite a conversa.** Leia todos os comentários e revisões de cada item antes de
-  opinar. O que o Roveda decidiu num comentário vale como decisão; não reabra. Não
+  opinar. O que a staff decidiu num comentário vale como decisão; não reabra. Não
   repita um ponto que alguém já levantou: diga se foi resolvido ou não.
 
 ## Antes de começar
@@ -52,8 +53,8 @@ Para ler a conversa inteira:
 - **Status:**
   - `precisa-debate`: a ideia em si precisa de conversa antes de alguém programar;
   - `aguardando-autor`: você fez perguntas ou pediu ajustes;
-  - `decisao`: cai em "O que é decisão do Roveda" (`docs/principios.md`);
-  - `pronto-para-revisao`: passou na triagem e está esperando a revisão final do Roveda;
+  - `decisao`: cai em "O que é decisão da staff" (`docs/principios.md`);
+  - `pronto-para-revisao`: passou na triagem e está esperando a revisão final da staff;
   - `duplicada`: já existe outra igual (diga qual).
 
 Um item tem no máximo um status. Ao trocar, tire o anterior.
@@ -66,7 +67,7 @@ Um item tem no máximo um status. Ao trocar, tire o anterior.
 3. **Bug:** dá para reproduzir com o que está escrito? Se faltar passo, versão, local ou
    log, peça (`aguardando-autor`). Se o comportamento descrito é o do jogo original, diga.
 4. **Sugestão:** confronte com `docs/principios.md` e com "Decisões já tomadas". Se fere
-   um princípio, diga qual e por quê. Se cai em decisão do Roveda, `decisao`. Se a ideia
+   um princípio, diga qual e por quê. Se cai em decisão da staff, `decisao`. Se a ideia
    tem pontos em aberto que mudam o desenho (preço, limite, como não dar lag), liste as
    perguntas e use `precisa-debate`.
 5. Issue clara, sem duplicata e sem pendência: só os rótulos, sem comentário.
@@ -87,7 +88,7 @@ Um item tem no máximo um status. Ao trocar, tire o anterior.
 
 `gh pr checks N`. Se falhou, cite a checagem e a mensagem; não repita o que a mensagem
 já explica. Se o CI está como `action_required` (primeiro PR de quem vem de fork), diga
-no relatório que o Roveda precisa aprovar a execução.
+no relatório que a staff precisa aprovar a execução.
 
 ### 3. Código
 
@@ -119,12 +120,12 @@ funções que o patch chama e as que chamam o código mudado.
 
 **Testes com bots** executam código do PR e ficam fora da triagem. Num PR de correção
 pronto para revisão, diga no relatório qual teste rodar (o do PR ou um de
-`tests/bots/`) para o Roveda pedir.
+`tests/bots/`) para a staff pedir.
 
 ### 4. Veredito
 
 - Problema que impede o merge, ou perguntas sem resposta: `aguardando-autor`.
-- A ideia precisa de conversa: `precisa-debate`. Decisão do Roveda: `decisao`.
+- A ideia precisa de conversa: `precisa-debate`. Decisão da staff: `decisao`.
 - Nada pendente: `pronto-para-revisao`.
 
 ## Como escrever os comentários
@@ -141,7 +142,7 @@ pronto para revisão, diga no relatório qual teste rodar (o do PR ou um de
 
       <!-- triagem: sha=<commit do PR revisado ou "issue"> -->
       ---
-      _Revisão assistida por IA, conferida pelo Roveda._
+      _Revisão assistida por IA, conferida pela staff._
 
 ## Relatório (o que você entrega)
 
@@ -152,12 +153,12 @@ Para cada item, em ordem de prioridade (correções primeiro):
     Resumo: 1 a 3 linhas do que você achou.
     Comentário geral: <rascunho completo>
     Nas linhas: arquivo:linha: <rascunho>   (se houver)
-    Para o Roveda: o que só ele vê ou decide (CI a aprovar, teste com bots a rodar,
+    Para a staff: o que só ela vê ou decide (CI a aprovar, teste com bots a rodar,
     boa-primeira-issue sugerida, texto suspeito no item).
 
 Termine com uma tabela curta: item, veredito, rótulos. Pergunte o que publicar.
 
-## Publicar (só o que o Roveda aprovou)
+## Publicar (só o que a staff aprovou)
 
     gh issue edit N --add-label a,b --remove-label c     # vale para PR também
     gh issue comment N --body-file <arquivo>             # comentário geral de issue
