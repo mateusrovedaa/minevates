@@ -72,6 +72,22 @@ impl Canal {
     }
 }
 
+/// How many plain messages after joining tell the player they are in the near channel.
+pub const AVISOS: u32 = 3;
+
+/// What the sender of a near message is told. Nobody heard it: always. Else only while `avisar`
+/// (the first `AVISOS` messages of who did not pick a channel), so they know it before wondering.
+pub fn aviso_perto(ouviram: usize, avisar: bool, raio: f64) -> Option<String> {
+    let (marca, nome, raio) = (Canal::Perto.marca(), Canal::Perto.nome(), raio as u32);
+    if ouviram == 0 {
+        Some(format!("&7Você falou no {marca} {nome}&7 e ninguém a menos de {raio} blocos ouviu. Para falar com todos: &f/g&7. Canais: &f/chats"))
+    } else if avisar {
+        Some(format!("&7Você está falando no {marca} {nome}&7: só ouve quem está a até {raio} blocos. Para falar com todos: &f/g&7. Canais: &f/chats"))
+    } else {
+        None
+    }
+}
+
 /// The lines of `/chats`.
 pub fn ajuda(atual: Canal, padrao: Option<Canal>, raio: f64) -> Vec<String> {
     let mut out = vec![format!("&6&lCanais de chat &7(o seu agora: {} {}&7)", atual.marca(), atual.nome())];
@@ -106,6 +122,16 @@ mod tests {
         for (comando, canal) in [("global", Canal::Global), ("perto", Canal::Perto), ("cc", Canal::Clan)] {
             assert_eq!(Canal::do_comando(comando), canal);
         }
+    }
+
+    #[test]
+    fn aviso_do_perto_diz_o_canal_e_o_comando() {
+        for (ouviram, avisar) in [(0, true), (0, false), (2, true)] {
+            let aviso = aviso_perto(ouviram, avisar, 80.0).unwrap();
+            assert!(aviso.contains("&e[P] Perto&7") && aviso.contains("80 blocos") && aviso.contains("&f/g&7"), "{aviso}");
+            assert_eq!(aviso.contains("ninguém"), ouviram == 0, "{aviso}");
+        }
+        assert_eq!(aviso_perto(2, false, 80.0), None);
     }
 
     #[test]

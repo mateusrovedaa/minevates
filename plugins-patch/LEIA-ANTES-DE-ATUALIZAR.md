@@ -121,6 +121,8 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   (`/g`, `/global`), `[P]` Perto (`/p`, `/perto`; mesmo mundo, até `local-chat-radius` blocos,
   padrão 100) e `[C]` Clan (`/cc`). O comando sozinho troca o canal em que o jogador fala, até
   ele sair; com mensagem, envia só aquela. `/chats` explica os canais. Todos recebem os três.
+  Nas 3 primeiras mensagens no Perto depois de entrar, quem não escolheu canal é avisado de que
+  está no Perto e do `/g`; quando ninguém ouve, o aviso sai sempre.
   `default-channel` no `config.toml` do `basics` é o canal de quem entra: `"perto"` (o nosso) ou
   `"global"`; vazio (o padrão) deixa o chat normal global e sem `[G]`, como antes.
   O `/cc` saiu do `clans` e é do `basics`, que pede ao `clans` a linha pronta e os membros
@@ -170,7 +172,7 @@ não tem cor de tag.
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
 - `basics-0.10.1-minevates.wasm`
-  sha256 `03b07b645ac9985631a85ba63f506b9fe164349a5ec42eed67b76f3463d4a7f5`
+  sha256 `50982591f9eb532f5c7962b58f532c86e08a5453c74739c422786a3cea5b0624`
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `8ea2f5296251850404e7d407a8dcfd249ed4ae31afffbfc2a881226a5f30ba24`
 - `claims-0.10.1-minevates.wasm`

@@ -8,7 +8,7 @@ use pumpkin_plugin_api::player::Player;
 use pumpkin_plugin_api::text::TextComponent;
 use pumpkin_plugin_api::{ItemStack, Server};
 
-use crate::canal::Canal;
+use crate::canal::{self, Canal};
 use crate::lang::{fmt, text};
 use crate::plugin::{
     Afk, Rtp, State, TP_GAP, dyn_perm, find_player, key, loc_of, now_secs, on_off, perm, player_perm, teleport_now, uuid_of,
@@ -307,8 +307,14 @@ pub(crate) fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str
         r.send_system_message(chat_line(&format, &vars, message, colored), false);
     }
     if local {
-        if heard == 0 {
-            c::tell(p, &format!("&7Ninguém a menos de {} blocos ouviu. Para falar com todos: &f/g <mensagem>&7. Canais: &f/chats", st.cfg.local_chat_radius as u32));
+        // Who typed /p, or picked a channel, already knows where they are talking
+        let avisar = evento && !st.canais.contains_key(&k) && {
+            let n = st.avisos_perto.entry(k).or_insert(0);
+            *n = n.saturating_add(1);
+            *n <= canal::AVISOS
+        };
+        if let Some(aviso) = canal::aviso_perto(heard, avisar, st.cfg.local_chat_radius) {
+            c::tell(p, &aviso);
         }
         c::log_info(&format!("<perto> {real}: {message}"));
         let _ = c::ipc("blocklog", &serde_json::json!({ "kind": "chat", "name": real, "message": format!("[perto] {message}") }));

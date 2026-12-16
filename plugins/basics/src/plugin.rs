@@ -226,6 +226,8 @@ pub(crate) struct State {
     last_pvp: HashMap<String, (String, Instant)>,
     /// MINEVATES PATCH: channel each player picked with /g, /p or /cc, until they leave.
     pub canais: HashMap<String, Canal>,
+    /// MINEVATES PATCH: plain near messages since joining, of who did not pick a channel.
+    pub avisos_perto: HashMap<String, u32>,
     /// /mutechat: only staff may talk.
     pub chat_locked: bool,
     pub started: Instant,
@@ -1293,6 +1295,7 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
             st.tp_guard.insert(k.clone(), Instant::now());
             // Also when the leave was missed (state busy)
             st.canais.remove(&k);
+            st.avisos_perto.remove(&k);
             st.index_name(&k);
             st.save(&k);
             if god {
@@ -1327,6 +1330,7 @@ impl EventHandler<PlayerLeaveEvent> for OnLeave {
             st.tp_guard.remove(&k);
             st.reply.remove(&k);
             st.canais.remove(&k);
+            st.avisos_perto.remove(&k);
             st.burst.remove(&k);
             st.tpa_last.remove(&k);
             if let Some(d) = st.players.get_mut(&k) {
@@ -1658,6 +1662,7 @@ impl Plugin for Basics {
             combat: HashMap::new(),
             last_pvp: HashMap::new(),
             canais: HashMap::new(),
+            avisos_perto: HashMap::new(),
             chat_locked: false,
             started: Instant::now(),
             wins: HashMap::new(),
