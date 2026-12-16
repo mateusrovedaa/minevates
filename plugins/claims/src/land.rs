@@ -51,6 +51,9 @@ pub struct Config {
     /// Most animals of any kind within `breed-radius` blocks (0 = no limit).
     pub breed_max_total: u32,
     pub breed_radius: f64,
+    /// MINEVATES PATCH: no claim within this many blocks of 0,0 in the End (the main island with
+    /// the dragon fight and the exit portal). 0 = no limit.
+    pub end_island_radius: i32,
 }
 
 impl Default for Config {
@@ -77,6 +80,7 @@ impl Default for Config {
             breed_max_same: 40,
             breed_max_total: 80,
             breed_radius: 32.0,
+            end_island_radius: 0,
         }
     }
 }
@@ -94,6 +98,7 @@ impl Config {
         self.claim_tool = short(&self.claim_tool).to_lowercase();
         self.inspect_tool = short(&self.inspect_tool).to_lowercase();
         self.worlds = self.worlds.iter().map(|w| short(w).to_lowercase()).filter(|w| !w.is_empty()).collect();
+        self.end_island_radius = self.end_island_radius.clamp(0, 10_000);
         self
     }
 
@@ -103,6 +108,17 @@ impl Config {
 
     pub fn world_ok(&self, dim: &str) -> bool {
         self.worlds.is_empty() || self.worlds.iter().any(|w| w == short(dim))
+    }
+
+    /// MINEVATES PATCH: this rectangle (`x1, z1, x2, z2`) reaches the End's main island.
+    pub fn on_end_island(&self, dim: &str, rect: (i32, i32, i32, i32)) -> bool {
+        if self.end_island_radius <= 0 || short(dim) != "the_end" {
+            return false;
+        }
+        let (x1, z1, x2, z2) = rect;
+        let (nx, nz) = (i64::from(0.clamp(x1, x2)), i64::from(0.clamp(z1, z2)));
+        let r = i64::from(self.end_island_radius);
+        nx * nx + nz * nz <= r * r
     }
 }
 
@@ -174,6 +190,8 @@ pub enum Problem {
     Overlaps(String),
     NeedBlocks(i64),
     TooMany(u32),
+    /// MINEVATES PATCH: the End's main island (radius).
+    EndIsland(i32),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -231,6 +249,18 @@ impl Book {
         self.claims.iter().find(|c| c.distance(x, z) <= margin)
     }
 
+    /// MINEVATES PATCH: dimensions with a claim matching `keep` within `margin` blocks of this
+    /// column. For events that carry no world.
+    pub fn dims_near(&self, x: i32, z: i32, margin: i32, keep: impl Fn(&Claim) -> bool) -> Vec<String> {
+        let mut dims: Vec<String> = Vec::new();
+        for c in self.claims.iter().filter(|c| c.distance(x, z) <= margin && keep(c)) {
+            if !dims.contains(&c.dim) {
+                dims.push(c.dim.clone());
+            }
+        }
+        dims
+    }
+
     pub fn used(&self, owner: &str) -> i64 {
         self.claims.iter().filter(|c| c.owner == owner).map(Claim::area).sum()
     }
@@ -243,6 +273,9 @@ impl Book {
         let (x1, z1, x2, z2) = rect;
         if !cfg.world_ok(dim) {
             return Err(Problem::World);
+        }
+        if cfg.on_end_island(dim, rect) {
+            return Err(Problem::EndIsland(cfg.end_island_radius));
         }
         let (w, d) = (x2 - x1 + 1, z2 - z1 + 1);
         if w > MAX_SIDE || d > MAX_SIDE {
@@ -446,6 +479,29 @@ mod tests {
         let mut b = Book::default();
         b.create(cfg, "amy", "Amy", OW, (0, 0), (19, 19), 1000, 1).unwrap();
         b
+    }
+
+    #[test]
+    fn three_worlds() {
+        const NE: &str = "minecraft:the_nether";
+        const END: &str = "minecraft:the_end";
+        let cfg = Config { worlds: vec!["overworld".into(), "the_nether".into(), "the_end".into()], ..Config::default() }.cleaned();
+        let mut b = book_with(&cfg);
+        // Anywhere in the Nether and the End, the main island too unless the config keeps it free
+        assert!(b.create(&cfg, "bob", "Bob", NE, (0, 0), (19, 19), 9999, 1).is_ok());
+        assert!(b.create(&cfg, "bob", "Bob", END, (-10, -10), (10, 10), 9999, 1).is_ok());
+        let island = Config { end_island_radius: 200, ..cfg.clone() };
+        assert_eq!(b.create(&island, "cat", "Cat", END, (150, -10), (170, 10), 9999, 1), Err(Problem::EndIsland(200)));
+        assert_eq!(b.create(&island, "cat", "Cat", END, (-300, -300), (300, -150), 1 << 40, 1), Err(Problem::EndIsland(200)));
+        assert!(b.create(&island, "cat", "Cat", END, (150, 150), (170, 170), 9999, 1).is_ok());
+        // The rule is the End's only: same columns elsewhere are free
+        assert!(b.create(&island, "cat", "Cat", NE, (150, -10), (170, 10), 9999, 1).is_ok());
+        assert_eq!(b.at(NE, 5, 5).map(|c| c.owner.as_str()), Some("bob"));
+        assert_eq!(b.at(OW, 5, 5).map(|c| c.owner.as_str()), Some("amy"));
+        // Events without a world learn which dimensions have a claim there
+        assert_eq!(b.dims_near(5, 5, 0, |_| true), vec![OW.to_owned(), NE.to_owned(), END.to_owned()]);
+        assert_eq!(b.dims_near(15, 15, 0, |c| c.owner == "bob"), vec![NE.to_owned()]);
+        assert!(b.dims_near(100, 100, 6, |_| true).is_empty());
     }
 
     #[test]

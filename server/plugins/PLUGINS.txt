@@ -7,7 +7,7 @@ perms.wasm  11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac  mo
 skins.wasm  987ef39c9cce52cb014c00970de271435d86cdd25337982624293094eb5f3bee  modificado (traduzido)
 regions.wasm  a931766a6f406e252b20399fc3c43d63ab09d4da7755fef5b76e212827d6ab3f  modificado (traduzido)
 blocklog.wasm  8ea2f5296251850404e7d407a8dcfd249ed4ae31afffbfc2a881226a5f30ba24  modificado (traduzido)
-claims.wasm  c4385e74cf544b877cf01d5aaff5ff2d043c429c363415d3cf4c26157a89aa8c  modificado (traduzido)
+claims.wasm  62b8ac5c085a61c1446a9687e037963ae68c8d41a665149d6b74615a1af3a1f2  modificado (Nether e End)
 scripts.wasm  d11b6fbdb65b8058a4efba43811547ab643129461fb6b98e6063ba1b59484960  oficial
 graves.wasm  1687af84ad9c8c395f298f950b8a5a43beec0f82b4555584754b36364d3f9e8d  modificado (traduzido)
 rewards.wasm  6711ac04b65c51a459b159360f5c0f0a95d88fa424ee842b9316475efe7712cd  modificado (traduzido)

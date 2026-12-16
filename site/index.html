@@ -164,7 +164,7 @@ details.log li b{color:var(--ink)}
     <div class="card"><h3>PvP por escolha</h3><p><code>/pvp</code> liga ou desliga o seu PvP. Fora da arena, um golpe só pega se os dois estiverem com PvP ligado. Ao lado do nome, <b style="color:#ff5a5a">⚔</b> é PvP ligado e <b style="color:#55ff55">☮</b> é desligado. O combate é o do Minecraft normal.</p></div>
     <div class="card"><h3>Modo difícil</h3><p>Monstros batem mais forte, zumbis quebram portas e a fome pode matar. Ande armado e com comida.</p></div>
     <div class="card"><h3>Dormir</h3><p>Basta um terço de quem está no mundo normal dormir para a noite passar. O chat avisa quem deitou e quantos faltam.</p></div>
-    <div class="card"><h3>Só no mundo normal</h3><p>Terrenos e o <code>/rtp</code> funcionam apenas no mundo normal (Overworld). No Nether e no End não dá para proteger área.</p></div>
+    <div class="card"><h3>Terreno no Nether e no End</h3><p>Dá para criar Terreno nos três mundos. Cada Terreno protege só o mundo onde foi criado. No End, a ilha principal (200 blocos em volta de 0,0) é de todos e não aceita Terreno. O <code>/rtp</code> continua só no mundo normal.</p></div>
     <div class="card"><h3>Ranking</h3><p><code>/ranking</code> mostra o top 10 de horas jogadas, kills, mortes e blocos quebrados, e a sua posição. Kills contam só PvP.</p></div>
   </div>
   <p class="note">O servidor roda o Pumpkin, um servidor novo e experimental. Pode haver bugs e quedas de vez em quando. Achou um problema? Avise no grupo ou no Discord.</p>
@@ -212,7 +212,7 @@ details.log li b{color:var(--ink)}
   <h2>Como proteger seu terreno</h2>
   <div class="claim">
     <div>
-      <p>Dentro do seu terreno só você constrói, quebra e abre baús, e seus animais ficam protegidos. Não tem PvP, e explosões, fogo, água, lava e pistões vindos de fora não entram. Monstros continuam nascendo, então ilumine a base. Terreno só pode ser criado no mundo normal (Overworld).</p>
+      <p>Dentro do seu terreno só você constrói, quebra e abre baús, e seus animais ficam protegidos. Não tem PvP, e explosões, fogo, água, lava e pistões vindos de fora não entram. Monstros continuam nascendo, então ilumine a base. Terreno pode ser criado no mundo normal, no Nether e no End.</p>
       <h3>Jeito rápido</h3>
       <p>Pare no meio da sua base e digite <code>/claim</code>: protege 11×11 blocos em volta de você. Para uma área maior, informe o raio: <code>/claim 10</code> protege 21×21.</p>
       <h3>Com a pá de ouro</h3>
@@ -418,6 +418,14 @@ details.log li b{color:var(--ink)}
 <section class="band" id="novidades"><div class="wrap">
   <h2>Novidades</h2>
   <p>O que mudou no servidor, da atualização mais recente para a mais antiga. Clique para abrir. Os avisos saem também no canal de changelog do Discord. O número ao lado de um item (como <a href="https://github.com/mateusrovedaa/minevates/issues/44">#44</a>) leva à issue do GitHub onde ele foi pedido e discutido.</p>
+
+  <details class="log" open><summary>Próxima manutenção: Terreno no Nether e no End <span>atualização com reinício</span></summary><div>
+    <h4>Terrenos</h4>
+    <ul>
+      <li><b>Terreno no Nether e no End</b>: <code>/claim</code> e a pá de ouro funcionam nos três mundos. A ilha principal do End (200 blocos em volta de 0,0) fica livre para a luta com o dragão e o portal de saída.</li>
+      <li>Um Terreno num mundo não protege mais explosões e pistões em outro mundo nas mesmas coordenadas.</li>
+    </ul>
+  </div></details>
 
   <details class="log" open><summary>15/12, tarde: queda ao voltar e dupe na mesa <span>atualização com reinício</span></summary><div>
     <h4>Correções</h4>

@@ -13,5 +13,5 @@ command /terrenos:
 		send "&f6. &7Seus terrenos e blocos livres: &b/claimslist &7| Quem tem acesso: &b/trustlist"
 		send "&f7. &7Apagar o terreno onde voce esta: &b/abandonclaim"
 		send "&eVoce comeca com 2500 blocos de terreno e ganha 500 por hora jogada."
-		send "&7So funciona no mundo normal (nao no Nether nem no End)."
+		send "&7Funciona no mundo normal, no Nether e no End."
 		send "&7Mais ajuda: &bdati.dev.br/minevates"

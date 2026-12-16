@@ -16,6 +16,7 @@ use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLe
 use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA};
 use pumpkin_plugin_api::player::Player;
 use pumpkin_plugin_api::scheduler::SchedulerExt;
+use pumpkin_plugin_api::world::World;
 use pumpkin_plugin_api::{Context, Plugin, PluginMetadata, Server, register_plugin};
 
 use crate::land::{self, Book, Claim, Config, Ledger, Problem};
@@ -110,6 +111,11 @@ fn problem(th: bool, p: &Problem) -> String {
         Problem::Overlaps(who) => format!("&c{} {who}", tr(th, "ทับที่ดินของ", "Isso invade o Terreno de")),
         Problem::NeedBlocks(n) => format!("&c{} {n} {}", tr(th, "บล็อกจองไม่พอ ขาดอีก", "Blocos de Terreno insuficientes, faltam"), tr(th, "บล็อก", "blocos")),
         Problem::TooMany(n) => format!("&c{} {n} {}", tr(th, "จองได้ไม่เกิน", "No maximo"), tr(th, "ที่", "Terrenos por jogador")),
+        Problem::EndIsland(r) => format!(
+            "&c{} {r} {}",
+            tr(th, "จองที่ดินใกล้เกาะหลักของ End ไม่ได้ ภายใน", "A ilha principal do End e de todos: nada de Terreno a menos de"),
+            tr(th, "บล็อกจาก 0,0", "blocos de 0,0")
+        ),
     }
 }
 
@@ -136,8 +142,12 @@ fn show(st: &mut State, p: &Player, cl: &Claim) {
     let until = c::now_secs() + 20;
     let (corner, edge) = (st.corner_block, st.edge_block);
     let session = st.sessions.entry(key(p)).or_default();
+    // MINEVATES PATCH: the Nether's top block is its bedrock roof and the End floats; there the
+    // marks go on the ground near the player's height
+    let surface = land::short(&cl.dim) == "overworld";
+    let feet = p.get_position().1.floor() as i32;
     for (x, z, is_corner) in land::outline(cl) {
-        let y = world.get_top_block_y(x, z);
+        let y = if surface { world.get_top_block_y(x, z) } else { ground_near(&world, x, feet, z).unwrap_or(floor) };
         // An unloaded column reports the bottom of the world
         if y <= floor {
             continue;
@@ -145,6 +155,20 @@ fn show(st: &mut State, p: &Player, cl: &Claim) {
         p.send_block_change(BlockPos { x, y, z }, if is_corner { corner } else { edge });
         session.marks.push((x, y, z, until));
     }
+}
+
+/// MINEVATES PATCH: the highest solid block with air above it, a few blocks around this height.
+fn ground_near(world: &World, x: i32, feet: i32, z: i32) -> Option<i32> {
+    let air = |y: i32| world.get_block_state(BlockPos { x, y, z }).is_air;
+    let mut above = air(feet + 5);
+    for y in (feet - 12..=feet + 4).rev() {
+        let here = air(y);
+        if above && !here {
+            return Some(y);
+        }
+        above = here;
+    }
+    None
 }
 
 fn deny(p: &Player, th: bool, owner: &str) {
@@ -582,16 +606,46 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
     }
 }
 
-/// Explosions carry no world, so a claim at these columns in any dimension counts.
-fn blast_blocked(x: i32, z: i32) -> bool {
-    try_lock().as_ref().and_then(|g| g.as_ref()).is_some_and(|st| st.cfg.protect_explosions && st.book.claims.iter().any(|cl| !cl.explosions && cl.distance(x, z) <= 6))
+/// Dimensions whose world has this column's chunk loaded, out of `dims`.
+fn loaded_in(server: &Server, dims: &[String], x: i32, z: i32) -> Vec<World> {
+    server.get_all_worlds().into_iter().filter(|w| dims.contains(&w.get_dimension()) && w.get_chunk(x >> 4, z >> 4).is_some()).collect()
 }
+
+/// Explosions carry no world. MINEVATES PATCH: one can only go off where its chunk is loaded, so
+/// a claim counts only in a dimension with that chunk loaded (before: any dimension at all).
+/// When another dimension has that chunk loaded too, the exploding entity, if any and still
+/// there, says which; without it the claim is protected.
+fn blast_blocked(server: &Server, x: i32, z: i32, entity: Option<i32>) -> bool {
+    let dims = match try_lock().as_ref().and_then(|g| g.as_ref()) {
+        Some(st) if st.cfg.protect_explosions => st.book.dims_near(x, z, 6, |cl| !cl.explosions),
+        _ => return false,
+    };
+    if dims.is_empty() {
+        return false;
+    }
+    let claimed = loaded_in(server, &dims, x, z);
+    if claimed.is_empty() {
+        return false;
+    }
+    let others: Vec<World> = server.get_all_worlds().into_iter().filter(|w| !dims.contains(&w.get_dimension()) && w.get_chunk(x >> 4, z >> 4).is_some()).collect();
+    let Some(id) = entity.filter(|id| *id != 0 && !others.is_empty()) else { return true };
+    let has = |w: &World| w.get_entities().iter().any(|e| e.get_id() as i32 == id);
+    claimed.iter().any(has) || !others.iter().any(has)
+}
+
+/// MINEVATES PATCH: where the last entity explosion was let through, for the block explosion
+/// Pumpkin fires right after it at the same spot (that one carries no entity).
+static ALLOWED_BLAST: Mutex<Option<(i32, i32, i32)>> = Mutex::new(None);
 
 struct OnEntityExplode;
 impl EventHandler<EntityExplodeEvent> for OnEntityExplode {
-    fn handle(&self, _server: Server, mut e: Data<EntityExplodeEvent>) -> Data<EntityExplodeEvent> {
-        if blast_blocked(e.position.0.floor() as i32, e.position.2.floor() as i32) {
+    fn handle(&self, server: Server, mut e: Data<EntityExplodeEvent>) -> Data<EntityExplodeEvent> {
+        let at = (e.position.0.floor() as i32, e.position.1.floor() as i32, e.position.2.floor() as i32);
+        let blocked = blast_blocked(&server, at.0, at.2, Some(e.entity_id));
+        if blocked {
             e.cancelled = true;
+        } else if let Ok(mut last) = ALLOWED_BLAST.try_lock() {
+            *last = Some(at);
         }
         e
     }
@@ -599,8 +653,10 @@ impl EventHandler<EntityExplodeEvent> for OnEntityExplode {
 
 struct OnBlockExplode;
 impl EventHandler<BlockExplodeEvent> for OnBlockExplode {
-    fn handle(&self, _server: Server, mut e: Data<BlockExplodeEvent>) -> Data<BlockExplodeEvent> {
-        if blast_blocked(e.block_pos.x, e.block_pos.z) {
+    fn handle(&self, server: Server, mut e: Data<BlockExplodeEvent>) -> Data<BlockExplodeEvent> {
+        let at = (e.block_pos.x, e.block_pos.y, e.block_pos.z);
+        let allowed = ALLOWED_BLAST.try_lock().ok().and_then(|mut last| last.take()) == Some(at);
+        if !allowed && blast_blocked(&server, at.0, at.2, None) {
             e.cancelled = true;
         }
         e
@@ -638,16 +694,24 @@ impl EventHandler<BlockFromToEvent> for OnFlow {
 }
 
 /// A piston outside every claim but right beside one could push blocks into it.
-fn piston_blocked(x: i32, z: i32) -> bool {
-    try_lock().as_ref().and_then(|g| g.as_ref()).is_some_and(|st| {
-        st.cfg.protect_pistons && !st.book.claims.iter().any(|cl| cl.covers(x, z)) && st.book.near_any(x, z, 13).is_some()
-    })
+/// MINEVATES PATCH: the event carries no world, so it counts in a dimension only where that
+/// block really is a piston (before: a claim in any dimension at these columns counted).
+fn piston_blocked(server: &Server, pos: &BlockPos) -> bool {
+    let (x, z) = (pos.x, pos.z);
+    let dims = match try_lock().as_ref().and_then(|g| g.as_ref()) {
+        Some(st) if st.cfg.protect_pistons => st.book.dims_near(x, z, 13, |_| true).into_iter().filter(|d| st.book.at(d, x, z).is_none()).collect::<Vec<_>>(),
+        _ => return false,
+    };
+    if dims.is_empty() {
+        return false;
+    }
+    loaded_in(server, &dims, x, z).iter().any(|w| w.get_block(BlockPos { x, y: pos.y, z }).name.contains("piston"))
 }
 
 struct OnPistonOut;
 impl EventHandler<BlockPistonExtendEvent> for OnPistonOut {
-    fn handle(&self, _server: Server, mut e: Data<BlockPistonExtendEvent>) -> Data<BlockPistonExtendEvent> {
-        if piston_blocked(e.block_pos.x, e.block_pos.z) {
+    fn handle(&self, server: Server, mut e: Data<BlockPistonExtendEvent>) -> Data<BlockPistonExtendEvent> {
+        if piston_blocked(&server, &e.block_pos) {
             e.cancelled = true;
         }
         e
@@ -656,8 +720,8 @@ impl EventHandler<BlockPistonExtendEvent> for OnPistonOut {
 
 struct OnPistonIn;
 impl EventHandler<BlockPistonRetractEvent> for OnPistonIn {
-    fn handle(&self, _server: Server, mut e: Data<BlockPistonRetractEvent>) -> Data<BlockPistonRetractEvent> {
-        if piston_blocked(e.block_pos.x, e.block_pos.z) {
+    fn handle(&self, server: Server, mut e: Data<BlockPistonRetractEvent>) -> Data<BlockPistonRetractEvent> {
+        if piston_blocked(&server, &e.block_pos) {
             e.cancelled = true;
         }
         e
