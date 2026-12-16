@@ -1,5 +1,5 @@
 #!/bin/bash
-# Golem de farm de ferro com piso de agua (patch 0041). Tres aldeoes que dormiram ha pouco veem um
+# Golem de farm de ferro com piso de agua (patch 0042). Tres aldeoes que dormiram ha pouco veem um
 # zumbi, entram em panico e chamam um iron golem. O chao inteiro do cercado tem uma camada de
 # agua, como nas farms de ferro: no jogo oficial o golem nasce com agua nos pes. Antes o Pumpkin
 # recusava agua no bloco dos pes e o golem nunca nascia.

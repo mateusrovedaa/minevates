@@ -28,17 +28,31 @@ composteira: o jogo oficial só pede a borda do topo do bloco de baixo (issue #4
 jogador põe agachado, senão abre a janela dele. Testes: `tests/bots/wither.sh` e
 `tests/bots/trilho-funil.sh`.
 
-O binário de 15/12/2026 com os patches 0001 a 0036, 0040 e 0041 tem sha256
-`1dfa64afda0f9870b87d8b33608e621fa4193ce0ba98b4b077b283ff797bf8a1` (no painel como `pumpkin.novo`,
-espera reinício). 0041 `/perfil` (console, op 4; issue #81): tempo médio e máximo de cada fase do
+O binário de 15/12/2026 com os patches 0001 a 0036, 0040, 0041 e 0042 tem sha256
+`84cc445c5476adb8b6b8abb982f8bb974abbb814f827ffda3dd03a50aa161cce` (no painel no reinício da noite
+de 15/12). O 0041 ganhou o relatório completo: tempo por tipo de entidade e block entity, chunks
+mais caros com o jogador mais perto, ticks de entidade mais lentos com posição, o que força as
+entidades em série (montados, minecarts, alcance global) com posição, spawn natural contra o
+limite do mundo e o de cada jogador, e o pior tick da janela. `/perfil` grava o relatório em
+`logs/perfil/` e uma linha em `logs/perfil/resumo.csv`; `/perfil ver` mostra sem zerar; `/perfil
+auto <min>` grava sozinho (10 min ao ligar, 0 desliga). Tick de mundo acima de 250 ms vai para o
+log com as fases. 0042 o iron golem nasce com uma camada de água nos pés, como no jogo oficial
+(`IronGolem.checkSpawnObstruction` olha o bloco dos pés sem o fluido; PR #90, issue #88). O
+Pumpkin recusava água nos três blocos, então farm de ferro com piso de água corrente nunca
+recebia golem. Os dois blocos acima dos pés continuam sem poder ter água. Teste de unidade no
+patch (`golem_spawns_in_one_layer_of_water_but_not_under_it`) e `tests/bots/golem-agua.sh`.
+
+O binário de 15/12/2026 com os patches 0001 a 0036, 0040 e 0041 (a primeira versão do `/perfil`)
+tem sha256 `1dfa64afda0f9870b87d8b33608e621fa4193ce0ba98b4b077b283ff797bf8a1`, no painel do
+reinício das 22h28 de 15/12 até o da noite. 0041 `/perfil` (console, op 4; issue #81): tempo médio e máximo de cada fase do
 tick por mundo desde o `/perfil` anterior (pacotes, chunks ativos, chunks com block ticks, fluidos,
 random ticks, clima e spawn natural, jogadores, entidades, rastreio, block entities, carregar
 chunks), as contagens (entidades, chunks ativos e carregados, block entities, ticks agendados), as
 entidades por tipo e o motivo de as entidades rodarem em série. Custa umas dezenas de locks sem
 disputa por tick. Ler pelo `tools/painel.py console perfil`. Teste: `tests/bots/perfil.sh`.
 
-O binário de 15/12/2026 com os patches 0001 a 0036 e 0040, no painel desde o reinício do fim da
-tarde de 15/12, tem sha256 `51cea6d71808da3f9ee81b44ee6f00d44740bf47a51d510ec58d667baa1086cb`
+O binário de 15/12/2026 com os patches 0001 a 0036 e 0040, no painel do reinício do fim da
+tarde de 15/12 até as 22h28, tem sha256 `51cea6d71808da3f9ee81b44ee6f00d44740bf47a51d510ec58d667baa1086cb`
 (0037 a 0039 ainda estão em revisão, nos PRs #62, #63 e #64).
 0036 a barra de evento não derruba mais quem sai e volta (issue #58). O Pumpkin
 guardava o jogador na lista da barra depois que ele saía; na volta não mandava a barra de novo,
@@ -53,13 +67,6 @@ item depois de gastar os ingredientes, e o Q seguinte dropava outro sem gastar n
 ficava dropando sem parar. Agora o resultado é refeito logo depois de gastar os ingredientes,
 como no jogo oficial (`CraftingMenu.slotsChanged`): o Ctrl+Q dropa só o que os ingredientes dão.
 Sem chave de configuração, porque é correção de bug. Teste: `tests/bots/mesa-ctrl-q.sh`.
-
-Ainda não está no painel: 0041 o iron golem nasce com uma camada de água nos pés, como no jogo
-oficial (`IronGolem.checkSpawnObstruction` olha o bloco dos pés sem o fluido). O Pumpkin recusava
-água nos três blocos, então farm de ferro com piso de água corrente (o desenho comum) nunca
-recebia golem. Os dois blocos acima dos pés continuam sem poder ter água. Sem chave de
-configuração, porque é correção de bug. Teste de unidade no patch
-(`golem_spawns_in_one_layer_of_water_but_not_under_it`) e teste com bots: `tests/bots/golem-agua.sh`.
 
 O binário de 13/12/2026 com os patches 0001 a 0032 tem sha256
 `a884a44041d896a0e94df6f2c8c40bcac85497201cc59d0acad231e6030f3f6d`: 0031 o limite de spawn natural conta só os
