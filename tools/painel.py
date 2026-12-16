@@ -214,7 +214,7 @@ def estado():
     return api("GET", "/resources")["attributes"]["current_state"]
 
 
-def reiniciar(mesmo_com_jogadores=False):
+def reiniciar(mesmo_com_jogadores=False, matar_se_travar=False):
     if estado() == "running":
         n = jogadores_online()
         if n and not mesmo_com_jogadores:
@@ -228,7 +228,16 @@ def reiniciar(mesmo_com_jogadores=False):
             if estado() == "offline":
                 break
         else:
-            sys.exit("O servidor nao desligou em 3 min (o stop as vezes trava). Use Kill no painel e rode de novo.")
+            if not matar_se_travar:
+                sys.exit("O servidor nao desligou em 3 min (o stop as vezes trava). Use Kill no painel ou rode com --matar-se-travar.")
+            print("O stop travou por 3 min; mandando kill")
+            api("POST", "/power", {"signal": "kill"})
+            for _ in range(20):
+                time.sleep(3)
+                if estado() == "offline":
+                    break
+            else:
+                sys.exit("Nem o kill desligou: veja o painel")
         print("Desligado")
     api("POST", "/power", {"signal": "start"})
     for _ in range(60):
@@ -307,7 +316,7 @@ def main():
     s = sub.add_parser("instalar"); s.add_argument("destino", nargs="+")
     s = sub.add_parser("voltar"); s.add_argument("destino")
     s = sub.add_parser("baixar"); s.add_argument("origem"); s.add_argument("arquivo")
-    s = sub.add_parser("reiniciar"); s.add_argument("--mesmo-com-jogadores", action="store_true")
+    s = sub.add_parser("reiniciar"); s.add_argument("--mesmo-com-jogadores", action="store_true"); s.add_argument("--matar-se-travar", action="store_true")
     s = sub.add_parser("deploy"); s.add_argument("pares", nargs="+", metavar="ARQUIVO=DESTINO"); s.add_argument("--reiniciar", action="store_true")
     s = sub.add_parser("console"); s.add_argument("comandos", nargs="+"); s.add_argument("--esperar", type=float, default=5)
     s = sub.add_parser("backup"); s.add_argument("--pasta", default="~/Minevates-backups"); s.add_argument("--manter", type=int, default=4)
@@ -324,7 +333,7 @@ def main():
     elif a.cmd == "voltar":
         voltar(a.destino)
     elif a.cmd == "reiniciar":
-        reiniciar(a.mesmo_com_jogadores)
+        reiniciar(a.mesmo_com_jogadores, a.matar_se_travar)
     elif a.cmd == "deploy":
         pares = [x.split("=", 1) for x in a.pares]
         if any(len(x) != 2 for x in pares):

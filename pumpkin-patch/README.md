@@ -28,9 +28,23 @@ composteira: o jogo oficial só pede a borda do topo do bloco de baixo (issue #4
 jogador põe agachado, senão abre a janela dele. Testes: `tests/bots/wither.sh` e
 `tests/bots/trilho-funil.sh`.
 
+O binário de 16/12/2026 com os patches 0001 a 0036 e 0040 a 0045 tem sha256
+`491af749de0f2b8c3d45519392fafb6aaa0efe2d7d1151de17b4d5d5e083cd08`, no painel desde o reinício
+da madrugada de 16/12 (rodada 1 da issue #81, contra o lag da farm de ferro). 0045 mudança de
+bloco que outro mob ou um jogador faz (abrir um portão, uma porta) só marca os mobs cujo caminho
+passa perto; a busca de caminho roda no próximo tick de cada um, e não dentro do clique. Antes, um
+clique num portão em cima da farm rodava na hora a busca de todos os aldeões em pânico, e o
+servidor parou 6 vezes por até 11 s em 16/12. O limite do jogo oficial (uma busca a cada 20
+ticks por mob) continua. 0043 no Hard o zumbi pode chamar reforço, que nasce a até 40 blocos: o
+Pumpkin tratava isso como alcance global e rodava todas as entidades do mundo numa thread só;
+agora a ilha do zumbi tem 40 blocos. 0044 mob montado (zumbi no barco, aldeão no carrinho) roda
+junto com o veículo na ilha dele, em vez de forçar o mundo todo em série. Testes de unidade nos
+patches e `tests/bots/farm-real.sh` (mundo real da farm baixado do servidor, fora do repo) e
+`tests/bots/ferro-perf.sh` (farm de 4 pods montada pelo teste).
+
 O binário de 15/12/2026 com os patches 0001 a 0036, 0040, 0041 e 0042 tem sha256
-`84cc445c5476adb8b6b8abb982f8bb974abbb814f827ffda3dd03a50aa161cce` (no painel no reinício da noite
-de 15/12). O 0041 ganhou o relatório completo: tempo por tipo de entidade e block entity, chunks
+`84cc445c5476adb8b6b8abb982f8bb974abbb814f827ffda3dd03a50aa161cce` (no painel das 23h50 de 15/12
+até a madrugada de 16/12). O 0041 ganhou o relatório completo: tempo por tipo de entidade e block entity, chunks
 mais caros com o jogador mais perto, ticks de entidade mais lentos com posição, o que força as
 entidades em série (montados, minecarts, alcance global) com posição, spawn natural contra o
 limite do mundo e o de cada jogador, e o pior tick da janela. `/perfil` grava o relatório em

@@ -1,0 +1,64 @@
+From 9d4bf750290db28dcd92f4ccbf84abae16c946a2 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Wed, 16 Dec 2026 00:03:43 -0300
+Subject: [PATCH 45/45] minevates: defer navigation invalidation from block
+ updates
+
+---
+ crates/pumpkin-core/src/entity/mob/mod.rs | 33 ++++++++++++++++++++++-
+ 1 file changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/crates/pumpkin-core/src/entity/mob/mod.rs b/crates/pumpkin-core/src/entity/mob/mod.rs
+index 345d95b6..ddeb893b 100644
+--- a/crates/pumpkin-core/src/entity/mob/mod.rs
++++ b/crates/pumpkin-core/src/entity/mob/mod.rs
+@@ -510,7 +510,10 @@ impl MobEntity {
+     ) {
+         self.pending_navigation_updates
+             .push((position, world, sequence));
+-        self.process_navigation_updates();
++        // MINEVATES PATCH: this is reached from block updates while packets are
++        // being processed.  Rebuilding an unreachable villager route here turns
++        // one gate click into N synchronous A* searches; consume the queued
++        // invalidation at the mob's next AI step instead.
+     }
+ 
+     pub(crate) fn process_navigation_updates(&self) {
+@@ -4220,6 +4223,34 @@ mod navigation_update_tests {
+         Ok(())
+     }
+ 
++    // MINEVATES PATCH: a block change made outside the mob's own AI step (a player's click,
++    // another mob's door) only queues the route check; the A* runs at the mob's next AI step.
++    #[tokio::test]
++    async fn block_notifications_wait_for_the_mobs_own_ai_step() -> TestResult {
++        let folder = tempfile::tempdir()?;
++        let world = world(&folder);
++        let mob = mob(world.clone());
++        let sequence = world
++            .navigation_change_sequence
++            .fetch_add(1, Ordering::AcqRel)
++            + 1;
++        mob.on_navigation_block_changed(BlockPos::new(4, 64, 0), world.uuid, sequence);
++        let index = || {
++            mob.navigator
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .get_path()
++                .map(Path::get_next_node_index)
++        };
++        let before = index();
++        mob.process_navigation_updates();
++        let after = index();
++        world.level.shutdown().await;
++        assert_eq!(before, Some(1));
++        assert_eq!(after, Some(0));
++        Ok(())
++    }
++
+     #[tokio::test]
+     async fn explicit_routes_supersede_older_notifications_including_equal_routes() -> TestResult {
+         let folder = tempfile::tempdir()?;
+-- 
+2.55.0
+
