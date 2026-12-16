@@ -151,24 +151,50 @@ def status(_a=None):
         print(f"Jogadores online: {jogadores_online()}")
 
 
+def enviar(caminho, pasta, nome):
+    """Upload de um arquivo local para PASTA/NOME no painel."""
+    url = api("GET", "/files/upload")["attributes"]["url"] + "&directory=" + urllib.parse.quote(pasta)
+    limite = "----minevates" + uuid.uuid4().hex
+    with open(caminho, "rb") as f:
+        conteudo = f.read()
+    corpo = (f"--{limite}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{nome}\"\r\n"
+             f"Content-Type: application/octet-stream\r\n\r\n").encode() + conteudo + f"\r\n--{limite}--\r\n".encode()
+    req = urllib.request.Request(url, data=corpo, method="POST", headers={
+        "Content-Type": f"multipart/form-data; boundary={limite}", "User-Agent": UA})
+    inicio = time.time()
+    with urllib.request.urlopen(req, timeout=1800):
+        pass
+    print(f"  enviado {nome}: {len(conteudo) / 1e6:.1f} MB em {time.time() - inicio:.0f} s")
+
+
 def subir(arquivo, destino):
     pasta, nome = dividir(destino)
     novo = nome + ".novo"
     local = sha256_arquivo(arquivo)
-    url = api("GET", "/files/upload")["attributes"]["url"] + "&directory=" + urllib.parse.quote(pasta)
-    limite = "----minevates" + uuid.uuid4().hex
-    with open(arquivo, "rb") as f:
-        conteudo = f.read()
-    corpo = (f"--{limite}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{novo}\"\r\n"
-             f"Content-Type: application/octet-stream\r\n\r\n").encode() + conteudo + f"\r\n--{limite}--\r\n".encode()
-    req = urllib.request.Request(url, data=corpo, method="POST", headers={
-        "Content-Type": f"multipart/form-data; boundary={limite}", "User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=900):
-        pass
-    remoto = sha256_remoto(f"{pasta}/{novo}")
-    if remoto != local:
-        sys.exit(f"ERRO: {pasta}/{novo} chegou diferente ({remoto[:12]} != {local[:12]})")
-    print(f"{pasta.rstrip('/')}/{novo}: {len(conteudo)} bytes, sha256 {local[:16]}... conferido")
+    tamanho = os.path.getsize(arquivo)
+    if tamanho < 10_000_000:
+        enviar(arquivo, pasta, novo)
+        remoto = sha256_remoto(f"{pasta}/{novo}")
+        if remoto != local:
+            sys.exit(f"ERRO: {pasta}/{novo} chegou diferente ({remoto[:12]} != {local[:12]})")
+        print(f"{pasta.rstrip('/')}/{novo}: {tamanho} bytes, sha256 {local[:16]}... conferido")
+        return
+    # Arquivo grande (o binario, 120 MB): vai como .tar.gz (~3x menor) e o painel descompacta.
+    # O gzip confere a integridade ao descompactar; aqui conferimos o tamanho (o sha exigiria
+    # baixar tudo de volta).
+    import tarfile
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        tgz = os.path.join(tmp, novo + ".tar.gz")
+        with tarfile.open(tgz, "w:gz") as tar:
+            tar.add(arquivo, arcname=novo)
+        enviar(tgz, pasta, novo + ".tar.gz")
+    api("POST", "/files/decompress", {"root": pasta, "file": novo + ".tar.gz"})
+    api("POST", "/files/delete", {"root": pasta, "files": [novo + ".tar.gz"]})
+    remoto = arquivos(pasta).get(novo, {}).get("size")
+    if remoto != tamanho:
+        sys.exit(f"ERRO: {pasta}/{novo} descompactado com {remoto} bytes, esperado {tamanho}")
+    print(f"{pasta.rstrip('/')}/{novo}: {tamanho} bytes (sha256 local {local[:16]}...), tamanho conferido")
 
 
 def instalar(destino):
