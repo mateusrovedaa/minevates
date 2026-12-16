@@ -1,37 +1,45 @@
-From ba4f9062a69bc7915adad27fca06e5eec4af52f7 Mon Sep 17 00:00:00 2001
+From c38c3c5dc68a09b568fb0c683d09d60426b4d02f Mon Sep 17 00:00:00 2001
 From: Mateus Roveda <mateus@roveeb.com>
 Date: Tue, 15 Dec 2026 22:19:58 -0300
-Subject: [PATCH] minevates: /perfil shows the time of each tick phase, per
- world, since the previous /perfil
+Subject: [PATCH] minevates: /perfil shows where the tick time goes, with
+ automatic reports
 
 Each world adds its phase times (packets, active chunks, environment, chunks with block,
 fluid and random ticks, weather and natural spawning, players, entities, entity tracker,
-block entities, chunk loading) and counts once per tick; the server adds datapacks,
-plugins and player data. /perfil (console, op 4) shows the averages and maxima since the
-last call, the entity types per world, and why entities ticked serially (an entity with
-global reach, a plugin listening to an entity tick event, minecarts or riders, or a
-dominant island). A few uncontended locks per tick: negligible next to a 50 ms tick.
+block entities, chunk loading) and counts once per tick; every entity and block entity
+tick adds its time by type and chunk, and the slowest entity ticks are kept with their
+position. The server adds datapacks, plugins and player data.
+
+/perfil (console, op 4) shows a summary and writes the full report to logs/perfil/ (and a
+line to logs/perfil/resumo.csv); /perfil ver shows it without starting over; /perfil auto
+<min> sets the automatic report (10 min at startup, 0 = off). The report has phases,
+entity and block entity types by time, the costliest chunks with the nearest player,
+entity time around each player, natural spawning counts against the world and per-player
+caps, what forces entities to tick serially (riders, minecarts, global-reach mobs, with
+positions) and the slowest tick of the window. A world tick over 250 ms is logged with
+its phases. A few hundred uncontended locks per tick: well under 1 ms.
 ---
  .../pumpkin-core/src/command/commands/mod.rs  |   2 +
- .../src/command/commands/perfil.rs            |  59 ++++++
+ .../src/command/commands/perfil.rs            | 414 ++++++++++++++++++
  crates/pumpkin-core/src/lib.rs                |   1 +
- crates/pumpkin-core/src/perfil.rs             | 190 ++++++++++++++++++
+ crates/pumpkin-core/src/perfil.rs             | 331 ++++++++++++++
  crates/pumpkin-core/src/server/mod.rs         |  11 +
- crates/pumpkin-core/src/server/ticker.rs      |   9 +
- crates/pumpkin-core/src/world/mod.rs          |  82 +++++++-
- 7 files changed, 352 insertions(+), 2 deletions(-)
+ crates/pumpkin-core/src/server/ticker.rs      |  13 +
+ crates/pumpkin-core/src/world/mod.rs          | 113 ++++-
+ .../pumpkin-core/src/world/natural_spawner.rs |  17 +
+ 8 files changed, 900 insertions(+), 2 deletions(-)
  create mode 100644 crates/pumpkin-core/src/command/commands/perfil.rs
  create mode 100644 crates/pumpkin-core/src/perfil.rs
 
 diff --git a/crates/pumpkin-core/src/command/commands/mod.rs b/crates/pumpkin-core/src/command/commands/mod.rs
-index 4bbcc468..f2147ad1 100644
+index 4bbcc468..b96df54a 100644
 --- a/crates/pumpkin-core/src/command/commands/mod.rs
 +++ b/crates/pumpkin-core/src/command/commands/mod.rs
 @@ -89,6 +89,7 @@ mod test;
  mod tick;
  mod time;
  mod title;
-+mod perfil;
++pub mod perfil;
  mod tps;
  mod transfer;
  mod trigger;
@@ -45,48 +53,397 @@ index 4bbcc468..f2147ad1 100644
      defaultgamemode::register(&mut dispatcher, registry);
 diff --git a/crates/pumpkin-core/src/command/commands/perfil.rs b/crates/pumpkin-core/src/command/commands/perfil.rs
 new file mode 100644
-index 00000000..2aa5d6d1
+index 00000000..ebcf3637
 --- /dev/null
 +++ b/crates/pumpkin-core/src/command/commands/perfil.rs
-@@ -0,0 +1,59 @@
-+//! MINEVATES PATCH: `/perfil` shows where the tick time went since the previous `/perfil`
-+//! (see `crate::perfil`) and the most numerous entity types in each world.
+@@ -0,0 +1,414 @@
++//! MINEVATES PATCH: `/perfil`: where the tick time went, to decide what to optimize.
++//!
++//! `/perfil`            summary in the console, full report in `logs/perfil/`, starts over
++//! `/perfil ver`        the same summary without starting over (the automatic window goes on)
++//! `/perfil auto <min>` automatic report every <min> minutes (0 = off; 10 at startup)
++//!
++//! Each report also adds a line to `logs/perfil/resumo.csv`, to follow the trend over days.
++
++use std::fmt::Write as _;
++use std::sync::Arc;
++use std::sync::atomic::Ordering;
 +
 +use pumpkin_util::PermissionLvl;
 +use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 +use pumpkin_util::text::TextComponent;
 +use rustc_hash::FxHashMap;
 +
-+use crate::command::argument_builder::{ArgumentBuilder, command};
++use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
++use crate::command::argument_types::core::integer::IntegerArgumentType;
 +use crate::command::context::command_context::CommandContext;
 +use crate::command::node::dispatcher::CommandDispatcher;
 +use crate::command::node::{CommandExecutor, CommandExecutorResult};
++use crate::perfil::{self, Alvo, Perfil};
++use crate::server::Server;
 +
-+const DESCRIPTION: &str = "Shows the time of each tick phase since the last /perfil.";
++const DESCRIPTION: &str = "Shows where the tick time went (phases, entity types, chunks, players).";
 +const PERMISSION: &str = "pumpkin:command.perfil";
++const PASTA: &str = "logs/perfil";
 +
-+struct PerfilExecutor;
++/// Players in one world: name, block position.
++fn jogadores(server: &Server) -> FxHashMap<&'static str, Vec<(String, (f64, f64, f64))>> {
++    let mut m: FxHashMap<&'static str, Vec<_>> = FxHashMap::default();
++    for world in server.worlds.load().iter() {
++        for p in world.players.load().iter() {
++            let pos = p.position();
++            m.entry(world.dimension.minecraft_name).or_default().push((p.gameprofile.name.clone(), (pos.x, pos.y, pos.z)));
++        }
++    }
++    m
++}
++
++fn mais_perto(js: Option<&Vec<(String, (f64, f64, f64))>>, x: f64, z: f64) -> String {
++    js.and_then(|js| {
++        js.iter()
++            .map(|(n, p)| (n, ((p.0 - x).powi(2) + (p.2 - z).powi(2)).sqrt()))
++            .min_by(|a, b| a.1.total_cmp(&b.1))
++            .map(|(n, d)| format!("{n} a {d:.0} blocos"))
++    })
++    .unwrap_or_else(|| "nenhum jogador".to_string())
++}
++
++/// What forces this world's entities to tick serially right now, with positions.
++fn motivos_serie(server: &Server, mundo: &str, limite: usize) -> Vec<String> {
++    let Some(world) = server.worlds.load().iter().find(|w| w.dimension.minecraft_name == mundo).cloned() else {
++        return Vec::new();
++    };
++    let mut grupos: Vec<(String, Vec<String>)> = Vec::new();
++    let mut add = |chave: String, pos: String| match grupos.iter_mut().find(|(c, _)| *c == chave) {
++        Some((_, v)) => v.push(pos),
++        None => grupos.push((chave, vec![pos])),
++    };
++    for e in world.entities.load().iter() {
++        let base = e.get_entity();
++        let p = base.pos.load();
++        let pos = format!("{:.0} {:.0} {:.0}", p.x, p.y, p.z);
++        let tipo = base.entity_type.resource_name;
++        if let Some(v) = base.get_vehicle() {
++            add(format!("montado: {tipo} em {}", v.get_entity().entity_type.resource_name), pos.clone());
++        }
++        if base.entity_type == &pumpkin_data::entity::EntityType::MINECART {
++            add(format!("minecart comum: {tipo}"), pos.clone());
++        }
++        if e.get_mob().is_some_and(crate::entity::mob::Mob::has_global_tick_reach) {
++            add(format!("alcance global: {tipo}"), pos);
++        }
++    }
++    grupos.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
++    grupos
++        .into_iter()
++        .map(|(c, v)| {
++            let mostra: Vec<_> = v.iter().take(limite).cloned().collect();
++            let resto = if v.len() > limite { format!(" (+{})", v.len() - limite) } else { String::new() };
++            format!("  {c} x{}: {}{resto}", v.len(), mostra.join(" | "))
++        })
++        .collect()
++}
++
++/// Report lines; `completo` = the file version (longer lists).
++fn relatorio(server: &Server, p: &Perfil, completo: bool) -> Vec<String> {
++    let n = |curto: usize, longo: usize| if completo { longo } else { curto };
++    let js = jogadores(server);
++    let online: usize = js.values().map(Vec::len).sum();
++    let mut l = vec![format!(
++        "Perfil dos últimos {:.0} s, {online} jogador(es), TPS {:.1}, MSPT {:.1} ms (média por tick, máx entre parênteses)",
++        p.desde.elapsed().as_secs_f64(),
++        server.get_tps().min(f64::from(server.basic_config.tps)),
++        server.get_mspt()
++    )];
++    let mut alvos: Vec<&Alvo> = p.alvos.iter().collect();
++    // The server first, then the worlds by cost
++    alvos.sort_by_key(|a| (a.nome != "servidor", std::cmp::Reverse(a.fases.iter().map(|f| f.soma_ns).max().unwrap_or(0))));
++    for a in alvos {
++        if !perfil::ativo(a) {
++            if completo && a.ticks > 0 {
++                l.push(format!("== {} ({} ticks): menos de 0.05 ms por fase", a.nome, a.ticks));
++            }
++            continue;
++        }
++        l.push(format!("== {} ({} ticks)", a.nome, a.ticks));
++        l.extend(perfil::linhas_fases(a, n(8, 40)));
++        if a.nome == "servidor" {
++            continue;
++        }
++        if let Some(c) = perfil::linha_contagens(a) {
++            l.push(c);
++        }
++        for (nome, texto) in &a.notas {
++            l.push(format!("  {nome}: {texto}"));
++        }
++        if let Some((_, texto)) = &a.pior_tick {
++            l.push(format!("  pior tick: {texto}"));
++        }
++        if !a.entidades.is_empty() {
++            l.push("  -- entidades por tipo (tempo total)".into());
++            l.extend(perfil::linhas_tipos(&a.entidades, a.ticks, n(8, 30)));
++        }
++        let quentes = perfil::chunks_caros(&a.chunks_entidades, n(5, 15));
++        if !quentes.is_empty() {
++            l.push("  -- chunks com entidades mais caras".into());
++            for ((cx, cz), s) in quentes {
++                let (x, z) = (f64::from(cx * 16 + 8), f64::from(cz * 16 + 8));
++                l.push(format!(
++                    "  chunk {cx} {cz} (x {x:.0} z {z:.0}): {:.2} ms/tick, {:.1} entidades por tick, perto de {}",
++                    perfil::ms(s.ns, a.ticks),
++                    s.vezes as f64 / a.ticks.max(1) as f64,
++                    mais_perto(js.get(a.nome.as_str()), x, z)
++                ));
++            }
++        }
++        if !a.entidades_lentas.is_empty() {
++            l.push("  -- ticks de entidade mais lentos".into());
++            for e in a.entidades_lentas.iter().take(n(5, 15)) {
++                l.push(format!("  {:.1} ms  {} em {} {} {}", e.ns as f64 / 1e6, e.tipo, e.pos.0, e.pos.1, e.pos.2));
++            }
++        }
++        let serie = motivos_serie(server, &a.nome, n(3, 10));
++        if !serie.is_empty() {
++            l.push("  -- o que força entidades em série agora".into());
++            l.extend(serie.into_iter().take(n(6, 30)));
++        }
++        if !a.block_entities.is_empty() {
++            l.push("  -- block entities por tipo".into());
++            l.extend(perfil::linhas_tipos(&a.block_entities, a.ticks, n(5, 20)));
++            if completo {
++                for ((cx, cz), s) in perfil::chunks_caros(&a.chunks_block_entities, 10) {
++                    l.push(format!(
++                        "  chunk {cx} {cz} (x {} z {}): {:.2} ms/tick, {:.1} block entities por tick",
++                        cx * 16 + 8,
++                        cz * 16 + 8,
++                        perfil::ms(s.ns, a.ticks),
++                        s.vezes as f64 / a.ticks.max(1) as f64
++                    ));
++                }
++            }
++        }
++    }
++    l.extend(linhas_spawn(server));
++    // Who carries the load: entity time in the chunks each player keeps ticking
++    let sim = i32::from(server.advanced_config.networking.java.simulation_distance.get());
++    let mut linhas_j = Vec::new();
++    for a in &p.alvos {
++        for (nome, (x, y, z)) in js.get(a.nome.as_str()).into_iter().flatten() {
++            let (pcx, pcz) = ((*x as i32) >> 4, (*z as i32) >> 4);
++            let (mut ns, mut vezes) = (0u64, 0u64);
++            for ((cx, cz), s) in &a.chunks_entidades {
++                if (cx - pcx).abs() <= sim && (cz - pcz).abs() <= sim {
++                    ns += s.ns;
++                    vezes += s.vezes;
++                }
++            }
++            linhas_j.push((
++                ns,
++                format!(
++                    "  {nome} em {} {x:.0} {y:.0} {z:.0}: {:.2} ms/tick de entidades em volta ({:.0} entidades por tick)",
++                    a.nome,
++                    perfil::ms(ns, a.ticks),
++                    vezes as f64 / a.ticks.max(1) as f64
++                ),
++            ));
++        }
++    }
++    if !linhas_j.is_empty() {
++        linhas_j.sort_by_key(|(ns, _)| std::cmp::Reverse(*ns));
++        l.push("== jogadores (entidades nos chunks que cada um mantém ativos; áreas que se cruzam contam para os dois)".into());
++        l.extend(linhas_j.into_iter().map(|(_, t)| t));
++    }
++    let mut tipos: FxHashMap<&'static str, usize> = FxHashMap::default();
++    for world in server.worlds.load().iter() {
++        tipos.clear();
++        for entity in world.entities.load().iter() {
++            *tipos.entry(entity.get_entity().entity_type.resource_name).or_default() += 1;
++        }
++        let mut v: Vec<_> = tipos.iter().collect();
++        v.sort_by_key(|(nome, q)| (std::cmp::Reverse(**q), **nome));
++        let top: Vec<String> = v.iter().take(n(12, 40)).map(|(nome, q)| format!("{nome} {q}")).collect();
++        l.push(format!(
++            "Entidades na memória em {}: {}",
++            world.dimension.minecraft_name,
++            if top.is_empty() { "nenhuma".to_string() } else { top.join(", ") }
++        ));
++    }
++    l
++}
++
++/// Natural spawning: per world, mobs counted against each category's cap, and each player's
++/// local cap (vanilla rule: a category stops near a player whose area already holds the max).
++fn linhas_spawn(server: &Server) -> Vec<String> {
++    use pumpkin_data::entity::MobCategory;
++    const CATS: [(&MobCategory, &str); 7] = [
++        (&MobCategory::MONSTER, "monstros"),
++        (&MobCategory::CREATURE, "animais"),
++        (&MobCategory::AMBIENT, "morcegos"),
++        (&MobCategory::WATER_CREATURE, "aquaticos"),
++        (&MobCategory::WATER_AMBIENT, "peixes"),
++        (&MobCategory::UNDERGROUND_WATER_CREATURE, "aquaticos de caverna"),
++        (&MobCategory::AXOLOTLS, "axolotes"),
++    ];
++    let mut l = Vec::new();
++    for world in server.worlds.load().iter() {
++        let players = world.players.load();
++        if players.is_empty() {
++            continue;
++        }
++        let (chunks, global, locais) = world.spawn_state.load().minevates_contagens();
++        let partes: Vec<String> = CATS
++            .iter()
++            .map(|(c, nome)| format!("{nome} {}/{}", global[c.id], c.max * chunks / (17 * 17)))
++            .collect();
++        l.push(format!(
++            "== spawn natural em {} ({chunks} chunks de spawn): contam/limite do mundo: {}",
++            world.dimension.minecraft_name,
++            partes.join(", ")
++        ));
++        for (id, conta) in locais {
++            let nome = players
++                .iter()
++                .find(|p| p.entity_id() == id)
++                .map_or_else(|| format!("jogador {id}"), |p| p.gameprofile.name.clone());
++            let partes: Vec<String> = CATS
++                .iter()
++                .take(3)
++                .map(|(c, n)| {
++                    let cheio = if conta[c.id] >= c.max { " CHEIO" } else { "" };
++                    format!("{n} {}/{}{cheio}", conta[c.id], c.max)
++                })
++                .collect();
++            l.push(format!("  perto de {nome}: {}", partes.join(", ")));
++        }
++    }
++    l
++}
++
++fn csv(server: &Server, p: &Perfil, quando: &str) -> String {
++    let fase = |a: Option<&Alvo>, nome: &str| {
++        a.and_then(|a| a.fases.iter().find(|f| f.nome == nome).map(|f| perfil::ms(f.soma_ns, a.ticks))).unwrap_or(0.0)
++    };
++    let conta = |a: Option<&Alvo>, nome: &str| {
++        a.and_then(|a| a.contagens.iter().find(|c| c.nome == nome).map(|c| c.soma as f64 / c.vezes.max(1) as f64)).unwrap_or(0.0)
++    };
++    let mundo = |nome: &str| p.alvos.iter().find(|a| a.nome == nome);
++    let ow = mundo("minecraft:overworld");
++    let caro = ow
++        .and_then(|a| a.entidades.iter().max_by_key(|(_, s)| s.ns).map(|(t, s)| (*t, perfil::ms(s.ns, a.ticks))))
++        .unwrap_or(("", 0.0));
++    let online: usize = server.worlds.load().iter().map(|w| w.players.load().len()).sum();
++    format!(
++        "{quando},{online},{:.1},{:.1},{:.0},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.0},{:.0},{:.0},{:.0},{:.2},{:.2},{},{:.2}\n",
++        server.get_tps().min(f64::from(server.basic_config.tps)),
++        server.get_mspt(),
++        p.desde.elapsed().as_secs_f64(),
++        fase(mundo("servidor"), "TOTAL do tick"),
++        fase(ow, "TOTAL do mundo"),
++        fase(ow, "entidades"),
++        fase(ow, "chunks (total)"),
++        fase(ow, "pacotes"),
++        fase(ow, "block entities"),
++        conta(ow, "entidades"),
++        conta(ow, "entidades ativas"),
++        conta(ow, "chunks ativos"),
++        conta(ow, "chunks carregados"),
++        fase(mundo("minecraft:the_nether"), "TOTAL do mundo"),
++        fase(mundo("minecraft:the_end"), "TOTAL do mundo"),
++        caro.0,
++        caro.1
++    )
++}
++
++const CSV_CABECALHO: &str = "data_hora,jogadores,tps,mspt,janela_s,tick_ms,overworld_ms,entidades_ms,chunks_ms,pacotes_ms,block_entities_ms,entidades,entidades_ativas,chunks_ativos,chunks_carregados,nether_ms,end_ms,tipo_mais_caro,tipo_mais_caro_ms\n";
++
++/// Brasília time (UTC-3, no daylight saving time).
++fn agora() -> time::OffsetDateTime {
++    time::OffsetDateTime::now_utc().to_offset(time::UtcOffset::from_hms(-3, 0, 0).unwrap_or(time::UtcOffset::UTC))
++}
++
++/// Writes the full report and the CSV line off the tick thread; returns the file path.
++fn gravar(server: &Server, p: &Perfil) -> String {
++    let t = agora();
++    let nome = format!(
++        "{PASTA}/{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.txt",
++        t.year(),
++        u8::from(t.month()),
++        t.day(),
++        t.hour(),
++        t.minute(),
++        t.second()
++    );
++    let quando = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.year(), u8::from(t.month()), t.day(), t.hour(), t.minute(), t.second());
++    let mut texto = String::new();
++    let _ = writeln!(texto, "{quando}");
++    for linha in relatorio(server, p, true) {
++        let _ = writeln!(texto, "{linha}");
++    }
++    let linha_csv = csv(server, p, &quando);
++    let arquivo = nome.clone();
++    std::thread::spawn(move || {
++        use std::io::Write as _;
++        if let Err(e) = std::fs::create_dir_all(PASTA).and_then(|()| std::fs::write(&arquivo, texto)) {
++            tracing::warn!("[perfil] não gravei {arquivo}: {e}");
++            return;
++        }
++        let csv = format!("{PASTA}/resumo.csv");
++        let novo = !std::path::Path::new(&csv).exists();
++        let r = std::fs::OpenOptions::new().create(true).append(true).open(&csv).and_then(|mut f| {
++            if novo {
++                f.write_all(CSV_CABECALHO.as_bytes())?;
++            }
++            f.write_all(linha_csv.as_bytes())
++        });
++        if let Err(e) = r {
++            tracing::warn!("[perfil] não gravei {csv}: {e}");
++        }
++    });
++    nome
++}
++
++/// Called by the ticker when `/perfil auto` minutes went by.
++pub fn relatorio_automatico(server: &Arc<Server>) {
++    if let Some(p) = perfil::tirar() {
++        let arquivo = gravar(server, &p);
++        tracing::info!("[perfil] relatório automático em {arquivo}");
++    }
++}
++
++#[derive(Clone, Copy)]
++enum Modo {
++    Relatorio,
++    Ver,
++    Auto,
++}
++
++struct PerfilExecutor(Modo);
 +
 +impl CommandExecutor for PerfilExecutor {
 +    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
 +        let server = context.source.server();
-+        let mut linhas = match crate::perfil::tirar() {
-+            Some(p) => crate::perfil::relatorio(&p),
-+            None => vec!["Sem dados ainda.".to_string()],
-+        };
-+        for world in server.worlds.load().iter() {
-+            let mut tipos: FxHashMap<&'static str, usize> = FxHashMap::default();
-+            for entity in world.entities.load().iter() {
-+                *tipos.entry(entity.get_entity().entity_type.resource_name).or_default() += 1;
++        let mut linhas = Vec::new();
++        match self.0 {
++            Modo::Auto => {
++                let minutos = IntegerArgumentType::get(context, "minutos")?;
++                perfil::AUTO_MINUTOS.store(u64::try_from(minutos).unwrap_or(0), Ordering::Relaxed);
++                linhas.push(if minutos == 0 {
++                    "Relatório automático desligado.".to_string()
++                } else {
++                    format!("Relatório automático a cada {minutos} min em {PASTA}/.")
++                });
 +            }
-+            let mut tipos: Vec<_> = tipos.into_iter().collect();
-+            tipos.sort_by_key(|(nome, n)| (std::cmp::Reverse(*n), *nome));
-+            let top: Vec<String> = tipos.iter().take(12).map(|(nome, n)| format!("{nome} {n}")).collect();
-+            linhas.push(format!(
-+                "Entidades em {}: {}",
-+                world.dimension.minecraft_name,
-+                if top.is_empty() { "nenhuma".to_string() } else { top.join(", ") }
-+            ));
++            Modo::Ver => match perfil::espiar() {
++                Some(p) => linhas = relatorio(server, &p, false),
++                None => linhas.push("Sem dados ainda.".into()),
++            },
++            Modo::Relatorio => match perfil::tirar() {
++                Some(p) => {
++                    linhas = relatorio(server, &p, false);
++                    linhas.push(format!("Relatório completo em {} (e uma linha em {PASTA}/resumo.csv).", gravar(server, &p)));
++                }
++                None => linhas.push("Sem dados ainda.".into()),
++            },
 +        }
 +        for linha in linhas {
 +            context.source.send_message(TextComponent::text(linha));
@@ -105,7 +462,13 @@ index 00000000..2aa5d6d1
 +    dispatcher.register(
 +        command("perfil", DESCRIPTION)
 +            .requires(PERMISSION)
-+            .executes(PerfilExecutor),
++            .executes(PerfilExecutor(Modo::Relatorio))
++            .then(literal("ver").executes(PerfilExecutor(Modo::Ver)))
++            .then(
++                literal("auto").then(
++                    argument("minutos", IntegerArgumentType::new(0, 1440)).executes(PerfilExecutor(Modo::Auto)),
++                ),
++            ),
 +    );
 +}
 diff --git a/crates/pumpkin-core/src/lib.rs b/crates/pumpkin-core/src/lib.rs
@@ -122,18 +485,23 @@ index 1d4aff99..13152d17 100644
  pub mod telemetry;
 diff --git a/crates/pumpkin-core/src/perfil.rs b/crates/pumpkin-core/src/perfil.rs
 new file mode 100644
-index 00000000..83c4318a
+index 00000000..b9c78665
 --- /dev/null
 +++ b/crates/pumpkin-core/src/perfil.rs
-@@ -0,0 +1,190 @@
-+//! MINEVATES PATCH: time spent in each phase of the tick, for `/perfil`.
+@@ -0,0 +1,331 @@
++//! MINEVATES PATCH: where the tick time goes, for `/perfil` and the automatic reports.
 +//!
-+//! Each world (and the server, as "servidor") adds its phase times and counts once per tick;
-+//! `/perfil` shows the averages since the previous `/perfil` and starts over. One uncontended
-+//! lock per measurement, a few dozen per tick: negligible next to a 50 ms tick.
++//! Each world (and the server, as "servidor") adds its phase times and counts once per tick,
++//! every entity tick and block entity tick adds its time by type and chunk, and the slowest
++//! ones are kept with their position. `/perfil` and the automatic report (every few minutes,
++//! see `crate::command::commands::perfil`) take what was gathered and start over.
++//! One uncontended lock per measurement: a few hundred per tick, well under 1 ms.
 +
 +use std::sync::Mutex;
++use std::sync::atomic::{AtomicU64, Ordering};
 +use std::time::{Duration, Instant};
++
++use rustc_hash::FxHashMap;
 +
 +#[derive(Default, Clone)]
 +pub struct Fase {
@@ -151,14 +519,59 @@ index 00000000..83c4318a
 +    pub vezes: u64,
 +}
 +
++/// Time of one kind of thing (an entity type, a chunk…) over the window.
++#[derive(Default, Clone, Copy)]
++pub struct Soma {
++    pub ns: u64,
++    /// Ticks of that thing (an entity ticked 20 times counts 20).
++    pub vezes: u64,
++    pub max_ns: u64,
++}
++
++impl Soma {
++    fn add(&mut self, ns: u64) {
++        self.ns += ns;
++        self.vezes += 1;
++        self.max_ns = self.max_ns.max(ns);
++    }
++}
++
++/// One slow entity tick, kept with where it happened.
++#[derive(Clone)]
++pub struct Lento {
++    pub ns: u64,
++    pub tipo: &'static str,
++    pub pos: (i32, i32, i32),
++}
++
++const LENTOS: usize = 15;
++
 +#[derive(Default, Clone)]
 +pub struct Alvo {
 +    pub nome: String,
-+    /// Last free-text note per key (e.g. which entity types forced a serial tick).
-+    pub notas: Vec<(&'static str, String)>,
 +    pub ticks: u64,
 +    pub fases: Vec<Fase>,
 +    pub contagens: Vec<Contagem>,
++    /// Last free-text note per key (e.g. which entity types forced a serial tick).
++    pub notas: Vec<(&'static str, String)>,
++    pub entidades: FxHashMap<&'static str, Soma>,
++    pub chunks_entidades: FxHashMap<(i32, i32), Soma>,
++    pub entidades_lentas: Vec<Lento>,
++    pub block_entities: FxHashMap<&'static str, Soma>,
++    pub chunks_block_entities: FxHashMap<(i32, i32), Soma>,
++    /// Slowest tick of the window and its phases.
++    pub pior_tick: Option<(u64, String)>,
++}
++
++impl Alvo {
++    fn guardar_lento(&mut self, l: Lento) {
++        let lista = &mut self.entidades_lentas;
++        if lista.len() < LENTOS || lista.last().is_some_and(|x| x.ns < l.ns) {
++            let i = lista.partition_point(|x| x.ns >= l.ns);
++            lista.insert(i, l);
++            lista.truncate(LENTOS);
++        }
++    }
 +}
 +
 +pub struct Perfil {
@@ -167,6 +580,9 @@ index 00000000..83c4318a
 +}
 +
 +static PERFIL: Mutex<Option<Perfil>> = Mutex::new(None);
++
++/// Minutes between automatic reports (0 = off). Changed by `/perfil auto`.
++pub static AUTO_MINUTOS: AtomicU64 = AtomicU64::new(10);
 +
 +fn com<R>(alvo: &str, f: impl FnOnce(&mut Alvo) -> R) -> R {
 +    let mut guard = PERFIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -223,9 +639,47 @@ index 00000000..83c4318a
 +    });
 +}
 +
++/// One entity tick: its type, chunk, block position and time.
++pub fn entidade(alvo: &str, tipo: &'static str, chunk: (i32, i32), pos: (i32, i32, i32), d: Duration) {
++    let ns = d.as_nanos() as u64;
++    com(alvo, |a| {
++        a.entidades.entry(tipo).or_default().add(ns);
++        a.chunks_entidades.entry(chunk).or_default().add(ns);
++        a.guardar_lento(Lento { ns, tipo, pos });
++    });
++}
++
++/// One block entity tick.
++pub fn block_entity(alvo: &str, tipo: &'static str, pos: (i32, i32, i32), d: Duration) {
++    let ns = d.as_nanos() as u64;
++    com(alvo, |a| {
++        a.block_entities.entry(tipo).or_default().add(ns);
++        a.chunks_block_entities.entry((pos.0 >> 4, pos.2 >> 4)).or_default().add(ns);
++    });
++}
++
++/// The world tick took `ns`; keeps `texto` (its phases) if it is the slowest of the window.
++pub fn tick_do_mundo(alvo: &str, ns: u64, texto: impl FnOnce() -> String) {
++    com(alvo, |a| {
++        if a.pior_tick.as_ref().is_none_or(|(pior, _)| ns > *pior) {
++            a.pior_tick = Some((ns, texto()));
++        }
++    });
++}
++
 +/// One tick of `alvo` is over.
 +pub fn fim_tick(alvo: &str) {
 +    com(alvo, |a| a.ticks += 1);
++}
++
++/// Whether the automatic report is due (the window is older than `AUTO_MINUTOS`).
++pub fn relatorio_vencido() -> bool {
++    let minutos = AUTO_MINUTOS.load(Ordering::Relaxed);
++    if minutos == 0 {
++        return false;
++    }
++    let guard = PERFIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    guard.as_ref().is_some_and(|p| p.desde.elapsed() >= Duration::from_secs(minutos * 60))
 +}
 +
 +/// Times a phase: `let _m = perfil::Medida::new(nome, "fase");` records when dropped.
@@ -247,49 +701,82 @@ index 00000000..83c4318a
 +    }
 +}
 +
++/// A copy of what was gathered so far, without starting over.
++pub fn espiar() -> Option<Perfil> {
++    let guard = PERFIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    guard.as_ref().map(|p| Perfil { desde: p.desde, alvos: p.alvos.clone() })
++}
++
 +/// Takes what was gathered since the last call and starts over.
 +pub fn tirar() -> Option<Perfil> {
 +    let mut guard = PERFIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 +    guard.replace(Perfil { desde: Instant::now(), alvos: Vec::new() })
 +}
 +
-+/// Text lines of a report (plain, so the console and the chat show the same thing).
 +#[must_use]
-+pub fn relatorio(p: &Perfil) -> Vec<String> {
-+    let mut linhas = vec![format!("Perfil dos últimos {:.0} s (média por tick, máx entre parênteses):", p.desde.elapsed().as_secs_f64())];
-+    for a in &p.alvos {
-+        // A world nobody is in costs microseconds: one line is enough
-+        if a.ticks == 0 || a.fases.iter().all(|f| (f.soma_ns as f64 / a.ticks as f64) < 5_000.0) {
-+            if a.ticks > 0 {
-+                linhas.push(format!("== {} ({} ticks): menos de 0.01 ms por fase", a.nome, a.ticks));
-+            }
-+            continue;
-+        }
-+        let t = a.ticks as f64;
-+        linhas.push(format!("== {} ({} ticks)", a.nome, a.ticks));
-+        let mut fases = a.fases.clone();
-+        fases.sort_by_key(|f| std::cmp::Reverse(f.soma_ns));
-+        for f in fases.iter().filter(|f| f.soma_ns as f64 / t >= 5_000.0) {
-+            linhas.push(format!(
-+                "  {:<22} {:>7.2} ms  ({:.1})",
-+                f.nome,
-+                f.soma_ns as f64 / t / 1e6,
-+                f.max_ns as f64 / 1e6
-+            ));
-+        }
-+        if !a.contagens.is_empty() {
-+            let partes: Vec<String> = a
-+                .contagens
-+                .iter()
-+                .map(|c| format!("{} {:.0} ({})", c.nome, c.soma as f64 / c.vezes.max(1) as f64, c.max))
-+                .collect();
-+            linhas.push(format!("  contagens: {}", partes.join(", ")));
-+        }
-+        for (nome, texto) in &a.notas {
-+            linhas.push(format!("  {nome}: {texto}"));
-+        }
-+    }
-+    linhas
++pub fn ms(ns: u64, ticks: u64) -> f64 {
++    ns as f64 / ticks.max(1) as f64 / 1e6
++}
++
++/// Whether a world did anything worth a section (an empty world costs microseconds).
++#[must_use]
++pub fn ativo(a: &Alvo) -> bool {
++    a.ticks > 0 && a.fases.iter().any(|f| ms(f.soma_ns, a.ticks) >= 0.05)
++}
++
++/// Phase lines of one world or the server: average and maximum per tick.
++#[must_use]
++pub fn linhas_fases(a: &Alvo, limite: usize) -> Vec<String> {
++    let mut fases = a.fases.clone();
++    fases.sort_by_key(|f| std::cmp::Reverse(f.soma_ns));
++    fases
++        .iter()
++        .filter(|f| ms(f.soma_ns, a.ticks) >= 0.005)
++        .take(limite)
++        .map(|f| format!("  {:<26} {:>7.2} ms  (máx {:.1})", f.nome, ms(f.soma_ns, a.ticks), f.max_ns as f64 / 1e6))
++        .collect()
++}
++
++/// Count line: average and maximum per tick.
++#[must_use]
++pub fn linha_contagens(a: &Alvo) -> Option<String> {
++    (!a.contagens.is_empty()).then(|| {
++        let partes: Vec<String> = a
++            .contagens
++            .iter()
++            .map(|c| format!("{} {:.0} (máx {})", c.nome, c.soma as f64 / c.vezes.max(1) as f64, c.max))
++            .collect();
++        format!("  contagens: {}", partes.join(", "))
++    })
++}
++
++/// Types by total time: type, average number ticked per tick, ms per tick, µs each.
++#[must_use]
++pub fn linhas_tipos(somas: &FxHashMap<&'static str, Soma>, ticks: u64, limite: usize) -> Vec<String> {
++    let mut v: Vec<_> = somas.iter().collect();
++    v.sort_by_key(|(_, s)| std::cmp::Reverse(s.ns));
++    v.into_iter()
++        .take(limite)
++        .map(|(tipo, s)| {
++            format!(
++                "  {:<26} {:>6.1} por tick  {:>7.2} ms/tick  {:>7.1} µs cada  (máx {:.0} µs)",
++                tipo,
++                s.vezes as f64 / ticks.max(1) as f64,
++                ms(s.ns, ticks),
++                s.ns as f64 / s.vezes.max(1) as f64 / 1e3,
++                s.max_ns as f64 / 1e3
++            )
++        })
++        .collect()
++}
++
++/// The chunks that cost the most, by total time.
++#[must_use]
++pub fn chunks_caros(somas: &FxHashMap<(i32, i32), Soma>, limite: usize) -> Vec<((i32, i32), Soma)> {
++    let mut v: Vec<_> = somas.iter().map(|(c, s)| (*c, *s)).collect();
++    v.sort_by_key(|(_, s)| std::cmp::Reverse(s.ns));
++    v.truncate(limite);
++    v
 +}
 +
 +#[cfg(test)]
@@ -302,6 +789,8 @@ index 00000000..83c4318a
 +        for _ in 0..4 {
 +            tempo("teste", "entidades", Duration::from_millis(10));
 +            conta("teste", "entidades", 100);
++            entidade("teste", "minecraft:villager", (1, 2), (20, 64, 40), Duration::from_micros(300));
++            entidade("teste", "minecraft:cow", (1, 2), (21, 64, 40), Duration::from_micros(10));
 +            fim_tick("teste");
 +        }
 +        tempo("teste", "entidades", Duration::from_millis(30));
@@ -310,10 +799,25 @@ index 00000000..83c4318a
 +        assert_eq!(a.ticks, 4);
 +        assert_eq!(a.fases[0].soma_ns, 70_000_000);
 +        assert_eq!(a.fases[0].max_ns, 30_000_000);
-+        let texto = relatorio(&p).join("\n");
-+        assert!(texto.contains("17.50 ms"), "{texto}");
-+        assert!(texto.contains("entidades 100 (100)"), "{texto}");
++        assert!(linhas_fases(a, 10)[0].contains("17.50 ms"));
++        assert!(linha_contagens(a).unwrap().contains("entidades 100 (máx 100)"));
++        let tipos = linhas_tipos(&a.entidades, a.ticks, 10);
++        assert!(tipos[0].contains("minecraft:villager") && tipos[0].contains("0.30 ms/tick") && tipos[0].contains("300.0 µs"), "{tipos:?}");
++        assert_eq!(chunks_caros(&a.chunks_entidades, 5)[0].0, (1, 2));
++        assert_eq!(a.entidades_lentas[0].tipo, "minecraft:villager");
++        assert_eq!(a.entidades_lentas.len(), 8);
 +        assert!(tirar().unwrap().alvos.is_empty());
++    }
++
++    #[test]
++    fn guarda_so_as_mais_lentas() {
++        let mut a = Alvo::default();
++        for i in 0..40u64 {
++            a.guardar_lento(Lento { ns: i, tipo: "x", pos: (0, 0, 0) });
++        }
++        assert_eq!(a.entidades_lentas.len(), LENTOS);
++        assert_eq!(a.entidades_lentas[0].ns, 39);
++        assert_eq!(a.entidades_lentas[LENTOS - 1].ns, 39 - LENTOS as u64 + 1);
 +    }
 +}
 diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
@@ -367,7 +871,7 @@ index 6079c3c2..41338743 100644
      }
  
 diff --git a/crates/pumpkin-core/src/server/ticker.rs b/crates/pumpkin-core/src/server/ticker.rs
-index 5331136b..c99d6ecd 100644
+index 5331136b..8b7bec1e 100644
 --- a/crates/pumpkin-core/src/server/ticker.rs
 +++ b/crates/pumpkin-core/src/server/ticker.rs
 @@ -86,6 +86,8 @@ impl Ticker {
@@ -379,7 +883,7 @@ index 5331136b..c99d6ecd 100644
                  server
                      .plugin_manager
                      .fire_blocking(server, ServerTickStartEvent::new(tick_number));
-@@ -113,7 +115,14 @@ impl Ticker {
+@@ -113,7 +115,18 @@ impl Ticker {
              let tick_duration_nanos = elapsed_nanos(base) - tick_start_nanos;
  
              let tick_number = server.tick_count.load(Ordering::Relaxed);
@@ -389,16 +893,39 @@ index 5331136b..c99d6ecd 100644
 +                std::time::Duration::from_nanos(tick_duration_nanos.max(0) as u64),
 +            );
 +            crate::perfil::fim_tick("servidor");
++            // MINEVATES PATCH: automatic report every `/perfil auto` minutes
++            if crate::perfil::relatorio_vencido() {
++                crate::command::commands::perfil::relatorio_automatico(server);
++            }
              if server.plugin_manager.has_handlers::<ServerTickEndEvent>() {
 +                let _m = crate::perfil::Medida::new("servidor", "plugins (fim do tick)");
                  server.plugin_manager.fire_blocking(
                      server,
                      ServerTickEndEvent::new(tick_number, tick_duration_nanos),
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
-index 7710f6e7..fa9eba1c 100644
+index 7710f6e7..eacac73a 100644
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -2031,11 +2031,15 @@ impl World {
+@@ -225,7 +225,18 @@ fn tick_entity(entity: &dyn EntityBase, server: &Server) {
+     if base.has_vehicle() {
+         base.velocity.store(Vector3::default());
+     }
++    // MINEVATES PATCH: time of every entity tick by type, chunk and position, for `/perfil`
++    let inicio = std::time::Instant::now();
+     entity.tick(entity, server);
++    let chunk = base.chunk_pos.load();
++    let pos = base.pos.load();
++    crate::perfil::entidade(
++        base.world.load().dimension.minecraft_name,
++        base.entity_type.resource_name,
++        (chunk.x, chunk.y),
++        (pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32),
++        inicio.elapsed(),
++    );
+ }
+ 
+ fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &Server) {
+@@ -2031,11 +2042,15 @@ impl World {
      #[expect(clippy::too_many_lines)]
      pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
          let start = std::time::Instant::now();
@@ -414,7 +941,7 @@ index 7710f6e7..fa9eba1c 100644
          // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
          // tick advances time and runs scheduled ticks, and so before any player ticks.
          let t_packets = std::time::Instant::now();
-@@ -2043,8 +2047,14 @@ impl World {
+@@ -2043,8 +2058,14 @@ impl World {
              player.process_inbound_packets();
          });
          let packet_elapsed = t_packets.elapsed();
@@ -429,7 +956,7 @@ index 7710f6e7..fa9eba1c 100644
          {
              let _raids_tick = self
                  .raids_tick_lock
-@@ -2071,9 +2081,11 @@ impl World {
+@@ -2071,9 +2092,11 @@ impl World {
              }
          }
  
@@ -441,7 +968,7 @@ index 7710f6e7..fa9eba1c 100644
  
          let players = self.players.load();
          let player_count = players.len();
-@@ -2095,8 +2107,11 @@ impl World {
+@@ -2095,8 +2118,11 @@ impl World {
              touch_entities(self, player);
          }
          let player_elapsed = t_players.elapsed();
@@ -453,7 +980,7 @@ index 7710f6e7..fa9eba1c 100644
  
          let entities_to_tick = self.entities.load();
          let entity_count = entities_to_tick.len();
-@@ -2143,8 +2158,12 @@ impl World {
+@@ -2143,8 +2169,12 @@ impl World {
          // Entities that can affect each other tick in list order; separate islands run in
          // parallel.
          let islands_config = &server.advanced_config.world.entity_islands;
@@ -467,7 +994,7 @@ index 7710f6e7..fa9eba1c 100644
              && self
                  .island_schedule
                  .lock()
-@@ -2163,6 +2182,26 @@ impl World {
+@@ -2163,6 +2193,26 @@ impl World {
                      .zip(&tickable)
                      .map(|(report, (entity, _))| report.block_write_check(entity.as_ref()))
                      .collect();
@@ -494,7 +1021,7 @@ index 7710f6e7..fa9eba1c 100644
                  let mut reaches = entity_islands::resolve(reports, islands_config)?;
                  entity_islands::prune_block_writes(self, &mut reaches, &block_write_checks)?;
                  let nodes: Vec<_> = tickable
-@@ -2197,10 +2236,13 @@ impl World {
+@@ -2197,10 +2247,13 @@ impl World {
                  .record_plan(islands.as_ref().map_or(tickable.len(), |islands| {
                      islands.islands.first().map_or(0, Vec::len)
                  }));
@@ -508,7 +1035,7 @@ index 7710f6e7..fa9eba1c 100644
          let first_order = self.level.reserve_entity_tick_orders(tickable.len());
          let set_turn_order = |index: usize| {
              order::set_entity_order(Some(first_order + index as u64 * order::ORDERS_PER_ENTITY));
-@@ -2308,12 +2350,21 @@ impl World {
+@@ -2308,12 +2361,21 @@ impl World {
          }
          self.order_tick_spawns();
          let entity_elapsed = t_entities.elapsed();
@@ -531,7 +1058,7 @@ index 7710f6e7..fa9eba1c 100644
  
          let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
          if self.block_entities.len() < active_chunks.len() {
-@@ -2330,6 +2381,8 @@ impl World {
+@@ -2330,11 +2392,17 @@ impl World {
              }
          }
          let block_entity_count = block_entities.len();
@@ -540,7 +1067,16 @@ index 7710f6e7..fa9eba1c 100644
  
          let t_be = std::time::Instant::now();
          block_entities.par_chunks(16).for_each(|batch| {
-@@ -2344,18 +2397,24 @@ impl World {
+             for be in batch {
++                // MINEVATES PATCH: time of every block entity tick by type and chunk
++                let inicio = std::time::Instant::now();
+                 be.tick(self);
++                let p = be.get_position().0;
++                crate::perfil::block_entity(pf, be.resource_location(), (p.x, p.y, p.z), inicio.elapsed());
+             }
+         });
+         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
+@@ -2344,18 +2412,40 @@ impl World {
              self.attach_level_hooks();
          }
          let block_entity_elapsed = t_be.elapsed();
@@ -562,10 +1098,26 @@ index 7710f6e7..fa9eba1c 100644
          let total_elapsed = start.elapsed();
 +        crate::perfil::tempo(pf, "TOTAL do mundo", total_elapsed);
 +        crate::perfil::fim_tick(pf);
++        let fases = || {
++            format!(
++                "{}ms: pacotes {:?}, chunks {:?}, jogadores({player_count}) {:?}, entidades({entity_count}) {:?}, block entities({block_entity_count}) {:?}",
++                total_elapsed.as_millis(),
++                packet_elapsed,
++                chunk_elapsed,
++                player_elapsed,
++                entity_elapsed,
++                block_entity_elapsed,
++            )
++        };
++        crate::perfil::tick_do_mundo(pf, total_elapsed.as_nanos() as u64, fases);
++        // MINEVATES PATCH: a very slow tick goes to the log, with its phases
++        if total_elapsed.as_millis() >= 250 {
++            tracing::warn!("[perfil] tick lento em {pf}: {}", fases());
++        }
          if total_elapsed.as_millis() > 50 {
              debug!(
                  "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
-@@ -2713,7 +2772,14 @@ impl World {
+@@ -2713,7 +2803,14 @@ impl World {
              .read()
              .unwrap_or_else(std::sync::PoisonError::into_inner)
              .clone();
@@ -580,7 +1132,7 @@ index 7710f6e7..fa9eba1c 100644
  
          // 1. Parallel Block Ticks via Rayon
          let world = self.clone();
-@@ -2735,6 +2801,8 @@ impl World {
+@@ -2735,6 +2832,8 @@ impl World {
                  }
              });
  
@@ -589,7 +1141,7 @@ index 7710f6e7..fa9eba1c 100644
          // 2. Parallel Fluid Ticks via Rayon
          let world = self.clone();
          tick_data
-@@ -2751,6 +2819,8 @@ impl World {
+@@ -2751,6 +2850,8 @@ impl World {
                  }
              });
  
@@ -598,7 +1150,7 @@ index 7710f6e7..fa9eba1c 100644
          // 3. Parallel Random Ticks via Rayon
          let world = self.clone();
          tick_data
-@@ -2791,6 +2861,8 @@ impl World {
+@@ -2791,6 +2892,8 @@ impl World {
                  }
              });
  
@@ -607,7 +1159,7 @@ index 7710f6e7..fa9eba1c 100644
          // 4. Calculate Spawn List (Sequential setup)
          let spawn_state = self.spawn_state.load();
          let (spawn_mobs, spawn_monsters, peaceful) = {
-@@ -2804,10 +2876,14 @@ impl World {
+@@ -2804,10 +2907,14 @@ impl World {
          let spawn_enemies = !peaceful && spawn_monsters && spawn_mobs;
          let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
  
@@ -622,7 +1174,7 @@ index 7710f6e7..fa9eba1c 100644
  
          // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
          if !spawn_list.is_empty() {
-@@ -2833,6 +2909,8 @@ impl World {
+@@ -2833,6 +2940,8 @@ impl World {
              self.wandering_trader_spawner.tick(self);
          }
  
@@ -631,6 +1183,34 @@ index 7710f6e7..fa9eba1c 100644
          // Batch these cheap lookups and atomic increments to avoid waking Rayon
          // workers for tiny tasks every tick, while retaining parallelism for large sets.
          let loaded_chunks = self.level.loaded_chunks.clone();
+diff --git a/crates/pumpkin-core/src/world/natural_spawner.rs b/crates/pumpkin-core/src/world/natural_spawner.rs
+index 34719f4a..c77d7f33 100644
+--- a/crates/pumpkin-core/src/world/natural_spawner.rs
++++ b/crates/pumpkin-core/src/world/natural_spawner.rs
+@@ -341,6 +341,23 @@ pub struct SpawnState {
+     local_mob_cap_calculator: LocalMobCapCalculator,
+ }
+ 
++impl SpawnState {
++    /// MINEVATES PATCH: for `/perfil`: spawnable chunks, mobs counted per category, and each
++    /// player's local count (vanilla `LocalMobCapCalculator`: a category stops spawning near a
++    /// player whose surroundings already hold `category.max`).
++    #[must_use]
++    pub fn minevates_contagens(&self) -> (i32, [i32; 8], Vec<(i32, [i32; 8])>) {
++        let global = std::array::from_fn(|i| self.mob_category_counts.0[i].load(Relaxed));
++        let locais = self
++            .local_mob_cap_calculator
++            .player_mob_counts
++            .iter()
++            .map(|r| (*r.key(), std::array::from_fn(|i| r.value().0[i].load(Relaxed))))
++            .collect();
++        (self.spawnable_chunk_count, global, locais)
++    }
++}
++
+ impl Clone for SpawnState {
+     fn clone(&self) -> Self {
+         Self {
 -- 
 2.55.0
 
