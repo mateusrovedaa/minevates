@@ -531,9 +531,19 @@ fn team_commands(st: &mut State, players: &[Player]) -> Vec<String> {
 }
 
 /// Outside the lock: a command runs before `execute_command` returns.
+/// MINEVATES PATCH: Pumpkin keeps one scoreboard per world and sends a team change only to the
+/// players of the world the command ran in (the console's is the overworld), and a player who
+/// changes worlds is not sent the scoreboard again. So every team command runs in every world:
+/// someone in the Nether saw the old PvP sign, and someone who joined there saw no clan tag.
 fn run_teams(server: &Server, commands: Vec<String>) {
+    if commands.is_empty() {
+        return;
+    }
+    let worlds: Vec<String> = server.get_all_worlds().into_iter().map(|w| w.get_dimension()).collect();
     for command in commands {
-        server.execute_command(&command, ServerSender::Console);
+        for dim in &worlds {
+            server.execute_command(&format!("execute in {dim} run {command}"), ServerSender::Console);
+        }
     }
 }
 
