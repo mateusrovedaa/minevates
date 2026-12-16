@@ -287,10 +287,13 @@ def console(comandos, esperar):
                 if m["event"] == "auth success":
                     for c in comandos:
                         await ws.send(json.dumps({"event": "send command", "args": [c]}))
+                        await asyncio.sleep(0.4)  # a burst loses answers in the server console
                 elif m["event"] == "console output":
                     # tira cores e o eco do prompt; esconde o "Can't keep up" que inunda a saida
                     for linha in re.sub(r"\x1b\[[^a-zA-Z]*[a-zA-Z]", "", m["args"][0]).splitlines():
-                        if linha.strip() and not linha.lstrip().startswith("$") and "Can't keep up" not in linha:
+                        # the prompt echo ("$ comando") can share the line with the answer
+                        linha = re.sub(r"^\s*\$ .*?(?=(Test |TPS|The game|Target|Average|Percentiles|Perfil|==|  |Entidades|$))", "", linha)
+                        if linha.strip() and "Can't keep up" not in linha:
                             print(linha)
 
     asyncio.run(rodar())

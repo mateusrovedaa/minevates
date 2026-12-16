@@ -28,6 +28,15 @@ composteira: o jogo oficial só pede a borda do topo do bloco de baixo (issue #4
 jogador põe agachado, senão abre a janela dele. Testes: `tests/bots/wither.sh` e
 `tests/bots/trilho-funil.sh`.
 
+O binário de 15/12/2026 com os patches 0001 a 0036, 0040 e 0041 tem sha256
+`1dfa64afda0f9870b87d8b33608e621fa4193ce0ba98b4b077b283ff797bf8a1` (no painel como `pumpkin.novo`,
+espera reinício). 0041 `/perfil` (console, op 4; issue #81): tempo médio e máximo de cada fase do
+tick por mundo desde o `/perfil` anterior (pacotes, chunks ativos, chunks com block ticks, fluidos,
+random ticks, clima e spawn natural, jogadores, entidades, rastreio, block entities, carregar
+chunks), as contagens (entidades, chunks ativos e carregados, block entities, ticks agendados), as
+entidades por tipo e o motivo de as entidades rodarem em série. Custa umas dezenas de locks sem
+disputa por tick. Ler pelo `tools/painel.py console perfil`. Teste: `tests/bots/perfil.sh`.
+
 O binário de 15/12/2026 com os patches 0001 a 0036 e 0040, no painel desde o reinício do fim da
 tarde de 15/12, tem sha256 `51cea6d71808da3f9ee81b44ee6f00d44740bf47a51d510ec58d667baa1086cb`
 (0037 a 0039 ainda estão em revisão, nos PRs #62, #63 e #64).

@@ -1,0 +1,636 @@
+From ba4f9062a69bc7915adad27fca06e5eec4af52f7 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Tue, 15 Dec 2026 22:19:58 -0300
+Subject: [PATCH] minevates: /perfil shows the time of each tick phase, per
+ world, since the previous /perfil
+
+Each world adds its phase times (packets, active chunks, environment, chunks with block,
+fluid and random ticks, weather and natural spawning, players, entities, entity tracker,
+block entities, chunk loading) and counts once per tick; the server adds datapacks,
+plugins and player data. /perfil (console, op 4) shows the averages and maxima since the
+last call, the entity types per world, and why entities ticked serially (an entity with
+global reach, a plugin listening to an entity tick event, minecarts or riders, or a
+dominant island). A few uncontended locks per tick: negligible next to a 50 ms tick.
+---
+ .../pumpkin-core/src/command/commands/mod.rs  |   2 +
+ .../src/command/commands/perfil.rs            |  59 ++++++
+ crates/pumpkin-core/src/lib.rs                |   1 +
+ crates/pumpkin-core/src/perfil.rs             | 190 ++++++++++++++++++
+ crates/pumpkin-core/src/server/mod.rs         |  11 +
+ crates/pumpkin-core/src/server/ticker.rs      |   9 +
+ crates/pumpkin-core/src/world/mod.rs          |  82 +++++++-
+ 7 files changed, 352 insertions(+), 2 deletions(-)
+ create mode 100644 crates/pumpkin-core/src/command/commands/perfil.rs
+ create mode 100644 crates/pumpkin-core/src/perfil.rs
+
+diff --git a/crates/pumpkin-core/src/command/commands/mod.rs b/crates/pumpkin-core/src/command/commands/mod.rs
+index 4bbcc468..f2147ad1 100644
+--- a/crates/pumpkin-core/src/command/commands/mod.rs
++++ b/crates/pumpkin-core/src/command/commands/mod.rs
+@@ -89,6 +89,7 @@ mod test;
+ mod tick;
+ mod time;
+ mod title;
++mod perfil;
+ mod tps;
+ mod transfer;
+ mod trigger;
+@@ -163,6 +164,7 @@ pub fn default_dispatcher(
+     me::register(&mut dispatcher, registry);
+     msg::register(&mut dispatcher, registry);
+     tps::register(&mut dispatcher, registry);
++    perfil::register(&mut dispatcher, registry);
+     transfer::register(&mut dispatcher, registry);
+     gamemode::register(&mut dispatcher, registry);
+     defaultgamemode::register(&mut dispatcher, registry);
+diff --git a/crates/pumpkin-core/src/command/commands/perfil.rs b/crates/pumpkin-core/src/command/commands/perfil.rs
+new file mode 100644
+index 00000000..2aa5d6d1
+--- /dev/null
++++ b/crates/pumpkin-core/src/command/commands/perfil.rs
+@@ -0,0 +1,59 @@
++//! MINEVATES PATCH: `/perfil` shows where the tick time went since the previous `/perfil`
++//! (see `crate::perfil`) and the most numerous entity types in each world.
++
++use pumpkin_util::PermissionLvl;
++use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
++use pumpkin_util::text::TextComponent;
++use rustc_hash::FxHashMap;
++
++use crate::command::argument_builder::{ArgumentBuilder, command};
++use crate::command::context::command_context::CommandContext;
++use crate::command::node::dispatcher::CommandDispatcher;
++use crate::command::node::{CommandExecutor, CommandExecutorResult};
++
++const DESCRIPTION: &str = "Shows the time of each tick phase since the last /perfil.";
++const PERMISSION: &str = "pumpkin:command.perfil";
++
++struct PerfilExecutor;
++
++impl CommandExecutor for PerfilExecutor {
++    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
++        let server = context.source.server();
++        let mut linhas = match crate::perfil::tirar() {
++            Some(p) => crate::perfil::relatorio(&p),
++            None => vec!["Sem dados ainda.".to_string()],
++        };
++        for world in server.worlds.load().iter() {
++            let mut tipos: FxHashMap<&'static str, usize> = FxHashMap::default();
++            for entity in world.entities.load().iter() {
++                *tipos.entry(entity.get_entity().entity_type.resource_name).or_default() += 1;
++            }
++            let mut tipos: Vec<_> = tipos.into_iter().collect();
++            tipos.sort_by_key(|(nome, n)| (std::cmp::Reverse(*n), *nome));
++            let top: Vec<String> = tipos.iter().take(12).map(|(nome, n)| format!("{nome} {n}")).collect();
++            linhas.push(format!(
++                "Entidades em {}: {}",
++                world.dimension.minecraft_name,
++                if top.is_empty() { "nenhuma".to_string() } else { top.join(", ") }
++            ));
++        }
++        for linha in linhas {
++            context.source.send_message(TextComponent::text(linha));
++        }
++        Ok(1)
++    }
++}
++
++pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistry) {
++    registry.register_permission_or_panic(Permission::new(
++        PERMISSION,
++        DESCRIPTION,
++        PermissionDefault::Op(PermissionLvl::Four),
++    ));
++
++    dispatcher.register(
++        command("perfil", DESCRIPTION)
++            .requires(PERMISSION)
++            .executes(PerfilExecutor),
++    );
++}
+diff --git a/crates/pumpkin-core/src/lib.rs b/crates/pumpkin-core/src/lib.rs
+index 1d4aff99..13152d17 100644
+--- a/crates/pumpkin-core/src/lib.rs
++++ b/crates/pumpkin-core/src/lib.rs
+@@ -60,6 +60,7 @@ pub mod error;
+ pub mod item;
+ pub mod logging;
+ pub mod net;
++pub mod perfil;
+ pub mod plugin;
+ pub mod server;
+ pub mod telemetry;
+diff --git a/crates/pumpkin-core/src/perfil.rs b/crates/pumpkin-core/src/perfil.rs
+new file mode 100644
+index 00000000..83c4318a
+--- /dev/null
++++ b/crates/pumpkin-core/src/perfil.rs
+@@ -0,0 +1,190 @@
++//! MINEVATES PATCH: time spent in each phase of the tick, for `/perfil`.
++//!
++//! Each world (and the server, as "servidor") adds its phase times and counts once per tick;
++//! `/perfil` shows the averages since the previous `/perfil` and starts over. One uncontended
++//! lock per measurement, a few dozen per tick: negligible next to a 50 ms tick.
++
++use std::sync::Mutex;
++use std::time::{Duration, Instant};
++
++#[derive(Default, Clone)]
++pub struct Fase {
++    pub nome: &'static str,
++    pub soma_ns: u64,
++    pub max_ns: u64,
++    pub vezes: u64,
++}
++
++#[derive(Default, Clone)]
++pub struct Contagem {
++    pub nome: &'static str,
++    pub soma: u64,
++    pub max: u64,
++    pub vezes: u64,
++}
++
++#[derive(Default, Clone)]
++pub struct Alvo {
++    pub nome: String,
++    /// Last free-text note per key (e.g. which entity types forced a serial tick).
++    pub notas: Vec<(&'static str, String)>,
++    pub ticks: u64,
++    pub fases: Vec<Fase>,
++    pub contagens: Vec<Contagem>,
++}
++
++pub struct Perfil {
++    pub desde: Instant,
++    pub alvos: Vec<Alvo>,
++}
++
++static PERFIL: Mutex<Option<Perfil>> = Mutex::new(None);
++
++fn com<R>(alvo: &str, f: impl FnOnce(&mut Alvo) -> R) -> R {
++    let mut guard = PERFIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    let perfil = guard.get_or_insert_with(|| Perfil { desde: Instant::now(), alvos: Vec::new() });
++    let i = match perfil.alvos.iter().position(|a| a.nome == alvo) {
++        Some(i) => i,
++        None => {
++            perfil.alvos.push(Alvo { nome: alvo.to_string(), ..Alvo::default() });
++            perfil.alvos.len() - 1
++        }
++    };
++    f(&mut perfil.alvos[i])
++}
++
++/// Adds `d` to phase `fase` of `alvo` (a world name or "servidor").
++pub fn tempo(alvo: &str, fase: &'static str, d: Duration) {
++    let ns = d.as_nanos() as u64;
++    com(alvo, |a| {
++        let f = match a.fases.iter_mut().position(|f| f.nome == fase) {
++            Some(i) => &mut a.fases[i],
++            None => {
++                a.fases.push(Fase { nome: fase, ..Fase::default() });
++                a.fases.last_mut().unwrap()
++            }
++        };
++        f.soma_ns += ns;
++        f.max_ns = f.max_ns.max(ns);
++        f.vezes += 1;
++    });
++}
++
++/// Adds a count (entities ticked, scheduled ticks…) seen in one tick.
++pub fn conta(alvo: &str, nome: &'static str, n: usize) {
++    let n = n as u64;
++    com(alvo, |a| {
++        let c = match a.contagens.iter_mut().position(|c| c.nome == nome) {
++            Some(i) => &mut a.contagens[i],
++            None => {
++                a.contagens.push(Contagem { nome, ..Contagem::default() });
++                a.contagens.last_mut().unwrap()
++            }
++        };
++        c.soma += n;
++        c.max = c.max.max(n);
++        c.vezes += 1;
++    });
++}
++
++/// Keeps the latest `texto` under `nome` (shown as is in the report).
++pub fn nota(alvo: &str, nome: &'static str, texto: String) {
++    com(alvo, |a| match a.notas.iter_mut().find(|(n, _)| *n == nome) {
++        Some((_, t)) => *t = texto,
++        None => a.notas.push((nome, texto)),
++    });
++}
++
++/// One tick of `alvo` is over.
++pub fn fim_tick(alvo: &str) {
++    com(alvo, |a| a.ticks += 1);
++}
++
++/// Times a phase: `let _m = perfil::Medida::new(nome, "fase");` records when dropped.
++pub struct Medida<'a> {
++    alvo: &'a str,
++    fase: &'static str,
++    inicio: Instant,
++}
++
++impl<'a> Medida<'a> {
++    pub fn new(alvo: &'a str, fase: &'static str) -> Self {
++        Medida { alvo, fase, inicio: Instant::now() }
++    }
++}
++
++impl Drop for Medida<'_> {
++    fn drop(&mut self) {
++        tempo(self.alvo, self.fase, self.inicio.elapsed());
++    }
++}
++
++/// Takes what was gathered since the last call and starts over.
++pub fn tirar() -> Option<Perfil> {
++    let mut guard = PERFIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    guard.replace(Perfil { desde: Instant::now(), alvos: Vec::new() })
++}
++
++/// Text lines of a report (plain, so the console and the chat show the same thing).
++#[must_use]
++pub fn relatorio(p: &Perfil) -> Vec<String> {
++    let mut linhas = vec![format!("Perfil dos últimos {:.0} s (média por tick, máx entre parênteses):", p.desde.elapsed().as_secs_f64())];
++    for a in &p.alvos {
++        // A world nobody is in costs microseconds: one line is enough
++        if a.ticks == 0 || a.fases.iter().all(|f| (f.soma_ns as f64 / a.ticks as f64) < 5_000.0) {
++            if a.ticks > 0 {
++                linhas.push(format!("== {} ({} ticks): menos de 0.01 ms por fase", a.nome, a.ticks));
++            }
++            continue;
++        }
++        let t = a.ticks as f64;
++        linhas.push(format!("== {} ({} ticks)", a.nome, a.ticks));
++        let mut fases = a.fases.clone();
++        fases.sort_by_key(|f| std::cmp::Reverse(f.soma_ns));
++        for f in fases.iter().filter(|f| f.soma_ns as f64 / t >= 5_000.0) {
++            linhas.push(format!(
++                "  {:<22} {:>7.2} ms  ({:.1})",
++                f.nome,
++                f.soma_ns as f64 / t / 1e6,
++                f.max_ns as f64 / 1e6
++            ));
++        }
++        if !a.contagens.is_empty() {
++            let partes: Vec<String> = a
++                .contagens
++                .iter()
++                .map(|c| format!("{} {:.0} ({})", c.nome, c.soma as f64 / c.vezes.max(1) as f64, c.max))
++                .collect();
++            linhas.push(format!("  contagens: {}", partes.join(", ")));
++        }
++        for (nome, texto) in &a.notas {
++            linhas.push(format!("  {nome}: {texto}"));
++        }
++    }
++    linhas
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn media_por_tick_e_zera() {
++        let _ = tirar();
++        for _ in 0..4 {
++            tempo("teste", "entidades", Duration::from_millis(10));
++            conta("teste", "entidades", 100);
++            fim_tick("teste");
++        }
++        tempo("teste", "entidades", Duration::from_millis(30));
++        let p = tirar().unwrap();
++        let a = p.alvos.iter().find(|a| a.nome == "teste").unwrap();
++        assert_eq!(a.ticks, 4);
++        assert_eq!(a.fases[0].soma_ns, 70_000_000);
++        assert_eq!(a.fases[0].max_ns, 30_000_000);
++        let texto = relatorio(&p).join("\n");
++        assert!(texto.contains("17.50 ms"), "{texto}");
++        assert!(texto.contains("entidades 100 (100)"), "{texto}");
++        assert!(tirar().unwrap().alvos.is_empty());
++    }
++}
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+index 6079c3c2..41338743 100644
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -1510,6 +1510,7 @@ impl Server {
+                 self.sync_game_time();
+                 self.tick_players_and_network();
+             }
++            let _m = crate::perfil::Medida::new("servidor", "enviar blocos");
+             self.flush_pending_block_updates();
+             Self::resume_player_flushes(&suspended);
+         });
+@@ -1542,27 +1543,37 @@ impl Server {
+ 
+     /// Ticks the game logic for all worlds. This is the part that is affected by `/tick freeze`.
+     pub fn tick_worlds(self: &Arc<Self>) {
++        // MINEVATES PATCH: phase times for `/perfil`
++        let m = crate::perfil::Medida::new("servidor", "datapacks/funcoes");
+         let source = crate::command::CommandSender::Console
+             .into_source(self)
+             .with_silent();
+         let _ = self
+             .datapack_manager
+             .execute_function(self, &source, "#minecraft:tick");
++        drop(m);
+ 
++        let m = crate::perfil::Medida::new("servidor", "plugins (loaders)");
+         self.plugin_manager.tick_loaders(self);
++        drop(m);
++        let m = crate::perfil::Medida::new("servidor", "funcoes agendadas");
+         self.scheduled_functions.tick(
+             self,
+             self.tick_count.load(std::sync::atomic::Ordering::Relaxed) as u64,
+         );
+ 
+         self.sync_game_time();
++        drop(m);
+ 
++        let m = crate::perfil::Medida::new("servidor", "mundos (em paralelo)");
+         let worlds = self.worlds.load();
+         worlds.par_iter().for_each(|world| {
+             world.tick(self);
+         });
++        drop(m);
+ 
+         // Global tasks
++        let _m = crate::perfil::Medida::new("servidor", "dados de jogadores");
+         self.player_data_storage.tick(self);
+     }
+ 
+diff --git a/crates/pumpkin-core/src/server/ticker.rs b/crates/pumpkin-core/src/server/ticker.rs
+index 5331136b..c99d6ecd 100644
+--- a/crates/pumpkin-core/src/server/ticker.rs
++++ b/crates/pumpkin-core/src/server/ticker.rs
+@@ -86,6 +86,8 @@ impl Ticker {
+ 
+             let tick_number = server.tick_count.load(Ordering::Relaxed);
+             if server.plugin_manager.has_handlers::<ServerTickStartEvent>() {
++                // MINEVATES PATCH: phase times for `/perfil`
++                let _m = crate::perfil::Medida::new("servidor", "plugins (inicio do tick)");
+                 server
+                     .plugin_manager
+                     .fire_blocking(server, ServerTickStartEvent::new(tick_number));
+@@ -113,7 +115,14 @@ impl Ticker {
+             let tick_duration_nanos = elapsed_nanos(base) - tick_start_nanos;
+ 
+             let tick_number = server.tick_count.load(Ordering::Relaxed);
++            crate::perfil::tempo(
++                "servidor",
++                "TOTAL do tick",
++                std::time::Duration::from_nanos(tick_duration_nanos.max(0) as u64),
++            );
++            crate::perfil::fim_tick("servidor");
+             if server.plugin_manager.has_handlers::<ServerTickEndEvent>() {
++                let _m = crate::perfil::Medida::new("servidor", "plugins (fim do tick)");
+                 server.plugin_manager.fire_blocking(
+                     server,
+                     ServerTickEndEvent::new(tick_number, tick_duration_nanos),
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 7710f6e7..fa9eba1c 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -2031,11 +2031,15 @@ impl World {
+     #[expect(clippy::too_many_lines)]
+     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
+         let start = std::time::Instant::now();
++        // MINEVATES PATCH: phase times for `/perfil`
++        let pf = self.dimension.minecraft_name;
++        let m = crate::perfil::Medida::new(pf, "blocos/eventos/POI");
+ 
+         self.flush_block_updates();
+         self.flush_synced_block_events();
+         // Scan newly loaded chunks for POIs before the packets, so `/locate poi` finds them.
+         self.process_poi_chunks();
++        drop(m);
+         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
+         // tick advances time and runs scheduled ticks, and so before any player ticks.
+         let t_packets = std::time::Instant::now();
+@@ -2043,8 +2047,14 @@ impl World {
+             player.process_inbound_packets();
+         });
+         let packet_elapsed = t_packets.elapsed();
++        crate::perfil::tempo(pf, "pacotes", packet_elapsed);
++        let m = crate::perfil::Medida::new(pf, "chunks ativos");
+         self.update_active_chunks();
++        drop(m);
++        let m = crate::perfil::Medida::new(pf, "ambiente/autosave");
+         self.tick_environment();
++        drop(m);
++        let m = crate::perfil::Medida::new(pf, "invasoes");
+         {
+             let _raids_tick = self
+                 .raids_tick_lock
+@@ -2071,9 +2081,11 @@ impl World {
+             }
+         }
+ 
++        drop(m);
+         let t_chunks = std::time::Instant::now();
+         self.tick_chunks();
+         let chunk_elapsed = t_chunks.elapsed();
++        crate::perfil::tempo(pf, "chunks (total)", chunk_elapsed);
+ 
+         let players = self.players.load();
+         let player_count = players.len();
+@@ -2095,8 +2107,11 @@ impl World {
+             touch_entities(self, player);
+         }
+         let player_elapsed = t_players.elapsed();
++        crate::perfil::tempo(pf, "jogadores", player_elapsed);
+ 
++        let m = crate::perfil::Medida::new(pf, "portais");
+         self.drain_pending_portal_teleports();
++        drop(m);
+ 
+         let entities_to_tick = self.entities.load();
+         let entity_count = entities_to_tick.len();
+@@ -2143,8 +2158,12 @@ impl World {
+         // Entities that can affect each other tick in list order; separate islands run in
+         // parallel.
+         let islands_config = &server.advanced_config.world.entity_islands;
++        // MINEVATES PATCH: why entities ran serially, for `/perfil` (100 = every tick)
++        let plugins_observe = entity_islands::plugins_observe_entity_ticks(server);
++        crate::perfil::conta(pf, "% serie: minecart/montado/pacifico", usize::from(needs_ordered_entity_ticks) * 100);
++        crate::perfil::conta(pf, "% serie: plugin escuta evento", usize::from(plugins_observe) * 100);
+         let plan_islands = !needs_ordered_entity_ticks
+-            && !entity_islands::plugins_observe_entity_ticks(server)
++            && !plugins_observe
+             && self
+                 .island_schedule
+                 .lock()
+@@ -2163,6 +2182,26 @@ impl World {
+                     .zip(&tickable)
+                     .map(|(report, (entity, _))| report.block_write_check(entity.as_ref()))
+                     .collect();
++                // MINEVATES PATCH: an entity that can act anywhere forces a serial tick
++                let global = reports.iter().any(|r| match r {
++                    entity_islands::EntityReach::Audited(reach) => reach.global,
++                    entity_islands::EntityReach::Conservative(reach) => reach.global,
++                });
++                crate::perfil::conta(pf, "% serie: entidade global", usize::from(global) * 100);
++                if global {
++                    let mut tipos: Vec<_> = reports
++                        .iter()
++                        .zip(&tickable)
++                        .filter(|(r, _)| match r {
++                            entity_islands::EntityReach::Audited(reach) => reach.global,
++                            entity_islands::EntityReach::Conservative(reach) => reach.global,
++                        })
++                        .map(|(_, (e, _))| e.get_entity().entity_type.resource_name)
++                        .collect();
++                    tipos.sort_unstable();
++                    tipos.dedup();
++                    crate::perfil::nota(pf, "entidades globais", tipos.join(" "));
++                }
+                 let mut reaches = entity_islands::resolve(reports, islands_config)?;
+                 entity_islands::prune_block_writes(self, &mut reaches, &block_write_checks)?;
+                 let nodes: Vec<_> = tickable
+@@ -2197,10 +2236,13 @@ impl World {
+                 .record_plan(islands.as_ref().map_or(tickable.len(), |islands| {
+                     islands.islands.first().map_or(0, Vec::len)
+                 }));
++            crate::perfil::conta(pf, "% serie: plano falhou/ilha dominante", usize::from(!parallel || islands.is_none()) * 100);
+             islands.filter(|_| parallel)
+         } else {
+             None
+         };
++        // MINEVATES PATCH: 100 = every tick ran entities in parallel islands, 0 = all serial
++        crate::perfil::conta(pf, "% ticks entidades em paralelo", if islands.is_some() { 100 } else { 0 });
+         let first_order = self.level.reserve_entity_tick_orders(tickable.len());
+         let set_turn_order = |index: usize| {
+             order::set_entity_order(Some(first_order + index as u64 * order::ORDERS_PER_ENTITY));
+@@ -2308,12 +2350,21 @@ impl World {
+         }
+         self.order_tick_spawns();
+         let entity_elapsed = t_entities.elapsed();
+-
++        crate::perfil::tempo(pf, "entidades", entity_elapsed);
++        crate::perfil::conta(pf, "entidades", entity_count);
++        crate::perfil::conta(pf, "entidades ativas", tickable.len());
++        crate::perfil::conta(pf, "chunks ativos", active_chunks.len());
++        crate::perfil::conta(pf, "chunks carregados", self.level.loaded_chunks.len());
++        crate::perfil::conta(pf, "jogadores", player_count);
++
++        let m = crate::perfil::Medida::new(pf, "rastreio de entidades");
+         // Like vanilla `sendChanges`: before the next tick's packets
+         for player in players.iter() {
+             player.send_velocity_changes();
+         }
+         self.entity_tracker.update_all(self);
++        drop(m);
++        let m = crate::perfil::Medida::new(pf, "listar block entities");
+ 
+         let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
+         if self.block_entities.len() < active_chunks.len() {
+@@ -2330,6 +2381,8 @@ impl World {
+             }
+         }
+         let block_entity_count = block_entities.len();
++        drop(m);
++        crate::perfil::conta(pf, "block entities", block_entity_count);
+ 
+         let t_be = std::time::Instant::now();
+         block_entities.par_chunks(16).for_each(|batch| {
+@@ -2344,18 +2397,24 @@ impl World {
+             self.attach_level_hooks();
+         }
+         let block_entity_elapsed = t_be.elapsed();
++        crate::perfil::tempo(pf, "block entities", block_entity_elapsed);
+ 
++        let m = crate::perfil::Medida::new(pf, "carregar chunks");
+         self.level
+             .chunk_loading
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner)
+             .send_change();
++        drop(m);
+ 
+         if let Some(ref fight_mutex) = self.dragon_fight {
++            let _m = crate::perfil::Medida::new(pf, "dragao");
+             dragon_fight::DragonFight::tick(fight_mutex, self);
+         }
+ 
+         let total_elapsed = start.elapsed();
++        crate::perfil::tempo(pf, "TOTAL do mundo", total_elapsed);
++        crate::perfil::fim_tick(pf);
+         if total_elapsed.as_millis() > 50 {
+             debug!(
+                 "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
+@@ -2713,7 +2772,14 @@ impl World {
+             .read()
+             .unwrap_or_else(std::sync::PoisonError::into_inner)
+             .clone();
++        let pf = self.dimension.minecraft_name;
++        let m = crate::perfil::Medida::new(pf, "chunks: listar ticks");
+         let tick_data = self.level.get_tick_data(&active_chunks, random_tick_speed);
++        drop(m);
++        crate::perfil::conta(pf, "block ticks", tick_data.block_ticks.len());
++        crate::perfil::conta(pf, "fluid ticks", tick_data.fluid_ticks.len());
++        crate::perfil::conta(pf, "random ticks", tick_data.random_ticks.len());
++        let m = crate::perfil::Medida::new(pf, "chunks: block ticks");
+ 
+         // 1. Parallel Block Ticks via Rayon
+         let world = self.clone();
+@@ -2735,6 +2801,8 @@ impl World {
+                 }
+             });
+ 
++        drop(m);
++        let m = crate::perfil::Medida::new(pf, "chunks: fluidos");
+         // 2. Parallel Fluid Ticks via Rayon
+         let world = self.clone();
+         tick_data
+@@ -2751,6 +2819,8 @@ impl World {
+                 }
+             });
+ 
++        drop(m);
++        let m = crate::perfil::Medida::new(pf, "chunks: random ticks");
+         // 3. Parallel Random Ticks via Rayon
+         let world = self.clone();
+         tick_data
+@@ -2791,6 +2861,8 @@ impl World {
+                 }
+             });
+ 
++        drop(m);
++        let m = crate::perfil::Medida::new(pf, "chunks: lista de spawn");
+         // 4. Calculate Spawn List (Sequential setup)
+         let spawn_state = self.spawn_state.load();
+         let (spawn_mobs, spawn_monsters, peaceful) = {
+@@ -2804,10 +2876,14 @@ impl World {
+         let spawn_enemies = !peaceful && spawn_monsters && spawn_mobs;
+         let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
+ 
++        drop(m);
++        let m = crate::perfil::Medida::new(pf, "chunks: clima");
+         // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
+         for &chunk_pos in active_chunks.iter() {
+             self.tick_chunk_weather(chunk_pos, random_tick_speed);
+         }
++        drop(m);
++        let m = crate::perfil::Medida::new(pf, "chunks: spawn natural");
+ 
+         // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
+         if !spawn_list.is_empty() {
+@@ -2833,6 +2909,8 @@ impl World {
+             self.wandering_trader_spawner.tick(self);
+         }
+ 
++        drop(m);
++        let _m = crate::perfil::Medida::new(pf, "chunks: inhabited time");
+         // Batch these cheap lookups and atomic increments to avoid waking Rayon
+         // workers for tiny tasks every tick, while retaining parallelism for large sets.
+         let loaded_chunks = self.level.loaded_chunks.clone();
+-- 
+2.55.0
+
