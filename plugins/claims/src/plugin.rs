@@ -5,16 +5,17 @@ use std::sync::Mutex;
 use mcsv_common as c;
 use pumpkin_plugin_api::command::{ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType};
 use pumpkin_plugin_api::commands::CommandHandler;
-use pumpkin_plugin_api::common::BlockPos;
+use pumpkin_plugin_api::common::{BlockPos, Hand};
 use pumpkin_plugin_api::events::{
     BlockBreakEvent, BlockBurnEvent, BlockExplodeEvent, BlockFromToEvent, BlockPistonExtendEvent, BlockPistonRetractEvent, BlockPlaceEvent,
-    BlockSpreadEvent, CreatureSpawnEvent, EntityBreedEvent, EntityDamageByEntityEvent, EntityExplodeEvent, EventHandler, EventPriority, FromIntoEvent,
+    BlockSpreadEvent, CreatureSpawnEvent, EntityDamageByEntityEvent, EntityExplodeEvent, EventHandler, EventPriority, FromIntoEvent,
     InteractAction, PlayerBucketEmptyEvent, PlayerBucketFillEvent, PlayerInteractEntityEvent, PlayerInteractEvent, PlayerLeaveEvent,
     ProjectileLaunchEvent, SignChangeEvent,
 };
 use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
 use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA};
 use pumpkin_plugin_api::player::Player;
+use pumpkin_plugin_api::wit::pumpkin::plugin::event::EntityInteractionAction;
 use pumpkin_plugin_api::scheduler::SchedulerExt;
 use pumpkin_plugin_api::{Context, Plugin, PluginMetadata, Server, register_plugin};
 
@@ -780,24 +781,30 @@ impl EventHandler<PlayerInteractEntityEvent> for OnUseEntity {
     }
 }
 
-/// MINEVATES PATCH: no calf when the pen around the parents is full; players nearby are told why.
-struct OnBreed;
-impl EventHandler<EntityBreedEvent> for OnBreed {
-    fn handle(&self, server: Server, mut e: Data<EntityBreedEvent>) -> Data<EntityBreedEvent> {
+/// MINEVATES PATCH: no feeding for breeding when the pen around the animal is full; the player
+/// is told why. Checked on feeding, not on `EntityBreedEvent`: any plugin listening to that event
+/// makes Pumpkin tick all entities one after another (`plugins_observe_entity_ticks`).
+struct OnFeed;
+impl EventHandler<PlayerInteractEntityEvent> for OnFeed {
+    fn handle(&self, _server: Server, mut e: Data<PlayerInteractEntityEvent>) -> Data<PlayerInteractEntityEvent> {
+        if matches!(e.action, EntityInteractionAction::Attack) {
+            return e;
+        }
         let Some(cfg) = try_lock().as_ref().and_then(|g| g.as_ref()).map(|st| st.cfg.clone()) else { return e };
         if !cfg.breed_limit {
             return e;
         }
-        // The event has ids only; someone fed the parents, so look around the players
-        let players = server.get_all_players();
-        let Some(mother) = players.iter().find_map(|p| p.as_entity().get_nearby_entities(32.0, 32.0, 32.0).into_iter().find(|x| x.get_id() as i32 == e.mother_id))
-        else {
+        let Some(hand) = e.player.get_inventory().get_item_in_hand(Hand::Right) else { return e };
+        let Some(animal) = e.player.as_entity().get_nearby_entities(8.0, 8.0, 8.0).into_iter().find(|x| x.get_id() as i32 == e.entity_id) else {
             return e;
         };
-        let kind = land::snake(&format!("{:?}", mother.get_type()));
+        let kind = land::snake(&format!("{:?}", animal.get_type()));
+        if !land::breeding_food(&kind, &hand.get_registry_key()) {
+            return e;
+        }
         let r = cfg.breed_radius;
         let (mut same, mut total) = (0, 0);
-        for other in mother.get_nearby_entities(r, r, r) {
+        for other in animal.get_nearby_entities(r, r, r) {
             let k = land::snake(&format!("{:?}", other.get_type()));
             if land::is_animal(&k) {
                 total += 1;
@@ -806,13 +813,8 @@ impl EventHandler<EntityBreedEvent> for OnBreed {
         }
         if let Some(why) = land::breed_blocked(&cfg, &kind, same, total) {
             e.cancelled = true;
-            let at = mother.get_position();
-            let world = mother.get_world().get_dimension();
-            for p in &players {
-                if p.get_world().get_dimension() == world && c::game::dist2(p.get_position(), at) <= 64.0 {
-                    c::tell(&p, &why);
-                }
-            }
+            // One packet per right click (26.1+ Java sends only interact-at; Bedrock one action)
+            c::tell(&e.player, &why);
         }
         e
     }
@@ -901,7 +903,7 @@ impl Plugin for Claims {
         context.register_event_handler(OnSpread, EventPriority::Normal, true)?;
         context.register_event_handler(OnHit, EventPriority::Normal, true)?;
         context.register_event_handler(OnUseEntity, EventPriority::Normal, true)?;
-        context.register_event_handler(OnBreed, EventPriority::Normal, true)?;
+        context.register_event_handler(OnFeed, EventPriority::Normal, true)?;
         context.register_event_handler(OnLaunch, EventPriority::Normal, false)?;
         context.register_event_handler(OnLeave, EventPriority::Normal, false)?;
         context.schedule_repeating_task(20, 20, on_tick);

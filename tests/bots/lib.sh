@@ -9,6 +9,7 @@
 #   MUNDO        pasta de mundo copiada como world/ antes de ligar (padrao: mundo novo)
 #   CONFIG       linhas extras para a secao [world] do pumpkin.toml (ex.: "spawn_cap_only_near_players = false")
 #   DADOS        pasta copiada por cima de plugins/data/ antes de ligar (configs do teste)
+#   AJUSTE       expressao do sed aplicada ao pumpkin.toml (ex.: "s/^simulation_distance = .*/simulation_distance = 6/")
 set -u
 RAIZ=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 : "${PUMPKIN_BIN:?defina PUMPKIN_BIN com o binario do Pumpkin para o Mac}"
@@ -26,6 +27,7 @@ servidor() {
       -e 's/^encryption = true/encryption = false/' -e 's/^allow_flight = false/allow_flight = true/' \
       -e 's/^spawn_protection = 16/spawn_protection = 0/' "$RAIZ/server/pumpkin.toml" |
     awk '/^\[networking.bedrock\]/{b=1} /^\[/&&!/bedrock\]/{b=0} b&&/^enabled = true/{$0="enabled = false"} 1' > pumpkin.toml
+  [ -n "${AJUSTE:-}" ] && sed -i '' -e "$AJUSTE" pumpkin.toml
   [ -n "${CONFIG:-}" ] && CONFIG="$CONFIG" awk '{print} /^\[world\]$/{print ENVIRON["CONFIG"]}' pumpkin.toml > p.tmp && mv p.tmp pumpkin.toml
   for p in "$@"; do
     local f; f=$(ls "$WASM_DIR"/"$p"-*.wasm "$WASM_DIR"/"$p".wasm "$RAIZ/tests/bots/wasm/$p.wasm" 2>/dev/null | head -1)

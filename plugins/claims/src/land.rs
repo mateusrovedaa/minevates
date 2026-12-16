@@ -375,6 +375,43 @@ pub fn is_animal(kind: &str) -> bool {
     ANIMALS.iter().any(|(k, _)| *k == short(kind))
 }
 
+/// MINEVATES PATCH: whether `item` is what makes an animal of `kind` breed (vanilla breeding
+/// items). The breed limit acts when the player feeds the animal, not when the calf is born:
+/// a plugin that listens to `EntityBreedEvent` makes Pumpkin tick every entity one after another.
+pub fn breeding_food(kind: &str, item: &str) -> bool {
+    const SEEDS: &[&str] = &["wheat_seeds", "melon_seeds", "pumpkin_seeds", "beetroot_seeds", "torchflower_seeds", "pitcher_pod"];
+    const MEAT: &[&str] = &["beef", "cooked_beef", "porkchop", "cooked_porkchop", "chicken", "cooked_chicken", "mutton", "cooked_mutton", "rabbit", "cooked_rabbit", "rotten_flesh"];
+    const FLOWERS: &[&str] = &[
+        "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet", "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy",
+        "cornflower", "lily_of_the_valley", "wither_rose", "torchflower", "sunflower", "lilac", "rose_bush", "peony", "pitcher_plant",
+        "pink_petals", "flowering_azalea", "flowering_azalea_leaves", "mangrove_propagule", "cherry_leaves", "spore_blossom", "chorus_flower",
+        "closed_eyeblossom", "open_eyeblossom", "wildflowers", "cactus_flower",
+    ];
+    let foods: &[&str] = match short(kind) {
+        "cow" | "mooshroom" | "sheep" | "goat" => &["wheat"],
+        "pig" => &["carrot", "potato", "beetroot"],
+        "chicken" => SEEDS,
+        "rabbit" => &["dandelion", "carrot", "golden_carrot"],
+        "horse" | "donkey" => &["golden_apple", "enchanted_golden_apple", "golden_carrot"],
+        "llama" | "trader_llama" => &["hay_block"],
+        "camel" => &["cactus"],
+        "turtle" => &["seagrass"],
+        "fox" => &["sweet_berries", "glow_berries"],
+        "wolf" => MEAT,
+        "cat" | "ocelot" => &["cod", "salmon"],
+        "panda" => &["bamboo"],
+        "bee" => FLOWERS,
+        "frog" => &["slime_ball"],
+        "axolotl" => &["tropical_fish_bucket"],
+        "armadillo" => &["spider_eye"],
+        "sniffer" => &["torchflower_seeds"],
+        "strider" => &["warped_fungus"],
+        "hoglin" => &["crimson_fungus"],
+        _ => &[],
+    };
+    foods.contains(&short(item))
+}
+
 /// MINEVATES PATCH: why two animals of `kind` may not breed with `same` of their kind and `total`
 /// animals around, or `None` when they may.
 pub fn breed_blocked(cfg: &Config, kind: &str, same: u32, total: u32) -> Option<String> {
@@ -425,6 +462,17 @@ pub fn outline(c: &Claim) -> Vec<(i32, i32, bool)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn breeding_food() {
+        assert!(super::breeding_food("cow", "minecraft:wheat"));
+        assert!(super::breeding_food("minecraft:chicken", "melon_seeds"));
+        assert!(super::breeding_food("wolf", "rotten_flesh"));
+        assert!(!super::breeding_food("cow", "carrot"));
+        assert!(!super::breeding_food("pig", "wheat"));
+        assert!(!super::breeding_food("zombie", "wheat"));
+        assert!(!super::breeding_food("mule", "golden_carrot"));
+    }
+
     #[test]
     fn breed_limit() {
         let mut cfg = Config::default();
