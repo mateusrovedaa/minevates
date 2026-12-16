@@ -257,6 +257,7 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
                         c::log_info(&format!("clans: {total} pilas do caixa de [{}] nao chegaram a {name}", clan.tag));
                     }
                     save(st);
+                    holo_pacifico(st, &clan.tag);
                     for m in &clan.members {
                         if let Some(o) = c::game::online(server, &m.key) {
                             c::tell(&o, &msg(th, &format!("&7แคลน [{}] ถูกยุบแล้ว", clan.tag), &format!("&7O clan [{}] foi desfeito", clan.tag)));
@@ -321,7 +322,52 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
             members.sort_by(|a, b| b.rank.cmp(&a.rank).then(a.name.cmp(&b.name)));
             out.extend(members.iter().map(|m| format!("&8- &f{} &7{}{}", m.name, m.rank.label(th), if c::game::online(server, &m.key).is_some() { " &a●" } else { "" })));
             out.push(format!("&7PvP: &f{}", clan.pvp.nome()));
+            if clan.pacifico {
+                out.push("&a☮ Clan pacifico: &7nao compete; griefing no territorio dele e punido".to_owned());
+            }
             out
+        }
+        // MINEVATES PATCH: /clan pacifico (issue #103), leader only.
+        Some("pacifico" | "pacífico") => {
+            let Some(clan) = st.book.of(&me) else { return vec![problem(th, &Problem::NotInAClan)] };
+            let ligado = clan.pacifico;
+            if w.get(1).map(String::as_str) != Some("confirmar") {
+                let dias = st.cfg.pacifico_dias;
+                return if ligado {
+                    vec![
+                        format!("{P}&a☮ O clan [{}] e pacifico.", clan.tag),
+                        format!("&7O lider pode desfazer {dias} dias depois de ligar: &f/clan pacifico confirmar"),
+                    ]
+                } else {
+                    vec![
+                        format!("{P}&7Clan pacifico: o clan abre mao de competir e o territorio fica protegido."),
+                        "&8- &7PvP de todos os membros travado em desligado, sem guerra de clans".to_owned(),
+                        "&8- &7Nos terrenos dos membros e ate 16 blocos em volta, quem e de fora nao quebra, nao coloca, nao usa balde e nao fere animais".to_owned(),
+                        "&8- &7Quem entra ve o aviso, e um holograma fica na casa do clan (/clan sethome)".to_owned(),
+                        format!("&8- &7So da para desfazer {dias} dias depois. Sem custo."),
+                        "&7O lider confirma com &f/clan pacifico confirmar".to_owned(),
+                    ]
+                };
+            }
+            if let Some(m) = clan.members.iter().find(|m| combat_left(st, &m.key) > 0) {
+                return vec![format!("{P}&c{} esta em combate: espere a luta acabar", m.name)];
+            }
+            match st.book.mudar_pacifico(&me, &st.cfg, c::now_secs()) {
+                Ok((agora, tag)) => {
+                    save(st);
+                    holo_pacifico(st, &tag);
+                    let texto = if agora {
+                        format!("{P}&a☮ O clan [{tag}] agora e pacifico: PvP desligado, fora da guerra, territorio protegido")
+                    } else {
+                        format!("{P}&7O clan [{tag}] deixou de ser pacifico. O PvP continua desligado ate o lider mudar (/clan pvp)")
+                    };
+                    tell_clan(server, &st.book, &tag, &texto);
+                    discord(&if agora { format!("☮️ [{tag}] agora é um clan pacífico") } else { format!("[{tag}] deixou de ser um clan pacífico") });
+                    Vec::new()
+                }
+                Err(defs::PacErro::Cargo) => vec![problem(th, &Problem::NotAllowed)],
+                Err(defs::PacErro::Espera(s)) => vec![format!("{P}&cO clan so pode deixar de ser pacifico daqui a {}d{}h", s / 86_400, s % 86_400 / 3600)],
+            }
         }
         Some("list") => {
             let mut out = vec![msg(th, &format!("&fแคลน {} แคลน", st.book.clans.len()), &format!("&f{} clan(s)", st.book.clans.len()))];
@@ -345,7 +391,9 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
             }
             let at = p.get_position();
             clan.home = Some(Home { world: p.get_world().get_dimension(), x: at.0, y: at.1, z: at.2, yaw: p.get_yaw() });
+            let tag = clan.tag.clone();
             save(st);
+            holo_pacifico(st, &tag);
             vec![msg(th, "&aตั้งบ้านแคลนแล้ว", "&aCasa do clan definida")]
         }
         Some("home") => {
@@ -396,6 +444,7 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
                 Err(defs::PvpErro::Cargo) => vec![problem(th, &Problem::NotAllowed)],
                 Err(defs::PvpErro::Igual) => vec![format!("{P}&7O PvP do clan ja esta {}", modo.nome())],
                 Err(defs::PvpErro::Espera(s)) => vec![format!("{P}&cO clan so pode sair do PvP ligado daqui a {}h{:02}min (ligar e na hora)", s / 3600, s % 3600 / 60)],
+                Err(defs::PvpErro::Pacifico) => vec![format!("{P}&cClan pacifico tem o PvP sempre desligado (veja /clan pacifico)")],
                 Err(defs::PvpErro::SemCaixa(tem)) => vec![format!("{P}&cSair do PvP ligado custa {} e o caixa tem {}. Deposite com /clan caixa depositar <valor>", pilas(st.cfg.pvp_custo), pilas(tem))],
             }
         }
@@ -456,7 +505,7 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
         _ => {
             let mut out = vec![
                 msg(th, "&f/clan create <แท็ก> <ชื่อ> &7| &finvite <ผู้เล่น> &7| &fjoin <แท็ก> &7| &fleave &7| &finfo [แท็ก] &7| &flist", "&f/clan create <tag> <nome> &7| &finvite <jogador> &7| &fjoin <tag> &7| &fleave &7| &finfo [tag] &7| &flist"),
-                msg(th, "&f/clan kick|promote|demote|leader <ผู้เล่น> &7| &fdisband confirm &7| &fsethome &7| &fhome &7| &fff on|off &7| &f/cc <ข้อความ>", "&f/clan kick|promote|demote|leader <jogador> &7| &fdisband confirm &7| &fsethome &7| &fhome &7| &fff on|off &7| &fpvp ligado|livre|desligado &7| &fcolor <cor> &7| &f/cc <mensagem> &7| &f/pvp"),
+                msg(th, "&f/clan kick|promote|demote|leader <ผู้เล่น> &7| &fdisband confirm &7| &fsethome &7| &fhome &7| &fff on|off &7| &f/cc <ข้อความ>", "&f/clan kick|promote|demote|leader <jogador> &7| &fdisband confirm &7| &fsethome &7| &fhome &7| &fff on|off &7| &fpvp ligado|livre|desligado &7| &fpacifico &7| &fcolor <cor> &7| &f/cc <mensagem> &7| &f/pvp"),
             ];
             if admin {
                 out.push(msg(th, "&f/clan delete <แท็ก> &7| &freload &7| &fversion", "&f/clan delete <tag> &7| &freload &7| &fversion"));
@@ -640,6 +689,19 @@ fn pilas(v: f64) -> String {
 }
 
 /// Discord through the Eventos plugin (its webhook); nothing when it is not there.
+/// MINEVATES PATCH: the peaceful clan's hologram, 2 blocks above its home (Basics makes it when
+/// someone is near); taken away when the clan is not peaceful, has no home or is gone.
+fn holo_pacifico(st: &State, tag: &str) {
+    let name = format!("pacifico_{}", tag.to_lowercase());
+    let clan = st.book.by_tag(tag).filter(|c| c.pacifico);
+    let msg = match clan.and_then(|c| c.home.clone()) {
+        Some(h) => serde_json::json!({ "kind": "holo", "op": "criar", "player": "", "name": name, "dim": h.world, "x": h.x, "y": h.y + 2.0, "z": h.z,
+            "text": format!("&a☮ Territorio pacifico &f[{tag}]|&7Este clan nao compete.|&7Griefing aqui e punido.") }),
+        None => serde_json::json!({ "kind": "holo", "op": "apagar", "player": "", "name": name }),
+    };
+    let _ = c::ipc("basics", &msg);
+}
+
 fn discord(texto: &str) {
     let _ = c::ipc("eventos", &serde_json::json!({ "kind": "discord", "texto": texto }));
 }
@@ -652,6 +714,7 @@ fn erro(e: &Erro, cfg: &Config) -> String {
         Erro::SemCaixa(tem) => format!("&cA inscricao custa {} e o caixa tem {}. Deposite com /clan caixa depositar <valor>", pilas(cfg.guerra_taxa), pilas(*tem)),
         Erro::Cargo => "&cSo o lider ou um oficial pode fazer isso (a escala, so o lider)".to_owned(),
         Erro::Escala(n) => format!("&cEscala invalida: {n} (so membros do clan, ate {} nomes)", cfg.guerra_max_lutadores),
+        Erro::Pacifico => "&cClan pacifico nao entra na guerra de clans (veja /clan pacifico)".to_owned(),
         Erro::Resultado => format!("&cResultado invalido: use as tags dos clans inscritos, 1o primeiro (a guerra precisa de {} clans inscritos)", cfg.guerra_min_clas),
     };
     format!("{P}{t}")
@@ -1181,6 +1244,11 @@ impl Plugin for Clans {
                 // MINEVATES PATCH: the last war's winner shows a gold star after the tag
                 let tag = clan.map(|c| if st.book.campeao.as_ref() == Some(&c.tag) { format!("{}&6★", c.tag) } else { c.tag.clone() });
                 serde_json::json!({ "ok": true, "tag": tag, "name": clan.map(|c| c.name.clone()), "color": clan.and_then(|c| c.color.clone()) })
+            }
+            // MINEVATES PATCH: peaceful clans and their members, for the claims plugin
+            "pacificos" => {
+                let list: Vec<serde_json::Value> = st.book.clans.iter().filter(|c| c.pacifico).map(|c| serde_json::json!({ "tag": c.tag, "membros": c.members.iter().map(|m| m.key.clone()).collect::<Vec<_>>() })).collect();
+                serde_json::json!({ "ok": true, "clans": list })
             }
             other => return Err(format!("unknown kind {other}")),
         };

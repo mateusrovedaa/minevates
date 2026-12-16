@@ -32,8 +32,58 @@ fn show(e: &Entity, text: &str) -> bool {
     true
 }
 
+/// MINEVATES PATCH: a hologram for another plugin (the peaceful clan's sign, issue #103):
+/// `{"kind":"holo","op":"criar"|"apagar","name":..,"dim":..,"x":..,"y":..,"z":..,"text":..}`.
+/// Making one replaces the one of that name; it appears once a player is within 128 blocks.
+pub(crate) fn pedido(st: &mut State, v: &serde_json::Value) -> Result<(), String> {
+    let s = |k: &str| v.get(k).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let f = |k: &str| v.get(k).and_then(serde_json::Value::as_f64);
+    let name = s("name").to_lowercase();
+    if !store::valid_name(&name) {
+        return Err("bad name".into());
+    }
+    st.holos.criar.remove(&name);
+    if let Some(h) = st.holos.holos.remove(&name) {
+        st.holos.remove.push((h.dim, h.uuid));
+    }
+    if s("op") == "criar" {
+        let (Some(x), Some(y), Some(z)) = (f("x"), f("y"), f("z")) else { return Err("x, y and z are missing".into()) };
+        let text: String = s("text").chars().filter(|ch| !ch.is_control()).take(256).collect();
+        st.holos.criar.insert(name, Holo { uuid: String::new(), dim: s("dim"), x, y, z, text });
+    }
+    save(st);
+    Ok(())
+}
+
+fn criar_pedidos(st: &mut State, server: &Server) {
+    if st.holos.criar.is_empty() {
+        return;
+    }
+    let players = server.get_all_players();
+    let perto = |h: &Holo| {
+        players.iter().any(|p| {
+            let at = p.get_position();
+            p.get_world().get_dimension() == h.dim && (at.0 - h.x).powi(2) + (at.2 - h.z).powi(2) < 128.0 * 128.0
+        })
+    };
+    let prontos: Vec<String> = st.holos.criar.iter().filter(|(_, h)| perto(h)).map(|(n, _)| n.clone()).collect();
+    for name in prontos {
+        let Some(mut h) = st.holos.criar.remove(&name) else { continue };
+        let Some(world) = world_of(server, &h.dim) else { continue };
+        let e = world.spawn_entity(EntityType::TextDisplay, (h.x, h.y, h.z));
+        if !show(&e, &h.text) {
+            e.remove();
+            continue;
+        }
+        h.uuid = key(&e.get_uuid());
+        st.holos.holos.insert(name, h);
+    }
+    save(st);
+}
+
 /// Entities of deleted holograms whose chunk was not loaded then: remove them when they show up.
 pub(crate) fn tick(st: &mut State, server: &Server) {
+    criar_pedidos(st, server);
     if st.holos.remove.is_empty() {
         return;
     }

@@ -1090,7 +1090,8 @@ impl Plugin for Eventos {
         Ok(())
     }
 
-    /// Outros plugins nossos (clans, guerra) usam o webhook daqui: `{"kind":"discord","texto":...}`.
+    /// Outros plugins nossos (clans, guerra) usam o webhook daqui: `{"kind":"discord","texto":...}`,
+    /// e `"admin": true` manda para o canal da administracao.
     fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
         let v: serde_json::Value = serde_json::from_slice(&message).map_err(|e| e.to_string())?;
         if v.get("kind").and_then(serde_json::Value::as_str) != Some("discord") {
@@ -1102,7 +1103,12 @@ impl Plugin for Eventos {
         }
         let mut guard = try_lock().ok_or("ocupado")?;
         let st = guard.as_mut().ok_or("nao carregado")?;
-        discord(st, &texto);
+        // MINEVATES PATCH: `"admin": true` goes to the staff channel (griefing alerts, issue #103)
+        if v.get("admin").and_then(serde_json::Value::as_bool) == Some(true) {
+            discord_admin(st, &texto);
+        } else {
+            discord(st, &texto);
+        }
         Ok(b"{\"ok\":true}".to_vec())
     }
 

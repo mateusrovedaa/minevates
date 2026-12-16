@@ -154,6 +154,15 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   (`discord-webhook`), só no painel: é segredo. Precisa de `fs.read.data`,
   `fs.write.data`, `http.outbound` e `network.dns` no `pumpkin.toml`. Instalado
   em 11/12/2026 com `relampago-ligado = false` (só testes).
+  Clan pacífico (issue #103): `/clan pacifico confirmar`, só o líder, de graça;
+  trava o PvP em desligado, tira o clan da guerra (a taxa volta ao caixa) e só
+  pode ser desfeito `pacifico-dias` (7) depois. O `claims` pergunta ao `clans`
+  quais clans são pacíficos a cada 10 s e protege os terrenos dos membros e
+  `pacifico-faixa` (16) blocos em volta contra quem é de fora (quebrar, colocar,
+  balde, ferir animais, explosões), com aviso ao entrar e alerta para a staff
+  (no jogo, para quem tem `claims:admin`, e no canal da administração pelo
+  `eventos`). O holograma fica 2 blocos acima da casa do clan, feito pelo
+  `basics` quando alguém passa a até 128 blocos (pedido `holo` por IPC).
 
 O `basics` oficial não pergunta ao `clans` qual é a tag, e o `clans` oficial
 não tem cor de tag.

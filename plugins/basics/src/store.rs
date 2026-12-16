@@ -1169,6 +1169,9 @@ pub struct Holos {
     pub holos: BTreeMap<String, Holo>,
     /// (dimension, entity UUID) of deleted holograms whose entity could not be reached yet.
     pub remove: Vec<(String, String)>,
+    /// MINEVATES PATCH: holograms other plugins asked for (IPC `holo`), made when a player is
+    /// near enough for the chunk to be loaded. `uuid` is empty until then.
+    pub criar: BTreeMap<String, Holo>,
 }
 
 /// Hologram text as typed (`line one|line two` or `\n`) to the text shown.

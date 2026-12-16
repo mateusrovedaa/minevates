@@ -55,6 +55,14 @@ struct State {
     edge_block: u16,
     /// Player key to (clan tag, asked at this second), from the Clans plugin.
     clans: HashMap<String, (Option<String>, u64)>,
+    /// MINEVATES PATCH: peaceful clans (issue #103), asked of the Clans plugin every 10 s.
+    pacificos: Vec<land::Pacifico>,
+    /// Player key to the peaceful clan whose land they stand on (for the warning on entering).
+    vistos: HashMap<String, Option<String>>,
+    /// Griefing tries on peaceful land, for the staff: (player key, text). Sent from the tick.
+    alertas: Vec<(String, String)>,
+    /// Player key to the second of their last alert (one per 30 s).
+    alertado: HashMap<String, u64>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -154,22 +162,51 @@ fn deny(p: &Player, th: bool, owner: &str) {
 
 /// May this player do something needing `need` at this column? Says why not.
 fn may(p: &Player, x: i32, z: i32, need: u8) -> bool {
-    let Some(guard) = try_lock() else { return true };
-    let Some(st) = guard.as_ref() else { return true };
+    let Some(mut guard) = try_lock() else { return true };
+    let Some(st) = guard.as_mut() else { return true };
     let dim = p.get_world().get_dimension();
-    let Some(cl) = st.book.at(&dim, x, z) else { return true };
     let k = key(p);
-    if st.ignoring.contains(&k) || cl.level_of(&k, &p.get_name().to_lowercase()) >= need {
+    if st.ignoring.contains(&k) {
+        return true;
+    }
+    let name = p.get_name();
+    let lower = name.to_lowercase();
+    // MINEVATES PATCH: a peaceful clan's land and the band around it (issue #103)
+    let pacifico = st.book.pacifico_em(&st.pacificos, &dim, x, z, st.cfg.pacifico_faixa).map(|(pc, cl)| (pc.tag.clone(), pc.membros.contains(&k) || cl.level_of(&k, &lower) >= need));
+    let Some(cl) = st.book.at(&dim, x, z) else {
+        return match pacifico {
+            Some((tag, false)) => {
+                negar_pacifico(st, p, &tag, &dim, x, z);
+                false
+            }
+            _ => true,
+        };
+    };
+    if cl.level_of(&k, &lower) >= need || pacifico.as_ref().is_some_and(|(_, ok)| *ok) {
         return true;
     }
     let (owner, owner_name, clan_level) = (cl.owner.clone(), cl.owner_name.clone(), cl.trust.get(land::CLAN).copied().unwrap_or(0));
-    let mut guard = guard;
-    let Some(st) = guard.as_mut() else { return true };
     if clan_level >= need && same_clan(st, &k, &owner) {
         return true;
     }
-    deny(p, st.cfg.thai(), &owner_name);
+    match pacifico {
+        Some((tag, _)) => negar_pacifico(st, p, &tag, &dim, x, z),
+        None => deny(p, st.cfg.thai(), &owner_name),
+    }
     false
+}
+
+/// MINEVATES PATCH: says no on a peaceful clan's land and keeps an alert for the staff.
+fn negar_pacifico(st: &mut State, p: &Player, tag: &str, dim: &str, x: i32, z: i32) {
+    c::action_bar(p, &format!("&a☮ Territorio pacifico do [{tag}]: &cgriefing aqui e punido"));
+    let k = key(p);
+    let now = c::now_secs();
+    if st.alertado.get(&k).is_some_and(|at| now < at + 30) {
+        return;
+    }
+    st.alertado.insert(k.clone(), now);
+    let mundo = dim.trim_start_matches("minecraft:");
+    st.alertas.push((k, format!("{} tentou mexer no territorio pacifico do [{tag}] ({mundo} {x} {z})", p.get_name())));
 }
 
 /// Both players are in the same clan. Asks the Clans plugin, at most every 30 s per player.
@@ -489,6 +526,43 @@ fn on_tick(server: Server) {
     if !st.arrows.is_empty() {
         st.arrows.retain(|_, (_, until)| *until > now);
     }
+    // MINEVATES PATCH: peaceful clans (issue #103)
+    if st.secs % 10 == 1 {
+        st.pacificos = c::ipc("clans", &serde_json::json!({ "kind": "pacificos" }))
+            .and_then(|v| v.get("clans").cloned())
+            .and_then(|v| serde_json::from_value::<Vec<serde_json::Value>>(v).ok())
+            .map(|list| {
+                list.iter()
+                    .map(|c| land::Pacifico {
+                        tag: c.get("tag").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+                        membros: c.get("membros").and_then(serde_json::Value::as_array).map(|m| m.iter().filter_map(|k| k.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_else(|| std::mem::take(&mut st.pacificos));
+    }
+    for p in &players {
+        let k = key(p);
+        let at = p.get_position();
+        let aqui = st
+            .book
+            .pacifico_em(&st.pacificos, &p.get_world().get_dimension(), at.0.floor() as i32, at.2.floor() as i32, st.cfg.pacifico_faixa)
+            .filter(|(pc, _)| !pc.membros.contains(&k))
+            .map(|(pc, _)| pc.tag.clone());
+        if st.vistos.get(&k) != Some(&aqui) {
+            if let Some(tag) = &aqui {
+                c::tell(p, &format!("{PREFIX}&a☮ Voce entrou no territorio pacifico do clan [{tag}]. &7Este clan nao compete: griefing aqui e punido."));
+                c::action_bar(p, &format!("&a☮ Territorio pacifico do [{tag}]"));
+            }
+            st.vistos.insert(k, aqui);
+        }
+    }
+    for (_, texto) in std::mem::take(&mut st.alertas) {
+        for staff in players.iter().filter(|s| s.has_permission(&format!("{NS}:admin"))) {
+            c::tell(staff, &format!("{PREFIX}&c[Alerta] &f{texto}"));
+        }
+        let _ = c::ipc("eventos", &serde_json::json!({ "kind": "discord", "admin": true, "texto": format!("🚨 {texto}") }));
+    }
     if st.secs % 60 == 0 {
         for p in &players {
             let ledger = st.ledgers.entry(key(p)).or_default();
@@ -585,7 +659,11 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
 
 /// Explosions carry no world, so a claim at these columns in any dimension counts.
 fn blast_blocked(x: i32, z: i32) -> bool {
-    try_lock().as_ref().and_then(|g| g.as_ref()).is_some_and(|st| st.cfg.protect_explosions && st.book.claims.iter().any(|cl| !cl.explosions && cl.distance(x, z) <= 6))
+    // MINEVATES PATCH: a peaceful clan's band too (issue #103)
+    try_lock().as_ref().and_then(|g| g.as_ref()).is_some_and(|st| {
+        st.cfg.protect_explosions && st.book.claims.iter().any(|cl| !cl.explosions && cl.distance(x, z) <= 6)
+            || st.book.claims.iter().any(|cl| st.pacificos.iter().any(|p| p.membros.contains(&cl.owner)) && cl.distance(x, z) <= st.cfg.pacifico_faixa + 6)
+    })
 }
 
 struct OnEntityExplode;
@@ -873,6 +951,10 @@ impl Plugin for Claims {
             corner_block: id_of("glowstone"),
             edge_block: id_of("gold_block"),
             clans: HashMap::new(),
+            pacificos: Vec::new(),
+            vistos: HashMap::new(),
+            alertas: Vec::new(),
+            alertado: HashMap::new(),
         });
         c::save_json("status.json", &serde_json::json!({ "version": VERSION, "loaded_at": c::now_secs() }));
 

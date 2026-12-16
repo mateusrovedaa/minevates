@@ -1731,6 +1731,10 @@ impl Plugin for Basics {
         let amount = v.get("amount").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
         let mut guard = try_lock().ok_or("busy")?;
         let st = guard.as_mut().ok_or("not loaded")?;
+        if kind == "holo" {
+            holo::pedido(st, &v)?;
+            return Ok(b"{\"ok\":true}".to_vec());
+        }
         let k = st.key_of_name(name).ok_or("unknown player")?;
         // `%basics_…%` for the Placeholders plugin: {"kind":"placeholder","params":"balance","player":"Alice"}
         if kind == "placeholder" {

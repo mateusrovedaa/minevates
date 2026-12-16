@@ -28,6 +28,8 @@ pub struct Config {
     pub pvp_espera_horas: u32,
     /// MINEVATES PATCH: pilas from the clan's bank to leave PvP on (to free or off); back on is free.
     pub pvp_custo: f64,
+    /// MINEVATES PATCH: days a peaceful clan stays peaceful before the leader may undo it.
+    pub pacifico_dias: u32,
 }
 
 impl Default for Config {
@@ -45,6 +47,7 @@ impl Default for Config {
             arena: crate::arena::ArenaCfg::default(),
             pvp_espera_horas: 72,
             pvp_custo: 500.0,
+            pacifico_dias: 7,
         }
     }
 }
@@ -139,6 +142,21 @@ pub struct Clan {
     /// MINEVATES PATCH: when the leader last changed it (seconds; 0 = never).
     #[serde(default)]
     pub pvp_mudou: u64,
+    /// MINEVATES PATCH: a peaceful clan (`/clan pacifico`, issue #103): PvP locked off, no clan
+    /// war, and its members' land plus a band around it protected from outsiders (claims plugin).
+    #[serde(default)]
+    pub pacifico: bool,
+    /// MINEVATES PATCH: when it became peaceful (seconds).
+    #[serde(default)]
+    pub pacifico_desde: u64,
+}
+
+/// MINEVATES PATCH: why `/clan pacifico` did not change it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PacErro {
+    Cargo,
+    /// Seconds still to wait.
+    Espera(u64),
 }
 
 /// MINEVATES PATCH: why `/clan pvp` did not change it.
@@ -150,6 +168,8 @@ pub enum PvpErro {
     Espera(u64),
     /// What the bank has.
     SemCaixa(f64),
+    /// MINEVATES PATCH: a peaceful clan keeps PvP off.
+    Pacifico,
 }
 
 /// MINEVATES PATCH: whose PvP decides for a clan's members.
@@ -310,6 +330,8 @@ pub enum Erro {
     Cargo,
     Escala(String),
     Resultado,
+    /// MINEVATES PATCH: a peaceful clan does not go to war.
+    Pacifico,
 }
 
 /// Local day number and hour.
@@ -386,6 +408,9 @@ impl Book {
         self.virar_semana(now);
         let (_, aberta) = sexta_alvo(now);
         let tag = self.cargo(key, Rank::Officer)?;
+        if self.clans.iter().any(|c| c.tag == tag && c.pacifico) {
+            return Err(Erro::Pacifico);
+        }
         if !aberta || self.guerra.encerrada {
             return Err(Erro::Fechada);
         }
@@ -521,7 +546,7 @@ impl Book {
         if self.of(leader).is_some() {
             return Err(Problem::InAClan);
         }
-        self.clans.push(Clan { tag: tag.to_owned(), name, members: vec![Member { key: leader.to_owned(), name: leader_name.to_owned(), rank: Rank::Leader, desde: now }], home: None, friendly_fire: false, made: now, color: None, caixa: 0.0, pvp: PvpModo::Ligado, pvp_mudou: 0 });
+        self.clans.push(Clan { tag: tag.to_owned(), name, members: vec![Member { key: leader.to_owned(), name: leader_name.to_owned(), rank: Rank::Leader, desde: now }], home: None, friendly_fire: false, made: now, color: None, caixa: 0.0, pvp: PvpModo::Ligado, pvp_mudou: 0, pacifico: false, pacifico_desde: 0 });
         Ok(())
     }
 
@@ -606,6 +631,9 @@ impl Book {
         if clan.pvp == modo {
             return Err(PvpErro::Igual);
         }
+        if clan.pacifico {
+            return Err(PvpErro::Pacifico);
+        }
         let ligar = modo == PvpModo::Ligado;
         let livre_em = clan.pvp_mudou + u64::from(cfg.pvp_espera_horas) * 3600;
         if !ligar && clan.pvp_mudou > 0 && now < livre_em {
@@ -619,6 +647,41 @@ impl Book {
         clan.pvp = modo;
         clan.pvp_mudou = now;
         Ok(custo)
+    }
+
+    /// MINEVATES PATCH: `/clan pacifico`, leader only. Turning it on is free and at once: PvP
+    /// locked off and out of this week's war (the fee goes back to the bank). Turning it off only
+    /// `pacifico_dias` days later; PvP stays off until the leader changes it. Gives whether the
+    /// clan is peaceful now and its tag.
+    pub fn mudar_pacifico(&mut self, key: &str, cfg: &Config, now: u64) -> Result<(bool, String), PacErro> {
+        let clan = self.clans.iter_mut().find(|c| c.member(key).is_some()).ok_or(PacErro::Cargo)?;
+        if clan.rank_of(key) != Some(Rank::Leader) {
+            return Err(PacErro::Cargo);
+        }
+        let tag = clan.tag.clone();
+        if clan.pacifico {
+            let livre = clan.pacifico_desde + u64::from(cfg.pacifico_dias) * 86_400;
+            if now < livre {
+                return Err(PacErro::Espera(livre - now));
+            }
+            clan.pacifico = false;
+            return Ok((false, tag));
+        }
+        clan.pacifico = true;
+        clan.pacifico_desde = now;
+        if clan.pvp != PvpModo::Desligado {
+            clan.pvp = PvpModo::Desligado;
+            clan.pvp_mudou = now;
+        }
+        if let Some(at) = self.guerra.inscritos.iter().position(|i| i.tag == tag) {
+            let i = self.guerra.inscritos.remove(at);
+            if !self.guerra.encerrada
+                && let Some(cl) = self.clans.iter_mut().find(|c| c.tag == tag)
+            {
+                cl.caixa += i.pago;
+            }
+        }
+        Ok((true, tag))
     }
 
     /// Two players in the same clan that does not allow friendly fire.
@@ -712,6 +775,33 @@ mod tests {
         b.clans[0].caixa = 500.0;
         assert_eq!(b.mudar_pvp("a", PvpModo::Livre, &cfg, dia + 7200), Err(PvpErro::Espera(71 * 3600)));
         assert_eq!(b.mudar_pvp("a", PvpModo::Livre, &cfg, dia + 3600 + 3 * dia), Ok(500.0));
+    }
+
+    #[test]
+    fn clan_pacifico() {
+        let cfg = Config::default();
+        let mut b = Book::default();
+        b.create("RED", "Red", "a", "A", 0).unwrap();
+        b.join("RED", "b", "B", 10, 0).unwrap();
+        let dia = 86_400;
+        assert_eq!(b.mudar_pacifico("b", &cfg, dia), Err(PacErro::Cargo));
+        // inscrito na guerra: sai e a taxa volta ao caixa
+        b.guerra.inscritos.push(Inscrito { tag: "RED".into(), pago: 200.0, escala: Vec::new() });
+        assert_eq!(b.mudar_pacifico("a", &cfg, dia), Ok((true, "RED".into())));
+        assert!(b.clans[0].pacifico);
+        assert_eq!(b.clans[0].pvp, PvpModo::Desligado);
+        assert!(!b.pvp_de("b"));
+        assert!(b.guerra.inscritos.is_empty());
+        assert_eq!(b.clans[0].caixa, 200.0);
+        // PvP travado e sem guerra enquanto pacifico
+        assert_eq!(b.mudar_pvp("a", PvpModo::Ligado, &cfg, dia + 10), Err(PvpErro::Pacifico));
+        assert_eq!(b.inscrever("a", &cfg, dia + 10), Err(Erro::Pacifico));
+        // desligar so depois de 7 dias
+        assert_eq!(b.mudar_pacifico("a", &cfg, dia + 6 * dia), Err(PacErro::Espera(dia)));
+        assert_eq!(b.mudar_pacifico("a", &cfg, dia + 7 * dia), Ok((false, "RED".into())));
+        assert!(!b.clans[0].pacifico);
+        assert_eq!(b.clans[0].pvp, PvpModo::Desligado, "o PvP fica como estava");
+        assert_eq!(b.mudar_pvp("a", PvpModo::Ligado, &cfg, dia + 7 * dia), Ok(0.0));
     }
 
     #[test]
