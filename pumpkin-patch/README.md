@@ -46,6 +46,15 @@ vertical do Paper: as cavernas escuras embaixo da base tomavam o limite de monst
 nascia perto dos jogadores. Testes: `tests/bots/cama-reinicio.sh`, `aldeao-reposicao.sh`,
 `agrupar-itens.sh`, `agrupar-itens-coleta.sh`, `perfil.sh` e `monstro-vertical.sh`.
 
+0052 (issue #91, ainda não está no painel) a pesca funciona: a boia nunca rodava o tick básico de
+entidade, então não sabia que estava na água; afundava até o fundo, ficava parada como no chão e
+nenhum peixe mordia. Segue o `FishingHook` do jogo oficial: a boia boia na superfície, o peixe
+demora de 5 a 30 s para vir (menos com Isca, mais sem céu aberto, mais rápido na chuva), deixa o
+rastro na água e morde por 1 a 2 s, quando a boia afunda e puxar traz o item. A boia some depois
+de 1 min parada no chão e quando o dono guarda a vara, morre, sai ou se afasta mais de 32 blocos.
+Teste: `tests/bots/pesca.sh` (o `mcbot` ganhou o passo `fish`, que puxa quando a boia avisa que o
+peixe mordeu).
+
 O binário de 16/12/2026 com os patches 0001 a 0036 e 0040 a 0046 tem sha256
 `3e141b23a660952234b180d3fd4b31ee878d36528296abc942e9dadf4c6bf715`, no painel desde o reinício
 das 2h de 16/12 (rodada 2 da issue #81). 0046 a distância até a vila (aldeão e iron golem fora de

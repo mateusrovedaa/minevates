@@ -15,6 +15,7 @@
 //!   button <id>  (press a button of the open window, e.g. an enchanting table offer 0-2)
 //!   beacon <effect id> [effect id]  (choose the effects in an open beacon; speed is 0)
 //!   useitem [yaw] [pitch]  (right click into the air with the held item; pitch 90 = down)
+//!   fish <n> [seconds] [yaw] [pitch]  (cast a held fishing rod, reel in when it bites: FISHED or NOBITE)
 //!   dialog <id>  (press a dialog button that sends that custom click)   input <flags>  (keys held)
 //!   respawn  (after a death)
 //!   interact <entity id | type=N>   (right click an entity; ids come from the `ENTITY <id>
@@ -436,7 +437,9 @@ fn main() {
     let counts = Arc::new(Mutex::new(std::collections::BTreeMap::<i32, u64>::new()));
     let moves = Arc::new(Mutex::new(std::collections::BTreeMap::<i32, u64>::new()));
     let (done_tx, done_rx) = mpsc::channel::<()>();
+    let bite = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
+        let bite = bite.clone();
         let conn = conn.clone();
         let pos = pos.clone();
         let window = window.clone();
@@ -493,9 +496,16 @@ fn main() {
                     // Movement by entity type: how much the server says about entities that only ride
                     let kind = r.varint().and_then(|eid| kinds.get(&eid).copied()).unwrap_or(-1);
                     *moves.lock().unwrap().entry(kind).or_insert(0) += 1;
-                } else if meta && id == cb::play::SET_ENTITY_DATA.0 {
+                } else if id == cb::play::SET_ENTITY_DATA.0 {
                     let eid = r.varint().unwrap_or(-1);
-                    println!("META {eid} {}", entity_data(&mut r));
+                    let data = entity_data(&mut r);
+                    // A fishing bobber (type 160) whose "biting" flag (index 9) turned on: the `fish` step reels in
+                    if kinds.get(&eid) == Some(&160) && data.split(' ').any(|d| d == "9:true") {
+                        bite.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    if meta {
+                        println!("META {eid} {data}");
+                    }
                 } else if meta && id == cb::play::SET_PASSENGERS.0 {
                     let vehicle = r.varint().unwrap_or(-1);
                     let n = r.varint().unwrap_or(0);
@@ -798,6 +808,37 @@ fn main() {
                 b.extend_from_slice(&v.get(1).copied().unwrap_or(90.0).to_be_bytes());
                 let _ = conn.lock().unwrap().send(sb::play::USE_ITEM.0, &b);
                 println!("USEDITEM");
+            }
+            "fish" => {
+                // fish <n> [seconds] [yaw] [pitch]: cast, reel in when the bobber bites, n times;
+                // prints FISHED for each bite caught in time, NOBITE when none came in `seconds`
+                let v: Vec<f32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                let (n, limite) = (v.first().copied().unwrap_or(1.0) as u32, v.get(1).copied().unwrap_or(60.0));
+                let (yaw, pitch) = (v.get(2).copied().unwrap_or(0.0), v.get(3).copied().unwrap_or(30.0));
+                let mut usar = |seq: &mut i32| {
+                    *seq += 1;
+                    let mut b = Vec::new();
+                    put_varint(&mut b, 0);
+                    put_varint(&mut b, *seq);
+                    b.extend_from_slice(&yaw.to_be_bytes());
+                    b.extend_from_slice(&pitch.to_be_bytes());
+                    let _ = conn.lock().unwrap().send(sb::play::USE_ITEM.0, &b);
+                };
+                for _ in 0..n {
+                    bite.store(false, std::sync::atomic::Ordering::Relaxed);
+                    usar(&mut seq);
+                    let inicio = Instant::now();
+                    while !bite.load(std::sync::atomic::Ordering::Relaxed) && inicio.elapsed().as_secs_f32() < limite {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    let mordeu = bite.load(std::sync::atomic::Ordering::Relaxed);
+                    usar(&mut seq);
+                    println!("{}", if mordeu { "FISHED" } else { "NOBITE" });
+                    std::thread::sleep(Duration::from_millis(1500));
+                    if !mordeu {
+                        break;
+                    }
+                }
             }
             "click" => {
                 // click <slot> [button 0=left 1=right] [mode 0=pickup 1=shift]: in the open window
