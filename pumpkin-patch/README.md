@@ -160,3 +160,10 @@ um Kill). O de 10h12 (0001 a 0010) tinha
 `e841b837a00f65ba45f5e17454b2037812a5010e2b4c1596c49645544230b05f`. O
 anterior (0001 a 0003), `67e7f2cb03f793b30a66b92a1130305eed5c4123f907478a960755547cb56a12`,
 ficou no painel como `pumpkin.bak-12-12`.
+
+0053 (ainda não está no painel) hora e clima certos depois de trocar de mundo: o cliente refaz o
+mundo ao passar por um portal ou renascer e esquece a chuva, e o relógio do dia só ia no login ou
+num `/time` (e só para quem estava naquele mundo). Quem entrou no Nether via a hora do Nether no
+overworld, e quem estava no Nether quando a noite passou continuava de noite ao voltar. Segue o
+`PlayerList.sendLevelInfo` do jogo oficial: depois do respawn vão o relógio e, se chove, a chuva
+e o trovão. Teste: `tests/bots/hora-chuva-portal.sh` (o `mcbot` mostra `TIME` e `GAMEEVENT`).

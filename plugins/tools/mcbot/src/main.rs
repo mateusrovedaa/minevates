@@ -691,6 +691,15 @@ fn main() {
                     println!("INFOREMOVE {}", r.varint().unwrap_or(0));
                 } else if id == cb::play::RESPAWN.0 {
                     println!("RESPAWN");
+                } else if id == cb::play::GAME_EVENT.0 {
+                    // 1 rain starts, 2 rain stops, 7 rain level, 8 thunder level
+                    let ev = r.take(1).map_or(-1, |b| i32::from(b[0]));
+                    let v = r.take(4).map_or(0.0, |b| f32::from_be_bytes(b.try_into().unwrap_or([0; 4])));
+                    println!("GAMEEVENT {ev} {v}");
+                } else if id == cb::play::SET_TIME.0 {
+                    // game time, then the clock updates (a day clock only comes at a join or a set)
+                    let _ = r.take(8);
+                    println!("TIME clocks={}", r.varint().unwrap_or(-1));
                 } else if id == cb::play::MAP_ITEM_DATA.0 {
                     // map id, scale, locked, optional icons, then the patch: columns, rows, x, z, data
                     let map = r.varint().unwrap_or(-1);
