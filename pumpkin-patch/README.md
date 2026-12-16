@@ -28,9 +28,20 @@ composteira: o jogo oficial só pede a borda do topo do bloco de baixo (issue #4
 jogador põe agachado, senão abre a janela dele. Testes: `tests/bots/wither.sh` e
 `tests/bots/trilho-funil.sh`.
 
+O binário de 16/12/2026 com os patches 0001 a 0036 e 0040 a 0046 tem sha256
+`3e141b23a660952234b180d3fd4b31ee878d36528296abc942e9dadf4c6bf715`, no painel desde o reinício
+das 2h de 16/12 (rodada 2 da issue #81). 0046 a distância até a vila (aldeão e iron golem fora de
+vila decidem para onde andar por ela) olhava seção por seção, camada por camada até 6 seções
+(377 consultas sem vila, pedidas para 125 seções a cada passeio), e montava o caminho do arquivo
+da região a cada consulta: cerca de 20 ms por aldeão na farm de ferro, à noite. Agora olha só as
+seções que têm POI nas regiões ao alcance (mesma distância, conferida contra a busca antiga num
+teste), e monta o caminho só ao carregar a região. No mundo real da farm, à noite: aldeão de
+116 µs para 30 µs em média e pico de 20,8 ms para 0,8 ms; entidades de 8,3 ms para 2,8 ms
+(`HORA=20000 tests/bots/farm-real.sh`).
+
 O binário de 16/12/2026 com os patches 0001 a 0036 e 0040 a 0045 tem sha256
-`491af749de0f2b8c3d45519392fafb6aaa0efe2d7d1151de17b4d5d5e083cd08`, no painel desde o reinício
-da madrugada de 16/12 (rodada 1 da issue #81, contra o lag da farm de ferro). 0045 mudança de
+`491af749de0f2b8c3d45519392fafb6aaa0efe2d7d1151de17b4d5d5e083cd08`, no painel da madrugada de
+16/12 até as 2h (rodada 1 da issue #81, contra o lag da farm de ferro). 0045 mudança de
 bloco que outro mob ou um jogador faz (abrir um portão, uma porta) só marca os mobs cujo caminho
 passa perto; a busca de caminho roda no próximo tick de cada um, e não dentro do clique. Antes, um
 clique num portão em cima da farm rodava na hora a busca de todos os aldeões em pânico, e o

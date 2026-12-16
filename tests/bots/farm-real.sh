@@ -3,6 +3,7 @@
 # da farm (-10718 70 -1032) e da base (-10800 75 -940) baixadas do servidor (nao vao para o repo).
 # Dois bots ficam onde os jogadores ficam e o /perfil mede 60 s. PORTAO=1 abre e fecha um portao
 # em cima da farm a cada 3 s, como o clique que travava o servidor 11 s (16/12).
+# HORA=20000 poe a noite (no servidor os aldeoes da farm pesam a noite).
 # Saida: o resumo do /perfil e o pior tick; nao confere nada, e medicao.
 source "$(dirname "$0")/lib.sh"
 [ -n "${MUNDO:-}" ] || { echo "falta MUNDO=<pasta do mundo real>"; exit 2; }
@@ -12,6 +13,7 @@ bot Farm "wait 140; quit"
 sleep 4
 c "gamemode spectator Base"; c "tp Base -10800 76 -940"
 c "gamemode spectator Farm"; c "tp Farm -10717 74 -1033"
+[ -n "${HORA:-}" ] && c "time set $HORA"
 sleep 25                      # carrega os chunks e deixa os mobs acordarem
 q "perfil" > /dev/null        # zera
 if [ -n "${PORTAO:-}" ]; then

@@ -1,0 +1,153 @@
+From e974f85a52db49b26940d29c902e062065bbda0f Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Wed, 16 Dec 2026 01:27:11 -0300
+Subject: [PATCH] minevates: village distance walks only the sections with POIs
+
+Vanilla PoiManager.sectionsToVillage reads a distance tracker in O(1). Pumpkin probed every section
+shell by shell up to 6 away (377 lookups when there is no village), and VillageBoundRandomStroll
+asks it for 125 sections, so each stroll attempt of a villager or iron golem away from a village
+did ~47 000 lookups, each formatting the region file path: ~20 ms per villager at iron farms.
+Walk only the sections that hold POIs in the regions within reach (same Manhattan distance), and
+build the region path only when the region is loaded from disk. A test checks the result against
+the shell search.
+---
+ crates/pumpkin-world/src/poi/mod.rs | 89 ++++++++++++++++++++++-------
+ 1 file changed, 69 insertions(+), 20 deletions(-)
+
+diff --git a/crates/pumpkin-world/src/poi/mod.rs b/crates/pumpkin-world/src/poi/mod.rs
+index 1ee8a879..8320d6e8 100644
+--- a/crates/pumpkin-world/src/poi/mod.rs
++++ b/crates/pumpkin-world/src/poi/mod.rs
+@@ -489,6 +489,7 @@ fn sort_records(records: &mut [PoiRecord], center: BlockPos) {
+     });
+ }
+ 
++#[cfg(test)]
+ fn sections_at_distance(section: SectionPos, distance: i32) -> Vec<SectionPos> {
+     if distance == 0 {
+         return vec![section];
+@@ -544,13 +545,12 @@ impl PoiStorage {
+         (chunk_x >> 5, chunk_z >> 5)
+     }
+ 
+-    fn region_path(&self, rx: i32, rz: i32) -> PathBuf {
+-        self.folder.join(format!("r.{rx}.{rz}.mca"))
+-    }
+-
+     fn get_or_load_region(&mut self, rx: i32, rz: i32) -> &mut PoiRegion {
+-        let path = self.region_path(rx, rz);
++        // MINEVATES PATCH: build the file path only when the region is not in memory yet; it
++        // was formatted on every lookup, and village distance checks do tens of thousands.
++        let folder = &self.folder;
+         self.regions.entry((rx, rz)).or_insert_with(|| {
++            let path = folder.join(format!("r.{rx}.{rz}.mca"));
+             PoiRegion::load(&path).unwrap_or_else(|e| {
+                 if path.exists() {
+                     warn!("Failed to load POI region {}: {}", path.display(), e);
+@@ -606,16 +606,21 @@ impl PoiStorage {
+         records
+     }
+ 
++    #[cfg(test)]
+     fn is_village_center(&mut self, section: SectionPos) -> bool {
+         let region = self.get_or_load_region(section.x >> 5, section.z >> 5);
+-        region.section_entries(section).is_some_and(|entries| {
+-            entries.values().any(|entry| {
+-                typed_record(entry).is_some_and(|record| {
+-                    record
+-                        .poi_type
+-                        .has_tag(&PointOfInterestType::MINECRAFT_VILLAGE)
+-                        && record.is_occupied()
+-                })
++        region
++            .section_entries(section)
++            .is_some_and(Self::is_village_section)
++    }
++
++    fn is_village_section(entries: &FxHashMap<(i32, i32, i32), PoiEntry>) -> bool {
++        entries.values().any(|entry| {
++            typed_record(entry).is_some_and(|record| {
++                record
++                    .poi_type
++                    .has_tag(&PointOfInterestType::MINECRAFT_VILLAGE)
++                    && record.is_occupied()
+             })
+         })
+     }
+@@ -813,15 +818,26 @@ impl PoiStorage {
+     pub const MAX_VILLAGE_DISTANCE: i32 = 6;
+ 
+     pub fn sections_to_village(&mut self, section: SectionPos) -> i32 {
+-        for distance in 0..=Self::MAX_VILLAGE_DISTANCE {
+-            if sections_at_distance(section, distance)
+-                .into_iter()
+-                .any(|candidate| self.is_village_center(candidate))
+-            {
+-                return distance;
++        // MINEVATES PATCH: vanilla keeps this distance in a tracker and reads it in O(1). Probing
++        // every section shell by shell (377 lookups when there is no village, called for 125
++        // sections per villager stroll) cost ~20 ms per villager at iron farms. Walk only the
++        // sections that hold POIs in the regions within reach; same Manhattan distance.
++        let max = Self::MAX_VILLAGE_DISTANCE;
++        let mut best = max + 1;
++        for rx in (section.x - max) >> 5..=(section.x + max) >> 5 {
++            for rz in (section.z - max) >> 5..=(section.z + max) >> 5 {
++                let region = self.get_or_load_region(rx, rz);
++                for (candidate, entries) in &region.sections {
++                    let distance = (candidate.x - section.x).abs()
++                        + (candidate.y - section.y).abs()
++                        + (candidate.z - section.z).abs();
++                    if distance < best && Self::is_village_section(entries) {
++                        best = distance;
++                    }
++                }
+             }
+         }
+-        Self::MAX_VILLAGE_DISTANCE + 1
++        best
+     }
+ 
+     pub fn refresh_section(&mut self, section: SectionPos, found: &[(BlockPos, PoiType)]) {
+@@ -1204,6 +1220,39 @@ mod tests {
+         );
+     }
+ 
++    // MINEVATES PATCH: the sparse walk gives the same distance as probing shell by shell.
++    #[test]
++    fn poi_sections_to_village_matches_the_shell_search() {
++        let dir = std::env::temp_dir().join("pumpkin_poi_village_sparse_test");
++        let _ = std::fs::remove_dir_all(&dir);
++        let mut storage = PoiStorage::new(dir);
++        for (x, y, z) in [(0, 64, 0), (40, 80, -30), (-500, 10, 520), (530, 64, 9)] {
++            let pos = BlockPos(Vector3::new(x, y, z));
++            assert!(storage.add_poi(pos, PoiType::Home));
++            assert_eq!(
++                storage.take(&|poi_type| poi_type == PoiType::Home, &|_, _| true, pos, 1),
++                Some(pos)
++            );
++        }
++        let shell = |storage: &mut PoiStorage, section: SectionPos| {
++            (0..=PoiStorage::MAX_VILLAGE_DISTANCE)
++                .find(|&d| {
++                    sections_at_distance(section, d)
++                        .into_iter()
++                        .any(|candidate| storage.is_village_center(candidate))
++                })
++                .unwrap_or(PoiStorage::MAX_VILLAGE_DISTANCE + 1)
++        };
++        for sx in (-40..=40).step_by(3) {
++            for sz in (-40..=40).step_by(3) {
++                for sy in [-1, 0, 4, 5, 9] {
++                    let section = SectionPos::new(sx, sy, sz);
++                    assert_eq!(storage.sections_to_village(section), shell(&mut storage, section));
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn poi_refresh_section() {
+         let dir = std::env::temp_dir().join("pumpkin_poi_refresh_test");
+-- 
+2.55.0
+
