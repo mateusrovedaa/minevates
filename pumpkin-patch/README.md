@@ -167,3 +167,10 @@ num `/time` (e só para quem estava naquele mundo). Quem entrou no Nether via a 
 overworld, e quem estava no Nether quando a noite passou continuava de noite ao voltar. Segue o
 `PlayerList.sendLevelInfo` do jogo oficial: depois do respawn vão o relógio e, se chove, a chuva
 e o trovão. Teste: `tests/bots/hora-chuva-portal.sh` (o `mcbot` mostra `TIME` e `GAMEEVENT`).
+
+0054 (issue #103, ainda não está no painel) pisar na plantação passa pela proteção: quando um
+jogador cai na terra arada e ela ia virar terra, o Pumpkin dispara o `BlockBreakEvent` da terra
+arada, e se um plugin cancelar ela continua. O `claims` já recusa a quebra em terreno de outro e
+na faixa de um clan pacífico, com o mesmo aviso e o alerta para a staff; o `blocklog` registra
+quem pisou. Teste: `tests/bots/plantacao-pisoteio.sh` (o `mcbot` ganhou o `move ... 0`, que move
+no ar para o servidor contar a queda).

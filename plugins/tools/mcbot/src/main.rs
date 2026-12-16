@@ -8,7 +8,7 @@
 //! mcbot <host:port> <name> "<script>"
 //! script steps separated by `;`:
 //!   wait <seconds>     cmd <command without />     chat <message>
-//!   move <dx> <dy> <dz> (relative walk, one packet)  quit
+//!   move <dx> <dy> <dz> [0] (relative walk, one packet; 0 = in the air)  quit
 //!   dig <x> <y> <z> [seconds]   place <x> <y> <z> [face]   drop   slot <0-8>
 //!   (block coordinates accept `~` and `~N`, relative to the block the bot stands in)
 //!   click <slot> [button] [mode]  (in the window the server opened)   closewin
@@ -234,13 +234,17 @@ struct Pos {
 }
 
 fn play_move(conn: &Arc<Mutex<Conn>>, p: Pos) {
+    play_move_ground(conn, p, true);
+}
+
+fn play_move_ground(conn: &Arc<Mutex<Conn>>, p: Pos, ground: bool) {
     let mut b = Vec::new();
     for v in [p.x, p.y, p.z] {
         b.extend_from_slice(&v.to_be_bytes());
     }
     b.extend_from_slice(&0f32.to_be_bytes());
     b.extend_from_slice(&0f32.to_be_bytes());
-    b.push(0x01); // on ground
+    b.push(u8::from(ground)); // 0x01 = on ground
     let _ = conn.lock().unwrap().send(sb::play::MOVE_PLAYER_POS_ROT.0, &b);
 }
 
@@ -754,9 +758,10 @@ fn main() {
             "move" => {
                 let d: Vec<f64> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
                 let cur = *pos.lock().unwrap();
-                if let (Some(p), [dx, dy, dz]) = (cur, d.as_slice()) {
+                // move <dx> <dy> <dz> [0]: a trailing 0 moves in the air (the server counts the fall)
+                if let (Some(p), [dx, dy, dz, rest @ ..]) = (cur, d.as_slice()) {
                     let np = Pos { x: p.x + dx, y: p.y + dy, z: p.z + dz };
-                    play_move(&conn, np);
+                    play_move_ground(&conn, np, rest.first() != Some(&0.0));
                     *pos.lock().unwrap() = Some(np);
                 }
             }

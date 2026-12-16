@@ -1,0 +1,44 @@
+From 4bf872e98fea0ff1d5a9f21cd927cd2a9a3e5e44 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Wed, 16 Dec 2026 14:27:42 -0300
+Subject: [PATCH] minevates: a player trampling farmland fires BlockBreakEvent
+
+Plugins had no way to stop it: the claims plugin protected every block of a claim except the
+farmland under the crops, which anyone could jump on. Cancelling the event keeps the farmland.
+---
+ .../pumpkin-core/src/block/blocks/farmland.rs | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/farmland.rs b/crates/pumpkin-core/src/block/blocks/farmland.rs
+index 5c47b589..7b6702d7 100644
+--- a/crates/pumpkin-core/src/block/blocks/farmland.rs
++++ b/crates/pumpkin-core/src/block/blocks/farmland.rs
+@@ -75,6 +75,25 @@ impl BlockBehaviour for FarmlandBlock {
+                     |player| !args.world.is_in_spawn_protection(player, &pos),
+                 );
+                 let dim = entity.entity_dimension.load();
++                let mut can_trample = can_trample;
++                // MINEVATES: a player trampling farmland goes through `BlockBreakEvent`, so the
++                // claims plugin protects crops the same way it protects any other block (issue #103).
++                if can_trample
++                    && let Some(player) = args
++                        .entity
++                        .get_player()
++                        .and_then(|p| args.world.get_player_by_id(p.entity_id()))
++                    && let Some(server) = args.world.server.upgrade()
++                {
++                    let event = crate::plugin::api::events::block::block_break::BlockBreakEvent::new(
++                        Some(player),
++                        &Block::FARMLAND,
++                        pos,
++                        0,
++                        false,
++                    );
++                    can_trample = !server.plugin_manager.fire_blocking(&server, event).cancelled;
++                }
+                 if can_trample && dim.width * dim.width * dim.height > 0.512 {
+                     args.world.set_block_state(
+                         &pos,
+-- 
+2.55.0
+

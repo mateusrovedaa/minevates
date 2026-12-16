@@ -162,7 +162,8 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   balde, ferir animais, explosões), com aviso ao entrar e alerta para a staff
   (no jogo, para quem tem `claims:admin`, e no canal da administração pelo
   `eventos`). O holograma fica 2 blocos acima da casa do clan, feito pelo
-  `basics` quando alguém passa a até 128 blocos (pedido `holo` por IPC).
+  `basics` quando alguém passa a até 128 blocos (pedido `holo` por IPC). Pisar na plantação
+  também é bloqueado, mas precisa do Pumpkin com o patch 0054.
 
 O `basics` oficial não pergunta ao `clans` qual é a tag, e o `clans` oficial
 não tem cor de tag.
