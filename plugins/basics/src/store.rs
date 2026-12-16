@@ -162,6 +162,9 @@ pub struct Config {
     pub chat_format: String,
     /// MINEVATES PATCH: `/p` (perto) reaches players in the same world within this many blocks.
     pub local_chat_radius: f64,
+    /// MINEVATES PATCH: channel plain chat goes to when a player joins: "perto" or "global". Empty =
+    /// global without the [G] mark, as the chat was before the channels (see `canal`).
+    pub default_channel: String,
     /// Lines sent to a player on join: {name} {online}.
     pub motd: Vec<String>,
     /// Lines broadcast in turn every `announce-interval` seconds (0 or empty = off).
@@ -239,6 +242,7 @@ impl Default for Config {
             msg_format: "&7[&f{from} &7-> &f{to}&7] &f{message}".into(),
             chat_format: "{prefix}{name}{suffix}&7: &f{message}".into(),
             local_chat_radius: 100.0,
+            default_channel: String::new(),
             motd: Vec::new(),
             announcements: Vec::new(),
             announce_interval: 600,

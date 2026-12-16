@@ -38,7 +38,7 @@ z2 = 10
 T
 servidor basics regions graves clans
 ATAQUES=$(for i in $(seq 1 80); do printf 'attack type=159; wait 0.5; '; done)
-bot Alfa "wait 8; cmd clan create AAA; wait 1; cmd clan caixa depositar 60; wait 1; cmd guerra inscrever; wait 1; cmd guerra; wait 13; $ATAQUES wait 3; chat oi; wait 5; quit"
+bot Alfa "wait 8; cmd clan create AAA; wait 1; cmd clan caixa depositar 60; wait 1; cmd guerra inscrever; wait 1; cmd guerra; wait 13; $ATAQUES wait 3; cmd g oi; wait 5; quit"
 bot Beta "wait 8; cmd clan create BBB; wait 1; cmd clan caixa depositar 60; wait 1; cmd guerra inscrever; wait 95; respawn; wait 5; quit"
 for b in Alfa Beta; do c "gamemode survival $b"; done
 c "tp Alfa 0.5 120 -5.5"; c "tp Beta 0.5 120 5.5"

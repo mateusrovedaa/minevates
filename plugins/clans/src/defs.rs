@@ -697,6 +697,19 @@ pub fn chat_line(cfg: &Config, tag: &str, player: &str, message: &str) -> String
     cfg.chat_format.replace("{tag}", tag).replace("{player}", player).replace("{message}", &said)
 }
 
+/// MINEVATES PATCH: `/clan c <message>` as `/cc <message>`. Basics owns the chat channels, so mute
+/// and log are the same whichever way the line is sent. `None` for any other command.
+pub fn como_cc(command: &str) -> Option<String> {
+    let (first, rest) = command.trim_start_matches('/').split_once(char::is_whitespace)?;
+    let first = first.rsplit(':').next().unwrap_or_default();
+    if !["clan", "clans"].iter().any(|n| first.eq_ignore_ascii_case(n)) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let (word, message) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    ["c", "chat"].iter().any(|n| word.eq_ignore_ascii_case(n)).then(|| format!("cc {}", message.trim()).trim_end().to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,6 +849,16 @@ mod tests {
         assert_eq!(b.leave("a"), Ok(()));
         assert_eq!(b.disband("b").map(|c| c.tag), Ok("RED".into()));
         assert!(b.clans.is_empty());
+    }
+
+    #[test]
+    fn clan_c_vira_cc() {
+        assert_eq!(como_cc("clan c oi  gente").as_deref(), Some("cc oi  gente"));
+        assert_eq!(como_cc("/Clans CHAT oi").as_deref(), Some("cc oi"));
+        assert_eq!(como_cc("clans:clan c").as_deref(), Some("cc"));
+        for outro in ["clan", "clan create c", "clan color c", "cc oi", "msg clan c"] {
+            assert_eq!(como_cc(outro), None, "{outro}");
+        }
     }
 
     #[test]

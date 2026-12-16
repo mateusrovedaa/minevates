@@ -264,7 +264,8 @@ details.log li b{color:var(--ink)}
       </tbody></table>
       <h3 style="margin-top:20px">Membro</h3>
       <table class="cmds"><tbody>
-        <tr><td><code>/cc &lt;mensagem&gt;</code></td><td>Chat só do clan (também <code>/clan c</code>).</td></tr>
+        <tr><td><code>/cc &lt;mensagem&gt;</code></td><td>Envia uma mensagem só para o clan (também <code>/clan c</code>).</td></tr>
+        <tr><td><code>/cc</code></td><td>Passa a falar no chat do clan até você trocar de canal ou sair do servidor.</td></tr>
         <tr><td><code>/clan home</code></td><td>Vai para a base do clan após 3 segundos parado.</td></tr>
         <tr><td><code>/clan caixa</code></td><td>Mostra o caixa do clan. <code>/clan caixa depositar &lt;valor&gt;</code> põe dinheiro nele.</td></tr>
         <tr><td><code>/clan leave</code></td><td>Sai do clan. O líder precisa antes passar a liderança ou desfazer o clan.</td></tr>
@@ -302,8 +303,8 @@ details.log li b{color:var(--ink)}
   <div class="grid3">
     <div class="card"><h3>Andar pelo mapa</h3><table class="cmds"><tbody>
       <tr><td><code>/spawn</code></td><td>Volta ao spawn.</td></tr>
-      <tr><td><code>/back</code></td><td>Volta ao lugar anterior ou onde você morreu.</td></tr>
-      <tr><td><code>/rtp</code></td><td>Teleporte aleatório de 200 a 3.000 blocos, só no mundo normal. Uma vez por minuto. Também <code>/wild</code>.</td></tr>
+      <tr><td><code>/back</code></td><td>Volta ao lugar da sua última morte. Custa 30 pilas.</td></tr>
+      <tr><td><code>/rtp</code></td><td>Teleporte aleatório de 200 a 3.000 blocos, só no mundo normal. Uma vez por minuto; 3 grátis por dia, depois 50 pilas cada. Também <code>/wild</code>.</td></tr>
       <tr><td><code>/warp arena</code></td><td>Visita a arena da guerra de clans. <code>/warp</code> lista os lugares.</td></tr>
     </tbody></table></div>
     <div class="card"><h3>Casas</h3><table class="cmds"><tbody>
@@ -325,10 +326,14 @@ details.log li b{color:var(--ink)}
     <div class="card"><h3>Conversa</h3><table class="cmds"><tbody>
       <tr><td><code>/m &lt;nick&gt; &lt;msg&gt;</code></td><td>Mensagem privada (também <code>/pm</code>).</td></tr>
       <tr><td><code>/r &lt;msg&gt;</code></td><td>Responde a última privada.</td></tr>
-      <tr><td><code>/p &lt;msg&gt;</code></td><td>Fala só com quem está a até 100 blocos de você.</td></tr>
       <tr><td><code>/mail send &lt;nick&gt; &lt;msg&gt;</code></td><td>Recado para quem está offline (a pessoa precisa já ter entrado no servidor). Ler: <code>/mail</code>. Apagar: <code>/mail clear</code>.</td></tr>
-      <tr><td><code>/cc &lt;msg&gt;</code></td><td>Chat do clan.</td></tr>
     </tbody></table></div>
+    <div class="card"><h3>Canais de chat</h3><table class="cmds"><tbody>
+      <tr><td><code>/g</code></td><td><b style="color:#55ff55">[G] Global</b>: todo mundo no servidor.</td></tr>
+      <tr><td><code>/p</code></td><td><b style="color:#ffff55">[P] Perto</b>: quem está no mesmo mundo, a até 100 blocos. É o canal de quem entra.</td></tr>
+      <tr><td><code>/cc</code></td><td><b style="color:#55ffff">[C] Clan</b>: só o seu clan, a qualquer distância.</td></tr>
+      <tr><td><code>/chats</code></td><td>Explica os canais e mostra o seu.</td></tr>
+    </tbody></table><p style="margin-top:10px;color:var(--soft);font-size:14px">O comando sozinho troca o canal em que você fala, até sair do servidor. Com mensagem, como <code>/g alguém vende ferro?</code>, envia só aquela. Você recebe os três, seja qual for o seu.</p></div>
     <div class="card"><h3>Ajuda</h3><table class="cmds"><tbody>
       <tr><td><code>/tutorial</code></td><td>Guia de entrada.</td></tr>
       <tr><td><code>/clantutorial</code></td><td>Guia de clans.</td></tr>
@@ -393,7 +398,7 @@ details.log li b{color:var(--ink)}
     <div class="card"><h3>Relâmpago automático</h3>
       <p>Sorteados de tempos em tempos, quando há gente suficiente online. Duram poucos minutos e pagam pilas aos primeiros colocados.</p>
       <ul class="rules" style="padding-left:1.2em">
-        <li><b>Corrida do chat</b>: aparece uma palavra embaralhada, uma conta ou uma pergunta. O primeiro a acertar no chat ganha.</li>
+        <li><b>Corrida do chat</b>: aparece uma palavra embaralhada, uma conta ou uma pergunta. O primeiro a acertar no chat ganha. Digite a resposta direto, em qualquer canal: com <code>/g</code> ou outro comando ela não conta.</li>
         <li><b>Febre do minério</b>: quem quebrar mais do minério sorteado em 10 minutos ganha.</li>
         <li><b>Drop em dobro</b>: por 10 minutos, os minérios dão um item a mais para todo mundo.</li>
       </ul>
@@ -424,11 +429,43 @@ details.log li b{color:var(--ink)}
   <details class="log" open><summary>Próxima atualização <span>atualização com reinício</span></summary><div>
     <h4>Correções</h4>
     <ul>
+      <li>Pular na plantação de outro jogador não estraga mais a terra arada: dentro de terrenos e no território de um clan pacífico, pisar vale como quebrar bloco e é bloqueado (<a href="https://github.com/mateusrovedaa/minevates/issues/103">#103</a>).</li>
+    </ul>
+  </div></details>
+
+  <details class="log" open><summary>16/12, tarde: clan pacífico e canais de chat <span>atualização com reinício</span></summary><div>
+    <h4>Clan pacífico (<a href="https://github.com/mateusrovedaa/minevates/issues/103">#103</a>)</h4>
+    <ul>
+      <li>O líder pode tornar o clan pacífico com <b>/clan pacifico</b> (o comando explica tudo; <b>/clan pacifico confirmar</b> liga). É de graça e só dá para desfazer 7 dias depois.</li>
+      <li>O clan abre mão de competir: o PvP de todos fica desligado e o clan não entra na guerra de clans.</li>
+      <li>Em troca, nos terrenos dos membros e até 16 blocos em volta, quem é de fora não quebra, não coloca blocos, não usa balde e não fere animais. Quem chega vê o aviso, e um holograma fica na casa do clan. Tentativas de griefing avisam a staff.</li>
+    </ul>
+    <h4>Chat (<a href="https://github.com/mateusrovedaa/minevates/issues/60">#60</a>, feito pelo Rafael)</h4>
+    <ul>
+      <li>O chat agora tem três canais: <b>[G]</b> Global, <b>[P]</b> Perto (até 100 blocos) e <b>[C]</b> Clan. Você recebe os três.</li>
+      <li><b>Quem entra fala no Perto.</b> Para falar com todo mundo, use <code>/g &lt;mensagem&gt;</code>. O jogo lembra disso nas suas 3 primeiras mensagens.</li>
+      <li><code>/g</code>, <code>/p</code> e <code>/cc</code> sem mensagem trocam o canal em que você fala, até sair do servidor. <code>/chats</code> explica tudo no jogo.</li>
+      <li>Quem está silenciado também não fala no chat do clan.</li>
+    </ul>
+    <h4>Mudanças</h4>
+    <ul>
+      <li><b>/back</b> agora só leva ao lugar da sua última morte e custa 30 pilas. <b>/rtp</b> tem 3 usos grátis por dia; depois, cada um custa 50 pilas.</li>
+    </ul>
+    <h4>Correções</h4>
+    <ul>
+      <li>Dia e chuva iguais para todos: quem voltava do Nether ou do End, ou renascia, podia ver dia enquanto o servidor estava de noite e chovendo.</li>
+      <li>A tag do clan e o símbolo de PvP (⚔ ou ☮) aparecem certos para quem está no Nether ou no End. Antes, um clan que desligava o PvP continuava com a espada para quem estava em outro mundo.</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>16/12 <span>atualização com reinício</span></summary><div>
+    <h4>Correções</h4>
+    <ul>
       <li>A pesca voltou a funcionar: a boia fica na superfície da água em vez de afundar, o peixe se aproxima e morde, e puxar na hora traz o peixe (<a href="https://github.com/mateusrovedaa/minevates/issues/91">#91</a>, avisado pelo Gustavo).</li>
     </ul>
   </div></details>
 
-  <details class="log" open><summary>16/12: menos lag, farm de ferro de volta e mobs perto da base <span>atualização com reinício</span></summary><div>
+  <details class="log"><summary>16/12: menos lag, farm de ferro de volta e mobs perto da base <span>atualização com reinício</span></summary><div>
     <h4>Melhorias</h4>
     <ul>
       <li>Bem menos lag perto das farms: o servidor travava por até 11 segundos quando alguém abria um portão em cima da farm de ferro, e os aldeões dela pesavam mais que todo o resto. Com gente na base, cada tick do servidor caiu de 33 ms para cerca de 9 ms (<a href="https://github.com/mateusrovedaa/minevates/issues/81">#81</a>).</li>
