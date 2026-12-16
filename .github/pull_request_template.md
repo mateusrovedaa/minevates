@@ -16,3 +16,4 @@ Closes #
 - [ ] `plugins-patch/LEIA-ANTES-DE-ATUALIZAR.md` ou `pumpkin-patch/README.md` atualizado, se mudei um plugin ou o Pumpkin
 - [ ] Opção nova tem valor padrão que não muda nada e está no config de `server/`
 - [ ] Nenhuma chave, webhook, IP ou dado de jogador no diff
+- [ ] Mudou algo para quem joga: item no bloco "Próxima atualização" das Novidades do `site/index.html`

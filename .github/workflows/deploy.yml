@@ -1,0 +1,115 @@
+name: Deploy
+
+# Terca e quinta: o que entrou na main desde a tag `implantado` vai para o servidor.
+# Compila o binario (se um patch do Pumpkin mudou), testa, sobe, avisa no jogo e reinicia as 6h;
+# se o servidor nao voltar, desfaz. Depois posta o changelog no Discord e abre o PR do site.
+# Segredos (cadastrados por quem administra, nunca no repositorio):
+#   MINEVATES_PAINEL_KEY       chave da API do painel
+#   DISCORD_WEBHOOK_CHANGELOG  webhook do canal #changelog
+on:
+  schedule:
+    - cron: "30 7 * * 2,4" # 4h30 em Brasilia: compila (~40 min) antes, reinicia as 6h
+  workflow_dispatch:
+    inputs:
+      agora:
+        description: "Reiniciar sem esperar as 6h"
+        type: boolean
+        default: false
+
+concurrency: deploy
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      MINEVATES_PAINEL_KEY: ${{ secrets.MINEVATES_PAINEL_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: O que mudou
+        id: plano
+        run: git fetch -q --tags --force && python3 tools/implantar.py plano
+
+      - name: Baixar o Pumpkin e aplicar os patches
+        if: steps.plano.outputs.binario == 'true'
+        run: |
+          base=$(grep -o -m1 'commit `[0-9a-f]*`' pumpkin-patch/README.md | tr -d '`' | cut -d' ' -f2)
+          git clone -q https://github.com/Pumpkin-MC/Pumpkin _pumpkin
+          cd _pumpkin
+          git checkout -q -b minevates "$base"
+          git -c user.name=deploy -c user.email=deploy@minevates am -q ../pumpkin-patch/*.patch
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.plano.outputs.binario == 'true'
+        with:
+          workspaces: _pumpkin
+
+      - name: Compilar o Pumpkin
+        if: steps.plano.outputs.binario == 'true'
+        working-directory: _pumpkin
+        run: |
+          pip install -q cargo-zigbuild
+          rustup target add x86_64-unknown-linux-gnu
+          cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 -p pumpkin
+          echo "PUMPKIN_BIN=$PWD/target/x86_64-unknown-linux-gnu/release/pumpkin" >> "$GITHUB_ENV"
+
+      - name: Binario do painel (so os plugins mudaram)
+        if: steps.plano.outputs.nada == 'false' && steps.plano.outputs.binario == 'false'
+        run: |
+          python3 tools/painel.py baixar pumpkin "$RUNNER_TEMP/pumpkin"
+          chmod +x "$RUNNER_TEMP/pumpkin"
+          echo "PUMPKIN_BIN=$RUNNER_TEMP/pumpkin" >> "$GITHUB_ENV"
+
+      - name: Teste de fumaca
+        if: steps.plano.outputs.nada == 'false'
+        run: bash tests/bots/fumaca.sh
+
+      - name: Esperar as 5h50 (avisos 10 min antes)
+        if: steps.plano.outputs.nada == 'false' && !inputs.agora
+        run: |
+          alvo=$(date -u -d "08:50" +%s); agora=$(date -u +%s)
+          [ "$agora" -lt "$alvo" ] && sleep $((alvo - agora)) || true
+
+      - name: Subir, avisar e reiniciar
+        if: steps.plano.outputs.nada == 'false'
+        run: |
+          bin=""; [ "${{ steps.plano.outputs.binario }}" = true ] && bin="--binario $PUMPKIN_BIN"
+          python3 tools/implantar.py aplicar $bin
+
+      - name: Marcar o que foi implantado
+        if: steps.plano.outputs.nada == 'false'
+        run: git tag -f implantado && git push -f -q origin implantado
+
+      - name: Changelog no Discord e PR do site
+        if: steps.plano.outputs.nada == 'false'
+        env:
+          DISCORD_WEBHOOK_CHANGELOG: ${{ secrets.DISCORD_WEBHOOK_CHANGELOG }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          data=$(TZ=America/Sao_Paulo date +%d/%m)
+          python3 tools/implantar.py changelog "$data"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet site/index.html; then
+            ramo="changelog/$(TZ=America/Sao_Paulo date +%Y-%m-%d)"
+            git switch -q -c "$ramo" && git commit -q -am "site: changelog de $data" && git push -q origin "$ramo"
+            gh pr create --head "$ramo" --title "site: changelog de $data" \
+              --body "Bloco \"Próxima atualização\" do site datado depois do deploy de $data (já postado no Discord)."
+          fi
+
+      - name: Avisar da falha
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --label infra --title "Deploy automático falhou ($(TZ=America/Sao_Paulo date +%d/%m))" \
+            --body "Veja o log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
