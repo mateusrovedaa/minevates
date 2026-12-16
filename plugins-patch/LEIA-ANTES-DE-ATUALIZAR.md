@@ -1,9 +1,9 @@
 # Minevates: plugins modificados (leia antes de atualizar)
 
 Nenhum plugin do servidor é o oficial puro. Dez são a versão 0.10.1 da coleção
-https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`
-e `graves` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
-`blocklog`, `claims`, `login`, `perms`, `regions`, `rewards` e `skins` só foram
+https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`,
+`claims` e `graves` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
+`blocklog`, `login`, `perms`, `regions`, `rewards` e `skins` só foram
 traduzidos. Dois são nossos por inteiro: `oldpvp` e `eventos`. O `scripts` é o
 oficial. O código de todos está na pasta `plugins/` do repositório do Minevates:
 o commit `758fd35` é a coleção oficial sem mudanças, e os commits seguintes são as
@@ -40,6 +40,13 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
 
 ## O que muda
 
+- `claims`: explosões e pistões não dizem em qual mundo aconteceram, e o oficial
+  protegia um Terreno nas mesmas coordenadas em qualquer mundo (um Terreno no
+  overworld barrava explosões no Nether em x/z iguais). Agora a explosão só é barrada
+  no mundo do Terreno com aquele chunk carregado; se outro mundo também tem o chunk
+  carregado, a entidade que explodiu decide, e sem ela o Terreno fica protegido. O
+  pistão só conta no mundo onde aquele bloco é mesmo um pistão. No overworld a
+  proteção não muda. Teste: `tests/bots/explosao-entre-mundos.sh`.
 - `clans`: o líder escolhe a cor da tag com `/clan color <cor>` (ou `/clan cor`).
   Sem cor, o comando lista as opções. A cor fica gravada em `clans.json`,
   campo `color` de cada clan. Preto e cinza-escuro ficaram de fora porque
@@ -165,7 +172,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `8ea2f5296251850404e7d407a8dcfd249ed4ae31afffbfc2a881226a5f30ba24`
 - `claims-0.10.1-minevates.wasm`
-  sha256 `c4385e74cf544b877cf01d5aaff5ff2d043c429c363415d3cf4c26157a89aa8c`
+  sha256 `27e6e954b7a63025b117ba21d0b3164a57c332317e7f0b6844187c6b5e2544d9`
 - `clans-0.10.1-minevates.wasm`
   sha256 `2924f48818e359c5f86c492d2fe738caebe775915ba8e57a2a5d924731d0eebd`
 - `eventos-minevates.wasm`

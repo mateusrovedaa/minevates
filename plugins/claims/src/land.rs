@@ -231,6 +231,18 @@ impl Book {
         self.claims.iter().find(|c| c.distance(x, z) <= margin)
     }
 
+    /// MINEVATES PATCH: dimensions with a claim matching `keep` within `margin` blocks of this
+    /// column. For events that carry no world.
+    pub fn dims_near(&self, x: i32, z: i32, margin: i32, keep: impl Fn(&Claim) -> bool) -> Vec<String> {
+        let mut dims: Vec<String> = Vec::new();
+        for c in self.claims.iter().filter(|c| c.distance(x, z) <= margin && keep(c)) {
+            if !dims.contains(&c.dim) {
+                dims.push(c.dim.clone());
+            }
+        }
+        dims
+    }
+
     pub fn used(&self, owner: &str) -> i64 {
         self.claims.iter().filter(|c| c.owner == owner).map(Claim::area).sum()
     }
@@ -446,6 +458,20 @@ mod tests {
         let mut b = Book::default();
         b.create(cfg, "amy", "Amy", OW, (0, 0), (19, 19), 1000, 1).unwrap();
         b
+    }
+
+    #[test]
+    fn dims_near_a_column() {
+        const NE: &str = "minecraft:the_nether";
+        let cfg = Config::default().cleaned();
+        let mut b = book_with(&cfg);
+        b.create(&cfg, "bob", "Bob", NE, (10, 10), (29, 29), 9999, 1).unwrap();
+        // Events without a world learn which dimensions have a claim there, and only those
+        assert_eq!(b.dims_near(5, 5, 0, |_| true), vec![OW.to_owned()]);
+        assert_eq!(b.dims_near(15, 15, 0, |_| true), vec![OW.to_owned(), NE.to_owned()]);
+        assert_eq!(b.dims_near(15, 15, 0, |c| c.owner == "bob"), vec![NE.to_owned()]);
+        assert_eq!(b.dims_near(35, 35, 6, |_| true), vec![NE.to_owned()]);
+        assert!(b.dims_near(100, 100, 6, |_| true).is_empty());
     }
 
     #[test]
