@@ -47,6 +47,9 @@ packs = []
 lighting = "default"
 autosave_ticks = 6000
 chunk_io_threads = 0
+# MINEVATES (patch 0038): true = desconto dos aldeões igual para todos (a melhor reputação de
+# qualquer jogador com o aldeão). false = cada um com o seu, como no jogo oficial.
+shared_villager_discounts = false
 
 [world.chunk]
 type = "pump"

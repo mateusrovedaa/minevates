@@ -1,0 +1,158 @@
+From 314e5f6a4f305b5b5c7eefe0a5ab493cf5bf4d5d Mon Sep 17 00:00:00 2001
+From: guilherme-possebon
+ <47215500+guilherme-possebon@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 14:35:39 +0000
+Subject: [PATCH] minevates: villager discounts shared by every player (config
+ world.shared_villager_discounts)
+
+Vanilla Villager.updateSpecialPrices prices trades from the trading player's
+own gossip, so only the player who cured a zombie villager or traded a lot
+gets the discount. With world.shared_villager_discounts (off by default) the
+price uses the best reputation any player has with that villager, unless the
+trading player's own reputation is negative (hurt or killed villagers). Iron
+golems still use each player's own reputation, and Hero of the Village stays
+personal. A cure or trade by another player also refreshes the open trade
+screen. Adds a unit test.
+---
+ crates/pumpkin-config/src/world.rs            |  8 +++++
+ .../src/entity/passive/villager/gossip.rs     | 33 +++++++++++++++++++
+ .../src/entity/passive/villager/mod.rs        | 32 +++++++++++++++++-
+ .../src/entity/passive/villager/reputation.rs |  3 ++
+ 4 files changed, 75 insertions(+), 1 deletion(-)
+
+diff --git a/crates/pumpkin-config/src/world.rs b/crates/pumpkin-config/src/world.rs
+index cc4034727..874f95cb8 100644
+--- a/crates/pumpkin-config/src/world.rs
++++ b/crates/pumpkin-config/src/world.rs
+@@ -39,6 +39,13 @@ pub struct LevelConfig {
+     #[serde(default = "default_true")]
+     #[toml(default = Self::default().unload_entities_outside_view)]
+     pub unload_entities_outside_view: bool,
++    /// MINEVATES PATCH: villager trade prices use the best reputation any player has with that
++    /// villager (curing it, trading with it), so the discount is the same for everyone. A player
++    /// whose own reputation is negative (hurt or killed villagers) still pays their own price, and
++    /// Hero of the Village stays personal. Off is vanilla: each player has their own price.
++    #[serde(default)]
++    #[toml(default = Self::default().shared_villager_discounts)]
++    pub shared_villager_discounts: bool,
+     // TODO: More options
+ }
+ 
+@@ -112,6 +119,7 @@ impl Default for LevelConfig {
+             chunk_io_threads: 0,
+             spawn_cap_only_near_players: true,
+             unload_entities_outside_view: true,
++            shared_villager_discounts: false,
+         }
+     }
+ }
+diff --git a/crates/pumpkin-core/src/entity/passive/villager/gossip.rs b/crates/pumpkin-core/src/entity/passive/villager/gossip.rs
+index aba701a81..f5f3d240f 100644
+--- a/crates/pumpkin-core/src/entity/passive/villager/gossip.rs
++++ b/crates/pumpkin-core/src/entity/passive/villager/gossip.rs
+@@ -56,6 +56,17 @@ impl GossipContainer {
+         })
+     }
+ 
++    /// MINEVATES PATCH: the highest reputation any target has here (0 with no gossip), for
++    /// villager discounts shared by every player (`world.shared_villager_discounts`).
++    #[must_use]
++    pub fn best_reputation(&self, filter: impl Fn(GossipType) -> bool) -> i32 {
++        self.gossips
++            .keys()
++            .map(|target| self.get_reputation(*target, &filter))
++            .max()
++            .unwrap_or(0)
++    }
++
+     pub fn add(&mut self, target: Uuid, gossip_type: GossipType, value: i32) {
+         let empty = {
+             let gossips = self.gossips.entry(target).or_default();
+@@ -305,4 +316,26 @@ mod tests {
+         );
+         assert_eq!(container.get_reputation(Uuid::from_u128(2), |_| true), 0);
+     }
++
++    // MINEVATES PATCH: shared villager discounts.
++    #[test]
++    fn best_reputation_is_the_highest_target() {
++        let mut container = GossipContainer::new();
++        assert_eq!(container.best_reputation(|_| true), 0);
++
++        let curer = Uuid::from_u128(1);
++        let trader = Uuid::from_u128(2);
++        let griefer = Uuid::from_u128(3);
++        container.add(curer, GossipType::MajorPositive, 20);
++        container.add(curer, GossipType::MinorPositive, 25);
++        container.add(trader, GossipType::Trading, 6);
++        container.add(griefer, GossipType::MajorNegative, 25);
++
++        assert_eq!(container.best_reputation(|_| true), 125);
++        assert_eq!(
++            container.best_reputation(|gossip_type| gossip_type == GossipType::Trading),
++            6
++        );
++    }
++
+ }
+diff --git a/crates/pumpkin-core/src/entity/passive/villager/mod.rs b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+index 669bd9fc0..a3dbe68c1 100644
+--- a/crates/pumpkin-core/src/entity/passive/villager/mod.rs
++++ b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+@@ -741,8 +741,38 @@ impl VillagerEntity {
+             .get_reputation(player.get_entity().entity_uuid, |_| true)
+     }
+ 
++    /// MINEVATES PATCH: whether `world.shared_villager_discounts` is on.
++    fn shares_discounts(&self) -> bool {
++        self.get_entity()
++            .world
++            .load()
++            .server
++            .upgrade()
++            .is_some_and(|server| server.advanced_config.world.shared_villager_discounts)
++    }
++
++    /// The reputation that sets `player`'s prices. Vanilla (`Villager.updateSpecialPrices`) uses
++    /// only the player's own gossip.
++    fn price_reputation(&self, player: &Player) -> i32 {
++        let gossips = self
++            .gossips
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let own = gossips.get_reputation(player.get_entity().entity_uuid, |_| true);
++        // MINEVATES PATCH: with `world.shared_villager_discounts`, everyone gets the best
++        // reputation any player earned with this villager, except a player who hurt villagers
++        // (negative own reputation), who keeps their own higher price.
++        if own >= 0 && self.shares_discounts() {
++            own.max(gossips.best_reputation(|_| true))
++        } else {
++            own
++        }
++    }
++
+     fn update_special_prices(&self, player: &Player) {
+-        let reputation = self.get_player_reputation(player);
++        // MINEVATES PATCH: was `self.get_player_reputation(player)`; that one still decides
++        // whether iron golems attack the player.
++        let reputation = self.price_reputation(player);
+         let hero_amplifier = player
+             .living_entity
+             .get_effect(&StatusEffect::HERO_OF_THE_VILLAGE)
+diff --git a/crates/pumpkin-core/src/entity/passive/villager/reputation.rs b/crates/pumpkin-core/src/entity/passive/villager/reputation.rs
+index cea0d71e0..92c89ee1c 100644
+--- a/crates/pumpkin-core/src/entity/passive/villager/reputation.rs
++++ b/crates/pumpkin-core/src/entity/passive/villager/reputation.rs
+@@ -143,6 +143,9 @@ impl VillagerEntity {
+     }
+ 
+     pub(super) fn refresh_trading_player_prices(&self, source: Option<Uuid>) {
++        // MINEVATES PATCH: with shared discounts, another player's cure or trade changes the
++        // price of whoever is trading now.
++        let source = source.filter(|_| !self.shares_discounts());
+         if let Some(player) = self.get_trading_player()
+             && source.is_none_or(|uuid| uuid == player.get_entity().entity_uuid)
+         {
+-- 
+2.56.0.windows.2
+

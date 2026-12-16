@@ -31,7 +31,8 @@
 //! for one slot (5 is the helmet in the player's own window 0), `BOSS <uuid start> <action>` for a
 //! boss bar packet (0 add, 1 remove, 2 health, 3 title), `DATA window index value` for a
 //! number of the window (a beacon's levels, a furnace's progress), `WINDOWCLOSED`, `LISTED true|false`
-//! when someone is shown in or hidden from the tab list, `INFOREMOVE <n>` when n leave it.
+//! when someone is shown in or hidden from the tab list, `INFOREMOVE <n>` when n leave it,
+//! `TRADE <i> pays=<n> item=<id> ... special=<n>` for each trade a villager shows this player.
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc;
@@ -241,6 +242,12 @@ fn play_move(conn: &Arc<Mutex<Conn>>, p: Pos) {
     b.extend_from_slice(&0f32.to_be_bytes());
     b.push(0x01); // on ground
     let _ = conn.lock().unwrap().send(sb::play::MOVE_PLAYER_POS_ROT.0, &b);
+}
+
+/// MINEVATES PATCH: an item cost of a trade (item id, count), when it has no components.
+fn trade_cost(r: &mut Rd) -> Option<(i32, i32)> {
+    let (item, count) = (r.varint()?, r.varint()?);
+    (r.varint()? == 0).then_some((item, count))
 }
 
 fn pack_pos((x, y, z): (i32, i32, i32)) -> i64 {
@@ -566,6 +573,32 @@ fn main() {
                     let (wid, kind) = (r.varint().unwrap_or(0), r.varint().unwrap_or(0));
                     *window.lock().unwrap() = (wid, 0);
                     println!("WINDOW {wid} {kind} {}", nbt_text(r.0));
+                } else if id == cb::play::MERCHANT_OFFERS.0 {
+                    // MINEVATES PATCH: a villager's trades and the price THIS player pays, for
+                    // tests/bots/descontos-aldeoes.sh. Only items without components are read
+                    // (a trade with one ends the list). Price as the client works it out:
+                    // clamp(base + max(0, floor(base * demand * multiplier)) + special, 1, 64).
+                    let _wid = r.varint();
+                    let n = r.varint().unwrap_or(0);
+                    for i in 0..n.clamp(0, 64) {
+                        let Some((item, base)) = trade_cost(&mut r) else { break };
+                        // result (count, id, components added, removed), then the optional second cost
+                        let Some((out_n, out_item)) = r.varint().zip(r.varint()) else { break };
+                        if r.varint() != Some(0) || r.varint() != Some(0) {
+                            break;
+                        }
+                        if r.take(1).is_some_and(|b| b[0] != 0) && trade_cost(&mut r).is_none() {
+                            break;
+                        }
+                        let _out_of_stock = r.take(1);
+                        let (uses, max_uses, _xp) = (r.i32().unwrap_or(0), r.i32().unwrap_or(0), r.i32());
+                        let special = r.i32().unwrap_or(0);
+                        let mult = r.take(4).map_or(0.0, |b| f32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+                        let demand = r.i32().unwrap_or(0);
+                        let extra = ((base as f32) * (demand as f32) * mult).floor().max(0.0) as i32;
+                        let price = (base + extra + special).clamp(1, 64);
+                        println!("TRADE {i} pays={price} item={item} gets={out_n} item={out_item} special={special} demand={demand} uses={uses}/{max_uses}");
+                    }
                 } else if id == cb::play::CONTAINER_SET_CONTENT.0 {
                     let (wid, state, slots) = (r.varint().unwrap_or(0), r.varint().unwrap_or(0), r.varint().unwrap_or(0));
                     let mut w = window.lock().unwrap();
