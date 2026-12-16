@@ -225,6 +225,15 @@ name = "&fNick branco"
 lore = ["&7Seu nick fica &fassim&7: &a1000 pilas", "&eClique: ver  &6Shift+clique: comprar"]
 
 [[items]]
+item = "minecraft:spawner"
+category = "vantagens"
+buy = 500.0
+sell = 0.0
+command = "spawners abrir {player}"
+name = "&6Spawners temporários"
+lore = ["&7De 15 a 60 minutos, a partir de &a500 pilas", "&7Mate o mob para liberar", "&eClique: ver e comprar"]
+
+[[items]]
 item = "minecraft:white_concrete_powder"
 category = "cores"
 buy = 3.0

@@ -4,7 +4,7 @@ Nenhum plugin do servidor é o oficial puro. Dez são a versão 0.10.1 da coleç
 https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`
 e `graves` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
 `blocklog`, `claims`, `login`, `perms`, `regions`, `rewards` e `skins` só foram
-traduzidos. Dois são nossos por inteiro: `oldpvp` e `eventos`. O `scripts` é o
+traduzidos. Três são nossos por inteiro: `oldpvp`, `eventos` e `spawners`. O `scripts` é o
 oficial. O código de todos está na pasta `plugins/` do repositório do Minevates:
 o commit `758fd35` é a coleção oficial sem mudanças, e os commits seguintes são as
 nossas alterações.
@@ -154,6 +154,28 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   (`discord-webhook`), só no painel: é segredo. Precisa de `fs.read.data`,
   `fs.write.data`, `http.outbound` e `network.dns` no `pumpkin.toml`. Instalado
   em 11/12/2026 com `relampago-ligado = false` (só testes).
+- `spawners`: nosso (issue #47), **ainda não instalado no painel**. Spawners temporários:
+  o jogador mata o mob um número de vezes (estatística `Killed` do jogo), paga em
+  pilas em `/spawners` ou pela `/shop` e coloca um spawner que some sozinho em 15,
+  30, 45 ou 60 minutos. O tempo corre sempre, com o dono fora e com o chunk
+  descarregado. Só o dono coloca e quebra; quebrar encerra, sem item nem XP, e
+  explosão não tira: o bloco volta. Limites por jogador e por clan (pergunta a tag ao
+  `clans`, porque o nome pode se repetir), preços, abates e ritmo em `plugins/data/spawners/config.toml`. Cobra e
+  devolve pelo `basics`. O estado fica em `plugins/data/spawners/spawners.json`, com
+  uma cópia em `spawners.copia.json` (se os dois se estragarem, o plugin não liga, para
+  não apagar itens pagos: restaure um deles de um backup):
+  não apague esse arquivo nem tire o plugin com spawner ativo, senão o bloco fica para
+  sempre (antes, `/spawners listar` e `remover`, com alguém perto do lugar). Precisa do
+  `clans` ligado: sem resposta dele, ninguém coloca. Cancela o pistão que moveria um
+  spawner, porque o Pumpkin deixa empurrar e cada empurrão faria uma cópia. Os números dos mobs
+  em `src/ids.rs` são os do registro do jogo (a API de plugins usa outra ordem):
+  confira ao trocar de versão do Pumpkin, o teste `ids_dos_abates_sao_os_do_jogo`
+  acusa. Comandos da administração: `/spawners listar`, `remover <jogador>`,
+  `recarregar`, `abrir <jogador>` e `compra <código> <vale|cancela>`, para uma compra
+  interrompida por uma queda (aparece no `listar` e no log; confira o saldo). Limite conhecido:
+  o `basics` confirma a cobrança mesmo quando não consegue gravar o saldo (vale para toda a loja). Precisa de `fs.read.data` e `fs.write.data` no
+  `pumpkin.toml`. Para instalar: o `.wasm`, o `config.toml`, o `pumpkin.toml` e o item
+  `minecraft:spawner` da `shop.toml`, na mesma vez.
 
 O `basics` oficial não pergunta ao `clans` qual é a tag, e o `clans` oficial
 não tem cor de tag.
@@ -184,6 +206,8 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
   sha256 `6711ac04b65c51a459b159360f5c0f0a95d88fa424ee842b9316475efe7712cd`
 - `skins-0.10.1-minevates.wasm`
   sha256 `987ef39c9cce52cb014c00970de271435d86cdd25337982624293094eb5f3bee`
+- `spawners-minevates.wasm`
+  sha256 `80b2ee464156a0e79582b46544bff2421938397ca4d7ee5c95d07af883fdd2bd`
 
 Na pasta `plugins/` do servidor fica um backup de cada plugin: o anterior à
 última mudança (`<plugin>.wasm.bak-antes-…`) ou, nos que só foram traduzidos, o

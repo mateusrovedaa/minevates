@@ -298,6 +298,13 @@ blocked_permissions = []
 
 [plugins.overrides.scripts.environment]
 
+[plugins.overrides.spawners]
+enabled = true
+allowed_permissions = ["fs.read.data", "fs.write.data"]
+blocked_permissions = []
+
+[plugins.overrides.spawners.environment]
+
 [plugins.overrides.perms]
 enabled = true
 allowed_permissions = ["fs.read.data", "fs.write.data", "http.outbound", "network.dns"]

@@ -3932,6 +3932,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "spawners"
+version = "0.10.1"
+dependencies = [
+ "mcsv-common",
+ "pumpkin-data",
+ "pumpkin-plugin-api",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

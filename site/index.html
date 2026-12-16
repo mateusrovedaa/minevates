@@ -373,6 +373,12 @@ details.log li b{color:var(--ink)}
     </div>
   </div>
   <div class="card" style="margin-top:20px">
+    <h3>Spawners temporários: <code>/spawners</code></h3>
+    <p>Um spawner de verdade, por 15, 30, 45 ou 60 minutos. Primeiro você libera o mob matando um número dele (o menu mostra quantos faltam); depois compra com pilas, em <code>/spawners</code> ou na categoria de vantagens da <code>/shop</code>. Quanto mais raro o mob, mais caro.</p>
+    <p>O tempo começa quando você coloca o bloco e <b>não para</b>, nem com você fora do jogo. Quando acaba, o spawner some. Só quem comprou pode colocar e quebrar, e quebrar antes da hora encerra sem devolver as pilas nem o item.</p>
+    <p>As regras do jogo valem: monstros nascem no escuro, animais precisam de grama e luz, guardião e afogado precisam de água, e tem que haver um jogador por perto. Há limite de spawners ativos por jogador e por clan.</p>
+  </div>
+  <div class="card" style="margin-top:20px">
     <h3>Comandos de dinheiro</h3>
     <table class="cmds two"><tbody>
       <tr><td><code>/balance</code></td><td>Seu saldo. Também <code>/bal</code> e <code>/money</code>.</td></tr>
@@ -419,7 +425,15 @@ details.log li b{color:var(--ink)}
   <h2>Novidades</h2>
   <p>O que mudou no servidor, da atualização mais recente para a mais antiga. Clique para abrir. Os avisos saem também no canal de changelog do Discord. O número ao lado de um item (como <a href="https://github.com/mateusrovedaa/minevates/issues/44">#44</a>) leva à issue do GitHub onde ele foi pedido e discutido.</p>
 
-  <details class="log" open><summary>15/12, tarde: queda ao voltar e dupe na mesa <span>atualização com reinício</span></summary><div>
+  <details class="log" open><summary>Em breve: spawners temporários <span>entra num próximo reinício</span></summary><div>
+    <h4>Loja (<a href="https://github.com/mateusrovedaa/minevates/issues/47">#47</a>)</h4>
+    <ul>
+      <li><b>Spawners temporários</b> em <code>/spawners</code> e na <code>/shop</code>: 21 mobs, por 15, 30, 45 ou 60 minutos, a partir de 500 pilas. Para comprar, primeiro mate o mob o bastante; o menu mostra quantos faltam.</li>
+      <li>O tempo corre sempre, e no fim o spawner some. Só o dono coloca e quebra.</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>15/12, tarde: queda ao voltar e dupe na mesa <span>atualização com reinício</span></summary><div>
     <h4>Correções</h4>
     <ul>
       <li>Quem sai e volta durante um evento relâmpago não cai mais com "Packet handling error" (<a href="https://github.com/mateusrovedaa/minevates/issues/58">#58</a>).</li>
