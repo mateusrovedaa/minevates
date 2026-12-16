@@ -28,6 +28,24 @@ composteira: o jogo oficial só pede a borda do topo do bloco de baixo (issue #4
 jogador põe agachado, senão abre a janela dele. Testes: `tests/bots/wither.sh` e
 `tests/bots/trilho-funil.sh`.
 
+O binário de 16/12/2026 com os patches 0001 a 0036 e 0040 a 0051 tem sha256
+`aebc67f549df534cf37af3cdcad51dfb8950e869ddd02751c78fafa7c059380f` (rodada 3 da issue #81).
+0047 o aldeão guarda a cama em que dorme ao salvar (`sleeping_pos`, como no jogo oficial): o que
+dormia num reinício ou ao descarregar o chunk voltava acordado e a cama ficava ocupada para
+sempre; nenhum aldeão pegava a cama de novo e a farm de ferro parou em 16/12. 0048 (PR #84) o
+aldeão guarda a bancada ao recarregar o chunk e repõe as trocas depois de reiniciar, e o tempo de
+jogo (`Time` no `level.dat`) continua depois de reiniciar em vez de voltar a 0. 0049 (PR #62)
+itens iguais no chão viram um item só com a quantidade (`group_dropped_items`, desligado por
+padrão), sem juntar itens que não empilham nem passar do que cabe no NBT; com 1000 itens no chão,
+entidades de 2,9 para 0,9 ms. 0050 `/perfil auto <min>` e `/perfil lento <ms>` começam
+desligados e ligam e desligam por comando, guardados em `logs/perfil/config.txt` (antes era um
+relatório a cada 10 min e todo tick acima de 250 ms no log, mesmo com o servidor vazio). 0051
+monstro a mais de `monster_despawn_vertical` blocos (64 no nosso `pumpkin.toml`, 0 = jogo
+oficial) acima ou abaixo do jogador mais perto não nasce nem fica, como o `despawn-ranges`
+vertical do Paper: as cavernas escuras embaixo da base tomavam o limite de monstros e nada
+nascia perto dos jogadores. Testes: `tests/bots/cama-reinicio.sh`, `aldeao-reposicao.sh`,
+`agrupar-itens.sh`, `agrupar-itens-coleta.sh`, `perfil.sh` e `monstro-vertical.sh`.
+
 O binário de 16/12/2026 com os patches 0001 a 0036 e 0040 a 0046 tem sha256
 `3e141b23a660952234b180d3fd4b31ee878d36528296abc942e9dadf4c6bf715`, no painel desde o reinício
 das 2h de 16/12 (rodada 2 da issue #81). 0046 a distância até a vila (aldeão e iron golem fora de

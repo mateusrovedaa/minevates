@@ -1,0 +1,720 @@
+From 9ce6a7480511909ed216554525ad4aa41fbaa557 Mon Sep 17 00:00:00 2001
+From: guilherme-possebon
+ <47215500+guilherme-possebon@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 15:41:20 +0000
+Subject: [PATCH 49/51] minevates: group identical dropped items beyond stack
+ size (patch 0049)
+
+---
+ crates/pumpkin-config/src/world.rs       |  13 +
+ crates/pumpkin-core/src/entity/item.rs   | 439 +++++++++++++++++++++--
+ crates/pumpkin-core/src/entity/living.rs |   5 +-
+ crates/pumpkin-core/src/world/mod.rs     |   4 +
+ 4 files changed, 436 insertions(+), 25 deletions(-)
+
+diff --git a/crates/pumpkin-config/src/world.rs b/crates/pumpkin-config/src/world.rs
+index cc403472..d7f79c17 100644
+--- a/crates/pumpkin-config/src/world.rs
++++ b/crates/pumpkin-config/src/world.rs
+@@ -23,6 +23,17 @@ pub struct LevelConfig {
+     #[serde(default)]
+     #[toml(default = Self::default().entity_islands)]
+     pub entity_islands: EntityIslandsConfig,
++    /// MINEVATES PATCH: identical dropped items that touch (vanilla 0.5 blocks) join into one item
++    /// entity past the stack size, with the count shown above it. Off is vanilla
++    /// (`ItemEntity.mergeWithNeighbours`: 0.5 blocks, up to one stack, no label).
++    #[serde(default)]
++    #[toml(default = Self::default().group_dropped_items)]
++    pub group_dropped_items: bool,
++    /// MINEVATES PATCH: most items one group holds; 0 means the largest count that survives
++    /// `MinevatesGroupExtra`'s signed-NBT-int save (2_147_483_711 including the visible stack).
++    #[serde(default)]
++    #[toml(default = Self::default().group_dropped_items_max)]
++    pub group_dropped_items_max: u32,
+     /// Threads that read and write region files; 0 picks the core count, at least 16.
+     /// Raise it for storage with high latency, such as network volumes.
+     #[serde(default)]
+@@ -109,6 +120,8 @@ impl Default for LevelConfig {
+             lighting: LightingEngineConfig::default(),
+             autosave_ticks: default_autosave_ticks(),
+             entity_islands: EntityIslandsConfig::default(),
++            group_dropped_items: false,
++            group_dropped_items_max: 0,
+             chunk_io_threads: 0,
+             spawn_cap_only_near_players: true,
+             unload_entities_outside_view: true,
+diff --git a/crates/pumpkin-core/src/entity/item.rs b/crates/pumpkin-core/src/entity/item.rs
+index 31e67856..09fcd8a5 100644
+--- a/crates/pumpkin-core/src/entity/item.rs
++++ b/crates/pumpkin-core/src/entity/item.rs
+@@ -26,7 +26,7 @@ use std::sync::atomic::Ordering::{AcqRel, Relaxed};
+ use std::sync::{
+     Arc, Mutex,
+     atomic::{
+-        AtomicBool, AtomicI32,
++        AtomicBool, AtomicI32, AtomicU32,
+         Ordering::{self},
+     },
+ };
+@@ -47,6 +47,11 @@ pub struct ItemEntity {
+     pickup_delay: AtomicI32,
+     health: AtomicF32,
+     merge_reserved: AtomicBool,
++    /// MINEVATES PATCH: items of a group past the visible stack (`world.group_dropped_items`).
++    /// Changed only under the `item_stack` lock.
++    group_extra: AtomicU32,
++    /// MINEVATES PATCH: the custom name is the group count this patch shows.
++    group_labelled: AtomicBool,
+ }
+ 
+ struct ItemMergeReservation<'a> {
+@@ -100,6 +105,62 @@ const MERGE_MAX_COUNT: u8 = 64;
+ /// Horizontal search distance of `mergeWithNeighbours`.
+ const MERGE_DISTANCE: f64 = 0.5;
+ 
++/// MINEVATES PATCH: `MinevatesGroupExtra` is an NBT int, so it cannot safely
++/// persist more than this extra plus one visible (at most 64) stack.
++const MAX_GROUP_TOTAL: u32 = i32::MAX as u32 + MERGE_MAX_COUNT as u32;
++
++/// MINEVATES PATCH: the most items one group holds (`world.group_dropped_items_max`), `None` when
++/// `world.group_dropped_items` is off.
++fn grouping(world: &World) -> Option<u32> {
++    let server = world.server.upgrade()?;
++    let config = &server.advanced_config.world;
++    config.group_dropped_items.then_some(
++        match config.group_dropped_items_max {
++            // "Unlimited" still has to fit in the signed NBT int used for the saved extra.
++            0 => MAX_GROUP_TOTAL,
++            max => max,
++        }
++        // Do not make a configured group cap smaller than vanilla's one visible stack.
++        .clamp(u32::from(MERGE_MAX_COUNT), MAX_GROUP_TOTAL),
++    )
++}
++
++/// MINEVATES PATCH: every item of a group, the visible stack plus its extra.
++fn group_total(stack: &ItemStack, extra: &AtomicU32) -> u32 {
++    let visible = if stack.is_empty() {
++        0
++    } else {
++        u32::from(stack.item_count)
++    };
++    visible.saturating_add(extra.load(Ordering::Relaxed))
++}
++
++/// MINEVATES PATCH: holds `total` as up to one stack in sight and the rest as extra.
++fn set_group_total(stack: &mut ItemStack, extra: &AtomicU32, total: u32) {
++    let total = total.min(MAX_GROUP_TOTAL);
++    let visible = total.min(u32::from(stack.get_max_stack_size().max(1)));
++    stack.set_count(visible as u8);
++    extra.store(total - visible, Ordering::Relaxed);
++}
++
++/// MINEVATES PATCH: tops the visible stack up from the extra. True when it changed.
++fn refill_locked(stack: &mut ItemStack, extra: &AtomicU32) -> bool {
++    let left = extra.load(Ordering::Relaxed);
++    if left == 0 || stack.item.id == pumpkin_data::item::Item::AIR.id {
++        return false;
++    }
++    let visible = if stack.is_empty() {
++        0
++    } else {
++        u32::from(stack.item_count)
++    };
++    if visible >= u32::from(stack.get_max_stack_size().max(1)) {
++        return false;
++    }
++    set_group_total(stack, extra, visible + left);
++    true
++}
++
+ impl ItemEntity {
+     pub const DEFAULT_PICKUP_DELAY: u8 = 10;
+ 
+@@ -121,6 +182,8 @@ impl ItemEntity {
+             pickup_delay: AtomicI32::new(i32::from(Self::DEFAULT_PICKUP_DELAY)),
+             health: AtomicF32::new(5.0),
+             merge_reserved: AtomicBool::new(false),
++            group_extra: AtomicU32::new(0),
++            group_labelled: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -143,6 +206,8 @@ impl ItemEntity {
+             pickup_delay: AtomicI32::new(i32::from(pickup_delay)),
+             health: AtomicF32::new(5.0),
+             merge_reserved: AtomicBool::new(false),
++            group_extra: AtomicU32::new(0),
++            group_labelled: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -157,6 +222,8 @@ impl ItemEntity {
+             pickup_delay: AtomicI32::new(0),
+             health: AtomicF32::new(5.0),
+             merge_reserved: AtomicBool::new(false),
++            group_extra: AtomicU32::new(0),
++            group_labelled: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -187,6 +254,100 @@ impl ItemEntity {
+         &self.entity
+     }
+ 
++    /// MINEVATES PATCH: items of the group past the visible stack.
++    pub fn get_group_extra(&self) -> u32 {
++        self.group_extra.load(Ordering::Relaxed)
++    }
++
++    /// MINEVATES PATCH: after a taker emptied or shrank the visible stack, refill it from the
++    /// group. `template` names the item if the taker left air. True when items are in sight.
++    pub fn refill_from_group(&self, template: Option<&ItemStack>) -> bool {
++        if self.group_extra.load(Ordering::Relaxed) == 0 {
++            return false;
++        }
++        let refilled = {
++            let mut stack = self
++                .item_stack
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            if stack.item.id == pumpkin_data::item::Item::AIR.id
++                && let Some(template) = template.filter(|t| !t.is_empty())
++            {
++                *stack = template.copy_with_count(0);
++            }
++            refill_locked(&mut stack, &self.group_extra)
++        };
++        if refilled {
++            self.on_count_changed();
++        }
++        refilled
++    }
++
++    /// MINEVATES PATCH: a group emptied by a taker that discards the entity (a plugin, say)
++    /// leaves the rest of its items where it was, instead of losing them.
++    pub(crate) fn spill_group_rest(&self) {
++        let holder = AtomicU32::new(0);
++        let stack = {
++            let stack = self
++                .item_stack
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            if !stack.is_empty() {
++                // Killed or discarded with items in sight: the group goes with it.
++                return;
++            }
++            let extra = self.group_extra.swap(0, Ordering::Relaxed);
++            if extra == 0 || stack.item.id == pumpkin_data::item::Item::AIR.id {
++                return;
++            }
++            let mut rest = stack.copy_with_count(0);
++            set_group_total(&mut rest, &holder, extra);
++            rest
++        };
++        let world = self.entity.world.load_full();
++        let item = Self::new_with_velocity(
++            Entity::new(world.clone(), self.entity.pos.load(), &EntityType::ITEM),
++            stack,
++            Vector3::new(0.0, 0.0, 0.0),
++            0,
++        );
++        item.pickup_delay
++            .store(self.pickup_delay.load(Ordering::Relaxed), Ordering::Relaxed);
++        item.item_age
++            .store(self.item_age.load(Ordering::Relaxed), Ordering::Relaxed);
++        item.thrower.store(self.thrower.load());
++        item.group_extra
++            .store(holder.load(Ordering::Relaxed), Ordering::Relaxed);
++        world.spawn_entity(Arc::new(item));
++    }
++
++    /// MINEVATES PATCH: the group count over the item ("x300"), while grouping is on or a
++    /// group is left from when it was.
++    fn update_group_label(&self) {
++        let (total, extra) = {
++            let stack = self
++                .item_stack
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            (
++                group_total(&stack, &self.group_extra),
++                self.group_extra.load(Ordering::Relaxed),
++            )
++        };
++        let grouping_on = extra > 0 || grouping(&self.entity.world.load()).is_some();
++        if grouping_on && total > 1 {
++            self.entity
++                .set_custom_name(pumpkin_util::text::TextComponent::text(format!("x{total}")));
++            if !self.entity.custom_name_visible.load(Ordering::Relaxed) {
++                self.entity.set_custom_name_visible(true);
++            }
++            self.group_labelled.store(true, Ordering::Relaxed);
++        } else if self.group_labelled.swap(false, Ordering::Relaxed) {
++            self.entity.clear_custom_name();
++            self.entity.set_custom_name_visible(false);
++        }
++    }
++
+     /// Vanilla `HopperBlockEntity.addItem(Container, ItemEntity)`, locked throughout. True once the whole stack moved.
+     pub fn insert_into(&self, insert: impl FnOnce(ItemStack) -> ItemStack) -> bool {
+         let mut stack = self
+@@ -202,6 +363,10 @@ impl ItemEntity {
+         stack.set_count(rest);
+         drop(stack);
+ 
++        // MINEVATES PATCH: the next stack of the group takes the place of the one that moved.
++        if rest == 0 && self.refill_from_group(None) {
++            return false;
++        }
+         if rest == 0 {
+             self.entity.remove();
+             true
+@@ -254,6 +419,12 @@ impl ItemEntity {
+             .item_stack
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
++        // MINEVATES PATCH: a group takes items past the stack size, up to its max.
++        if let Some(max) = grouping(&self.entity.world.load())
++            && item_stack.get_max_stack_size() > 1
++        {
++            return !item_stack.is_empty() && group_total(&item_stack, &self.group_extra) < max;
++        }
+         item_stack.item_count < item_stack.get_max_stack_size()
+     }
+ 
+@@ -263,12 +434,12 @@ impl ItemEntity {
+             return;
+         }
+ 
++        let world = self.entity.world.load();
+         let bounding_box =
+             self.entity
+                 .bounding_box
+                 .load()
+                 .expand(MERGE_DISTANCE, 0.0, MERGE_DISTANCE);
+-        let world = self.entity.world.load();
+         for other in world.get_entities_at_box(&bounding_box) {
+             let Some(item) = other.get_item_entity() else {
+                 continue;
+@@ -296,8 +467,28 @@ impl ItemEntity {
+         let Some(_reservation) = ItemMergeReservation::acquire(low, high) else {
+             return;
+         };
++        // MINEVATES PATCH: groups join any count of identical stackable items, the bigger stays.
++        // Keeping normally-unstackable containers separate preserves all of their contents if one
++        // breaks; vanilla also never merges those items.
++        let group_max = grouping(&self.entity.world.load());
++        let joinable = |a: &ItemStack, b: &ItemStack, group: Option<u32>| {
++            if group.is_some() {
++                !a.is_empty() && !b.is_empty() && a.are_items_and_components_equal(b)
++            } else {
++                Self::are_mergeable(a, b)
++            }
++        };
++        let target_is_self_for =
++            |self_stack: &ItemStack, other_stack: &ItemStack, group: Option<u32>| {
++                if group.is_some() {
++                    group_total(other_stack, &other.group_extra)
++                        < group_total(self_stack, &self.group_extra)
++                } else {
++                    other_stack.item_count < self_stack.item_count
++                }
++            };
+ 
+-        let (expected_low, expected_high, target_is_self) = {
++        let (expected_low, expected_high, target_is_self, group) = {
+             let low_stack = low
+                 .item_stack
+                 .lock()
+@@ -312,14 +503,18 @@ impl ItemEntity {
+                 (&*high_stack, &*low_stack)
+             };
+ 
+-            if !Self::are_mergeable(self_stack, other_stack) {
++            let group = group_max.filter(|_| {
++                self_stack.get_max_stack_size() > 1 && other_stack.get_max_stack_size() > 1
++            });
++            if !joinable(self_stack, other_stack, group) {
+                 return;
+             }
+ 
+             (
+                 low_stack.clone(),
+                 high_stack.clone(),
+-                other_stack.item_count < self_stack.item_count,
++                target_is_self_for(self_stack, other_stack, group),
++                group,
+             )
+         };
+         let (target, source) = if target_is_self {
+@@ -368,8 +563,8 @@ impl ItemEntity {
+         } else {
+             (high_stack, low_stack)
+         };
+-        if !Self::are_mergeable(&self_stack, &other_stack)
+-            || (other_stack.item_count < self_stack.item_count) != target_is_self
++        if !joinable(&self_stack, &other_stack, group)
++            || target_is_self_for(&self_stack, &other_stack, group) != target_is_self
+         {
+             return;
+         }
+@@ -379,7 +574,18 @@ impl ItemEntity {
+             (other_stack, self_stack)
+         };
+ 
+-        Self::merge(&mut stack1, &mut stack2, MERGE_MAX_COUNT);
++        if let Some(max) = group {
++            let to_total = group_total(&stack1, &target.group_extra);
++            let from_total = group_total(&stack2, &source.group_extra);
++            let moved = max.saturating_sub(to_total).min(from_total);
++            if moved == 0 {
++                return;
++            }
++            set_group_total(&mut stack1, &target.group_extra, to_total + moved);
++            set_group_total(&mut stack2, &source.group_extra, from_total - moved);
++        } else {
++            Self::merge(&mut stack1, &mut stack2, MERGE_MAX_COUNT);
++        }
+         let source_empty = stack2.is_empty();
+         drop(stack1);
+         drop(stack2);
+@@ -415,6 +621,8 @@ impl ItemEntity {
+             }
+             // Claims the item -> a pickup waiting on the lock sees an empty stack.
+             stack.set_count(0);
++            // MINEVATES PATCH: the whole group burns, explodes or falls into the void with it.
++            self.group_extra.store(0, Ordering::Relaxed);
+             let mut contents = Vec::new();
+             if let Some(container) = stack.get_data_component::<ContainerImpl>()
+                 && !container.items.is_empty()
+@@ -583,6 +791,13 @@ impl ItemEntity {
+                 crate::plugin::api::events::entity::item_despawn::ItemDespawnEvent::new(entity_id)
+             }) && let Some(e) = world.get_entity_by_id(entity_id)
+             {
++                // MINEVATES PATCH: a group despawns whole, 5 minutes after its last join.
++                let stack = self
++                    .item_stack
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner);
++                self.group_extra.store(0, Ordering::Relaxed);
++                drop(stack);
+                 e.get_entity().remove();
+             }
+             return false;
+@@ -657,6 +872,8 @@ impl EntityBase for ItemEntity {
+ 
+     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
+         let entity = &self.entity;
++        // MINEVATES PATCH: a mob, hopper or plugin took from the visible stack of a group.
++        self.refill_from_group(None);
+         if self
+             .item_stack
+             .lock()
+@@ -721,7 +938,8 @@ impl EntityBase for ItemEntity {
+                     .unwrap_or_else(std::sync::PoisonError::into_inner)
+                     .clone(),
+             ),
+-        );
++        ); // MINEVATES PATCH: the count over the item, sent with every spawn and count change.
++        self.update_group_label();
+     }
+ 
+     fn damage_with_context(
+@@ -823,7 +1041,7 @@ impl EntityBase for ItemEntity {
+         }
+ 
+         // Inserted in place under the lock; an empty stack was already destroyed or merged away.
+-        let (item_id, count_before, inserted, count_after, is_empty) = {
++        let (item_id, amount_picked_up, inserted, is_empty) = {
+             let mut stack = self
+                 .item_stack
+                 .lock()
+@@ -832,20 +1050,26 @@ impl EntityBase for ItemEntity {
+             if stack.is_empty() || self.entity.removed.load(Ordering::SeqCst) {
+                 return;
+             }
+-            let (item_id, count_before) = (stack.item.id, stack.item_count);
+-            let inserted = player.inventory.insert_stack_anywhere(&mut stack);
++            let item_id = stack.item.id;
++            let mut picked = 0u32;
++            let mut inserted = false;
++            loop {
++                let count_before = stack.item_count;
++                let inserted_now = player.inventory.insert_stack_anywhere(&mut stack);
++                inserted |= inserted_now;
++                picked += u32::from(count_before - stack.item_count);
++                // MINEVATES PATCH: a group keeps filling the inventory, stack by stack.
++                if !stack.is_empty() || !refill_locked(&mut stack, &self.group_extra) {
++                    break;
++                }
++            }
+             // Vanilla `Inventory.add`: the loop ends on a pass that inserts nothing, so creative
+             // voids whatever is left of a stack that did not fully fit, even after a partial insert.
+             if !stack.is_empty() && player.is_creative() {
+                 stack.set_count(0);
++                self.group_extra.store(0, Ordering::Relaxed);
+             }
+-            (
+-                item_id,
+-                count_before,
+-                inserted,
+-                stack.item_count,
+-                stack.is_empty(),
+-            )
++            (item_id, picked, inserted, stack.is_empty())
+         };
+ 
+         if inserted || player.is_creative() {
+@@ -854,8 +1078,6 @@ impl EntityBase for ItemEntity {
+             // TODO: vanilla `playerTouch` reports the full original count (stat and pickup animation) even when
+             // only part fit, so the rest is counted again on the next touch. Here only the removed part counts.
+             // A creative stack that fit nowhere is voided, so `count_after` is already 0.
+-            let amount_picked_up = count_before - count_after;
+-
+             if amount_picked_up > 0 {
+                 if inserted
+                     && let Some(thrower) = self
+@@ -873,13 +1095,13 @@ impl EntityBase for ItemEntity {
+                 player.increment_stat(
+                     StatisticCategory::PickedUp,
+                     item_id as i32,
+-                    amount_picked_up as i32,
++                    amount_picked_up.min(i32::MAX as u32) as i32,
+                 );
+             }
+ 
+             player
+                 .living_entity
+-                .send_pickup_animation(&self.entity, amount_picked_up.into());
++                .send_pickup_animation(&self.entity, amount_picked_up);
+ 
+             player
+                 .current_screen_handler
+@@ -936,6 +1158,14 @@ impl EntityBase for ItemEntity {
+         if let Some(thrower) = self.thrower.load() {
+             nbt.put_uuid("Thrower", thrower);
+         }
++        // MINEVATES PATCH: the rest of a group, unknown to vanilla.
++        let extra = self.group_extra.load(Ordering::Relaxed);
++        if extra > 0 {
++            nbt.put_int("MinevatesGroupExtra", extra.min(i32::MAX as u32) as i32);
++        }
++        if self.group_labelled.load(Ordering::Relaxed) {
++            nbt.put_bool("MinevatesGroupLabel", true);
++        }
+     }
+ 
+     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+@@ -966,6 +1196,14 @@ impl EntityBase for ItemEntity {
+         if let Some(health) = nbt.get_numeric_short("Health") {
+             self.health.store(health as f32, Relaxed);
+         }
++
++        // MINEVATES PATCH: the rest of a group saved with the chunk.
++        let extra = nbt.get_int("MinevatesGroupExtra").unwrap_or(0).max(0) as u32;
++        self.group_extra.store(extra, Ordering::Relaxed);
++        self.group_labelled.store(
++            nbt.get_bool("MinevatesGroupLabel").unwrap_or(false),
++            Ordering::Relaxed,
++        );
+     }
+ 
+     fn cast_any(&self) -> &dyn std::any::Any {
+@@ -1079,6 +1317,161 @@ mod tests {
+         assert!(!ItemEntity::are_mergeable(&plain, &tagged));
+     }
+ 
++    /// MINEVATES PATCH: a group shows one stack and keeps the rest as extra.
++    #[test]
++    fn group_holds_past_the_stack_size() {
++        use super::{MAX_GROUP_TOTAL, group_total, refill_locked, set_group_total};
++        use std::sync::atomic::{AtomicU32, Ordering};
++
++        let extra = AtomicU32::new(0);
++        let mut diamonds = ItemStack::new(1, &Item::DIAMOND);
++        set_group_total(&mut diamonds, &extra, 300);
++        assert_eq!(diamonds.item_count, 64);
++        assert_eq!(extra.load(Ordering::Relaxed), 236);
++        assert_eq!(group_total(&diamonds, &extra), 300);
++
++        // A taker emptied the stack in sight: the next stack comes from the extra.
++        diamonds.set_count(0);
++        assert!(refill_locked(&mut diamonds, &extra));
++        assert_eq!(diamonds.item_count, 64);
++        assert_eq!(group_total(&diamonds, &extra), 236);
++
++        // A full stack in sight needs no refill.
++        assert!(!refill_locked(&mut diamonds, &extra));
++
++        // The saved extra is an NBT int. Never create a value that would be truncated on reload.
++        set_group_total(&mut diamonds, &extra, u32::MAX);
++        assert_eq!(group_total(&diamonds, &extra), MAX_GROUP_TOTAL);
++        assert_eq!(extra.load(Ordering::Relaxed), i32::MAX as u32);
++    }
++
++    /// MINEVATES PATCH: with `group_dropped_items` on, nearby identical drops end as one entity
++    /// with the count over it, and a taker that empties it leaves the rest behind.
++    #[tokio::test]
++    #[expect(clippy::too_many_lines)]
++    async fn identical_drops_join_into_one_labelled_group() -> Result<(), Box<dyn std::error::Error>>
++    {
++        use crate::entity::Entity;
++        use crate::server::Server;
++        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
++        use pumpkin_data::{dimension::Dimension, entity::EntityType};
++        use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
++        use std::sync::Arc;
++
++        let folder = tempfile::tempdir()?;
++        let basic_config = BasicConfiguration {
++            default_level_name: folder.path().to_string_lossy().into_owned(),
++            allow_nether: false,
++            allow_end: false,
++            allow_chat_reports: false,
++            ..Default::default()
++        };
++        let mut advanced_config = AdvancedConfiguration::default();
++        advanced_config.update_checker.enabled = false;
++        advanced_config.networking.java.online_mode = false;
++        advanced_config.networking.bedrock.enabled = false;
++        advanced_config.networking.bedrock.authentication.enabled = false;
++        advanced_config.world.group_dropped_items = true;
++        let server = Server::new(
++            basic_config,
++            advanced_config,
++            TelemetryConfig::default(),
++            crate::data::VanillaData::default(),
++            Vec::new(),
++        )
++        .await?;
++        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
++        let chunk = Vector2::new(0, 0);
++        world.level.loaded_chunks.insert(
++            chunk,
++            pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
++        );
++        world
++            .forced_chunks
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .insert(chunk);
++
++        let mut ids = Vec::new();
++        // Close enough to touch, as vanilla needs (0.5 blocks around each item).
++        for x in [8.5, 8.8, 9.1] {
++            let item = Arc::new(ItemEntity::new_with_velocity(
++                Entity::new(
++                    world.clone(),
++                    Vector3::new(x, 194.0, 8.5),
++                    &EntityType::ITEM,
++                ),
++                ItemStack::new(64, &Item::DIAMOND),
++                Vector3::new(0.0, 0.0, 0.0),
++                0,
++            ));
++            ids.push(item.get_entity().entity_id);
++            assert!(world.spawn_entity(item));
++        }
++        // MINEVATES PATCH: 2 blocks up is out of reach, the height stays vanilla.
++        let above = Arc::new(ItemEntity::new_with_velocity(
++            Entity::new(
++                world.clone(),
++                Vector3::new(8.8, 196.0, 8.5),
++                &EntityType::ITEM,
++            ),
++            ItemStack::new(64, &Item::DIAMOND),
++            Vector3::new(0.0, 0.0, 0.0),
++            0,
++        ));
++        let above_id = above.get_entity().entity_id;
++        assert!(world.spawn_entity(above));
++        for _ in 0..45 {
++            server.tick();
++        }
++        assert!(world.get_entity_by_id(above_id).is_some());
++
++        let items: Vec<_> = ids
++            .iter()
++            .filter_map(|id| world.get_entity_by_id(*id))
++            .collect();
++        assert_eq!(items.len(), 1, "the three drops should be one entity");
++        let group = items[0].get_item_entity().expect("an item entity");
++        let visible = group
++            .get_item_stack()
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .item_count;
++        assert_eq!(visible, 64);
++        assert_eq!(group.get_group_extra(), 128);
++        let label = group.get_entity().custom_name.load();
++        assert_eq!(
++            label.as_ref().as_ref().map(|name| name.clone().get_text()),
++            Some("x192".to_string())
++        );
++
++        // A plugin takes the 64 in sight and discards the entity: 128 stay on the ground.
++        group
++            .get_item_stack()
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .set_count(0);
++        group.get_entity().remove();
++        let rest: Vec<u32> = world
++            .entities
++            .load()
++            .iter()
++            .filter_map(|entity| entity.get_item_entity())
++            .map(|item| {
++                let stack = item
++                    .get_item_stack()
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner);
++                u32::from(stack.item_count) + item.get_group_extra()
++            })
++            .collect();
++        assert_eq!(rest.len(), 2);
++        assert!(rest.contains(&128) && rest.contains(&64));
++
++        server.shutdown().await;
++        Ok(())
++    }
++
+     #[test]
+     fn damage_resistant_items() {
+         let sword = ItemStack::new(1, &Item::NETHERITE_SWORD);
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+index 42af0429..44ab28ce 100644
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -982,9 +982,10 @@ impl LivingEntity {
+ 
+         self.on_item_pickup(item, &before);
+         self.send_pickup_animation(item.get_entity(), u32::from(taken));
+-        if emptied {
++        // MINEVATES PATCH: the next stack of a group takes the place of the one taken.
++        if emptied && !item.refill_from_group(Some(&before)) {
+             item.get_entity().remove();
+-        } else {
++        } else if !emptied {
+             item.on_count_changed();
+         }
+         Some(kept)
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index d3766918..69034008 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -6524,6 +6524,10 @@ impl World {
+         if let Some(mob) = entity.get_mob() {
+             mob.get_mob_entity().finish_removal(mob);
+         }
++        // MINEVATES PATCH: a taker that emptied a grouped item leaves the rest of the group.
++        if let Some(item) = entity.get_item_entity() {
++            item.spill_group_rest();
++        }
+         true
+     }
+ 
+-- 
+2.55.0
+

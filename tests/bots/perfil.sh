@@ -28,7 +28,22 @@ confere "grava o relatorio completo" sh -c "ls $W/logs/perfil/*.txt"
 confere "grava o resumo.csv com cabecalho e linhas" sh -c "head -1 $W/logs/perfil/resumo.csv | grep -q ^data_hora && [ \$(wc -l < $W/logs/perfil/resumo.csv) -ge 2 ]"
 R2=$(ESPERA=2 q "perfil ver")
 confere "o /perfil ver comeca do zero depois do /perfil" grep -q "Perfil dos últimos [0-9] s" <<< "$R2"
+confere "sem log de tick lento nem relatorio automatico por padrao" sh -c "! grep -qE 'tick lento em|relatório automático em' $W/server.log"
 q "perfil auto 1" > /dev/null
+q "perfil lento 1" > /dev/null
 sleep 65
 confere "relatorio automatico depois de 1 min" grep -q "relatório automático em logs/perfil" "$W/server.log"
+confere "perfil lento 1 loga os ticks lentos" grep -q "tick lento em minecraft:overworld" "$W/server.log"
+confere "guarda auto e lento em logs/perfil/config.txt" sh -c "grep -qx auto=1 $W/logs/perfil/config.txt && grep -qx lento=1 $W/logs/perfil/config.txt"
+# religa na mesma pasta: o config volta; depois desliga os dois
+echo stop >&3; wait "$SP" 2>/dev/null
+"$PUMPKIN_BIN" < console.in > server2.log 2>&1 &
+SP=$!
+for _ in $(seq 120); do grep -q "Server is now running" server2.log && break; sleep 1; done
+sleep 5
+confere "depois de reiniciar auto e lento continuam ligados" grep -q "relatório automático: 1 min, log de tick lento: 1 ms" server2.log
+q "perfil lento 0" > /dev/null; q "perfil auto 0" > /dev/null
+N=$(grep -c "tick lento em" server2.log); sleep 5
+confere "perfil lento 0 para o log" test "$(grep -c 'tick lento em' server2.log)" -le "$((N + 1))"
+confere "config desligado guardado" sh -c "grep -qx auto=0 $W/logs/perfil/config.txt && grep -qx lento=0 $W/logs/perfil/config.txt"
 fim

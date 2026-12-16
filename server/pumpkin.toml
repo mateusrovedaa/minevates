@@ -46,7 +46,14 @@ packs = []
 [world]
 lighting = "default"
 autosave_ticks = 6000
+# MINEVATES (patch 0049): true = itens iguais que se encostam (a mesma distância do jogo oficial,
+# meio bloco) viram um item só, com a quantidade em cima ("x300"), sem limite de pilha (ou até
+# group_dropped_items_max; 0 = sem limite). false = como no jogo oficial (junta só até 64).
+group_dropped_items = false
+group_dropped_items_max = 0
 chunk_io_threads = 0
+# monstro a mais de 64 blocos acima ou abaixo do jogador mais perto nao nasce nem fica (patch 0051, #81)
+monster_despawn_vertical = 64
 
 [world.chunk]
 type = "pump"
