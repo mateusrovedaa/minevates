@@ -13,6 +13,7 @@
 //!   (block coordinates accept `~` and `~N`, relative to the block the bot stands in)
 //!   click <slot> [button] [mode]  (in the window the server opened)   closewin
 //!   button <id>  (press a button of the open window, e.g. an enchanting table offer 0-2)
+//!   trade <i>  (pick villager offer i in the open merchant window; then `click 2 0 1` buys)
 //!   beacon <effect id> [effect id]  (choose the effects in an open beacon; speed is 0)
 //!   useitem [yaw] [pitch]  (right click into the air with the held item; pitch 90 = down)
 //!   fish <n> [seconds] [yaw] [pitch]  (cast a held fishing rod, reel in when it bites: FISHED or NOBITE)
@@ -855,6 +856,15 @@ fn main() {
                     b.push(0); // nothing predicted on the cursor
                     let _ = conn.lock().unwrap().send(sb::play::CONTAINER_CLICK.0, &b);
                     println!("CLICKED {wid} {slot}");
+                }
+            }
+            "trade" => {
+                // trade <offer index>: pick a villager offer in the open merchant window
+                if let Ok(i) = rest.trim().parse::<i32>() {
+                    let mut b = Vec::new();
+                    put_varint(&mut b, i);
+                    let _ = conn.lock().unwrap().send(sb::play::SELECT_TRADE.0, &b);
+                    println!("TRADE {i}");
                 }
             }
             "button" => {

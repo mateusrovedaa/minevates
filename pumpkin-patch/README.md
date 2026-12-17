@@ -10,7 +10,7 @@ Para gerar de novo, num Mac com `zig` (brew) e `cargo-zigbuild`:
     git checkout -b minevates 5a392a8e4
     git am ../minevates/pumpkin-patch/*.patch
     rustup target add x86_64-unknown-linux-gnu
-    cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 -p pumpkin
+    CARGO_PROFILE_RELEASE_STRIP=none cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 -p pumpkin
 
 O binário sai em `target/x86_64-unknown-linux-gnu/release/pumpkin` (cerca de
 25 minutos).
@@ -54,6 +54,17 @@ rastro na água e morde por 1 a 2 s, quando a boia afunda e puxar traz o item. A
 de 1 min parada no chão e quando o dono guarda a vara, morre, sai ou se afasta mais de 32 blocos.
 Teste: `tests/bots/pesca.sh` (o `mcbot` ganhou o passo `fish`, que puxa quando a boia avisa que o
 peixe mordeu).
+
+0055 (issue #95, ainda não está no painel) `/perfil vigia <s>`: quando o tick de um mundo, os
+pacotes de um jogador ou o tick de uma entidade ficam parados por `<s>` segundos, a thread recebe
+um sinal e a pilha dela vai para o log como `pumpkin+0x...` (um registro por travamento, no
+máximo 10 por hora; desligado por padrão e guardado em `logs/perfil/config.txt`). Serve para
+achar onde o servidor trava por vários segundos (golem da farm, fase "pacotes"). O binário sai
+com a tabela de símbolos (`CARGO_PROFILE_RELEASE_STRIP=none`, também no deploy automático; sem
+isso o zig tira os nomes) e os endereços se traduzem com o próprio binário do painel:
+`tools/vigia_simbolos.py`. Na farm real à noite o tick ficou igual com a vigia
+ligada e desligada (6,1 a 7,2 ms nos dois). Testes: `tests/bots/vigia.sh` e
+`tests/bots/troca-aldeao.sh` (o `mcbot` ganhou o passo `trade`).
 
 O binário de 16/12/2026 com os patches 0001 a 0036 e 0040 a 0046 tem sha256
 `3e141b23a660952234b180d3fd4b31ee878d36528296abc942e9dadf4c6bf715`, no painel desde o reinício

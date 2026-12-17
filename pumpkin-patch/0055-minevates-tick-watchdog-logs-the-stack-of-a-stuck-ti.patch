@@ -1,0 +1,456 @@
+From 1e4c42a26de045445b3231f87f775c7c1f1ffc14 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Thu, 17 Dec 2026 11:57:10 -0300
+Subject: [PATCH] minevates: tick watchdog logs the stack of a stuck tick
+ thread (/perfil vigia)
+
+A world tick, a player's packets or an entity tick held for /perfil vigia <s> seconds gets its thread's return addresses logged as binary+offset, to symbolize with the unstripped build. One dump per stall, at most 10 per hour; off by default and kept in logs/perfil/config.txt. MINEVATES_VIGIA_TESTE=<entity type> makes the first tick of that type sleep 5 s, for the bot test.
+---
+ .../src/command/commands/perfil.rs            |  25 +-
+ crates/pumpkin-core/src/lib.rs                |   1 +
+ crates/pumpkin-core/src/perfil.rs             |   6 +-
+ crates/pumpkin-core/src/vigia.rs              | 298 ++++++++++++++++++
+ crates/pumpkin-core/src/world/mod.rs          |   4 +
+ 5 files changed, 329 insertions(+), 5 deletions(-)
+ create mode 100644 crates/pumpkin-core/src/vigia.rs
+
+diff --git a/crates/pumpkin-core/src/command/commands/perfil.rs b/crates/pumpkin-core/src/command/commands/perfil.rs
+index daf8c623..c9fd2856 100644
+--- a/crates/pumpkin-core/src/command/commands/perfil.rs
++++ b/crates/pumpkin-core/src/command/commands/perfil.rs
+@@ -4,8 +4,9 @@
+ //! `/perfil ver`        the same summary without starting over (the automatic window goes on)
+ //! `/perfil auto <min>` automatic report every <min> minutes (0 = off)
+ //! `/perfil lento <ms>` logs each world tick of at least <ms> ms with its phases (0 = off)
++//! `/perfil vigia <s>`  logs the stack of a tick thread stuck for <s> seconds (0 = off, see `vigia`)
+ //!
+-//! Both start off and are kept in `logs/perfil/config.txt` across restarts.
++//! All start off and are kept in `logs/perfil/config.txt` across restarts.
+ //!
+ //! Each report also adds a line to `logs/perfil/resumo.csv`, to follow the trend over days.
+ 
+@@ -360,6 +361,7 @@ enum Modo {
+     Ver,
+     Auto,
+     Lento,
++    Vigia,
+ }
+ 
+ struct PerfilExecutor(Modo);
+@@ -389,6 +391,16 @@ impl CommandExecutor for PerfilExecutor {
+                 });
+                 linhas.push(salvar());
+             }
++            Modo::Vigia => {
++                let s = IntegerArgumentType::get(context, "segundos")?;
++                crate::vigia::SEGUNDOS.store(u64::try_from(s).unwrap_or(0), Ordering::Relaxed);
++                linhas.push(if s == 0 {
++                    "Vigia desligada.".to_string()
++                } else {
++                    format!("Thread de tick parada há {s} s ou mais tem a pilha registrada no log.")
++                });
++                linhas.push(salvar());
++            }
+             Modo::Ver => match perfil::espiar() {
+                 Some(p) => linhas = relatorio(server, &p, false),
+                 None => linhas.push("Sem dados ainda.".into()),
+@@ -417,10 +429,12 @@ fn salvar() -> String {
+ 
+ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistry) {
+     perfil::carregar_config();
++    crate::vigia::iniciar();
+     tracing::info!(
+-        "[perfil] relatório automático: {} min, log de tick lento: {} ms (0 = desligado; /perfil auto e /perfil lento)",
++        "[perfil] relatório automático: {} min, log de tick lento: {} ms, vigia: {} s (0 = desligado; /perfil auto, lento e vigia)",
+         perfil::AUTO_MINUTOS.load(Ordering::Relaxed),
+-        perfil::LENTO_MS.load(Ordering::Relaxed)
++        perfil::LENTO_MS.load(Ordering::Relaxed),
++        crate::vigia::SEGUNDOS.load(Ordering::Relaxed)
+     );
+     registry.register_permission_or_panic(Permission::new(
+         PERMISSION,
+@@ -442,6 +456,11 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
+                 literal("lento").then(
+                     argument("ms", IntegerArgumentType::new(0, 60_000)).executes(PerfilExecutor(Modo::Lento)),
+                 ),
++            )
++            .then(
++                literal("vigia").then(
++                    argument("segundos", IntegerArgumentType::new(0, 600)).executes(PerfilExecutor(Modo::Vigia)),
++                ),
+             ),
+     );
+ }
+diff --git a/crates/pumpkin-core/src/lib.rs b/crates/pumpkin-core/src/lib.rs
+index 13152d17..97c78cfd 100644
+--- a/crates/pumpkin-core/src/lib.rs
++++ b/crates/pumpkin-core/src/lib.rs
+@@ -65,6 +65,7 @@ pub mod plugin;
+ pub mod server;
+ pub mod telemetry;
+ pub mod update_checker;
++pub mod vigia;
+ pub mod world;
+ 
+ pub struct LoggingConfig {
+diff --git a/crates/pumpkin-core/src/perfil.rs b/crates/pumpkin-core/src/perfil.rs
+index e7fb9ebd..9a1f7457 100644
+--- a/crates/pumpkin-core/src/perfil.rs
++++ b/crates/pumpkin-core/src/perfil.rs
+@@ -112,6 +112,7 @@ pub fn carregar_config() {
+         match chave.trim() {
+             "auto" => AUTO_MINUTOS.store(valor, Ordering::Relaxed),
+             "lento" => LENTO_MS.store(valor, Ordering::Relaxed),
++            "vigia" => crate::vigia::SEGUNDOS.store(valor, Ordering::Relaxed),
+             _ => {}
+         }
+     }
+@@ -125,9 +126,10 @@ pub fn salvar_config() -> std::io::Result<()> {
+     std::fs::write(
+         CONFIG,
+         format!(
+-            "auto={}\nlento={}\n",
++            "auto={}\nlento={}\nvigia={}\n",
+             AUTO_MINUTOS.load(Ordering::Relaxed),
+-            LENTO_MS.load(Ordering::Relaxed)
++            LENTO_MS.load(Ordering::Relaxed),
++            crate::vigia::SEGUNDOS.load(Ordering::Relaxed)
+         ),
+     )
+ }
+diff --git a/crates/pumpkin-core/src/vigia.rs b/crates/pumpkin-core/src/vigia.rs
+new file mode 100644
+index 00000000..eba6bf73
+--- /dev/null
++++ b/crates/pumpkin-core/src/vigia.rs
+@@ -0,0 +1,298 @@
++//! MINEVATES PATCH: tick watchdog, to find where a tick stalls for seconds.
++//!
++//! The world tick, each player's packets and each entity tick hold a [`Guarda`] on their own
++//! thread. A watchdog thread wakes every second; when a thread has been inside a guard for at
++//! least `/perfil vigia <s>` seconds, it sends that thread a signal, the handler copies the
++//! thread's raw return addresses (no allocation, no lock) and the watchdog logs them as
++//! `binary+offset`, to be symbolized offline with the unstripped build. One dump per stall,
++//! at most [`MAX_POR_HORA`] per hour. The hot path is a thread-local and three relaxed stores.
++
++// Addresses, pthread ids and frame counts move between libc and Rust integer types here.
++#![allow(
++    clippy::cast_possible_truncation,
++    clippy::cast_sign_loss,
++    clippy::cast_possible_wrap
++)]
++
++use std::cell::Cell;
++use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst};
++use std::time::{Duration, Instant};
++
++/// Seconds a guard must stay open before its thread is dumped (0 = off). Kept in perfil's config.
++pub static SEGUNDOS: AtomicU64 = AtomicU64::new(0);
++const SLOTS: usize = 256;
++const MAX_FRAMES: usize = 64;
++const MAX_POR_HORA: u32 = 10;
++
++struct Slot {
++    /// `pthread_t` of the owner, 0 = free.
++    thread: AtomicU64,
++    /// Nanoseconds since `INICIO` when the outermost guard opened, 0 = idle.
++    desde: AtomicU64,
++    /// Bumped on every outermost guard, so one stall is dumped only once.
++    vez: AtomicU64,
++    rotulo: AtomicUsize,
++}
++
++static TABELA: [Slot; SLOTS] = [const {
++    Slot {
++        thread: AtomicU64::new(0),
++        desde: AtomicU64::new(0),
++        vez: AtomicU64::new(0),
++        rotulo: AtomicUsize::new(0),
++    }
++}; SLOTS];
++static PROXIMO: AtomicUsize = AtomicUsize::new(0);
++static INICIO: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
++static ROTULOS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
++
++thread_local! {
++    /// (slot index or usize::MAX if the table is full, guard depth)
++    static MEU: Cell<(usize, u32)> = const { Cell::new((usize::MAX - 1, 0)) };
++}
++
++fn agora() -> u64 {
++    // +1 so that 0 keeps meaning idle
++    INICIO.get_or_init(Instant::now).elapsed().as_nanos() as u64 + 1
++}
++
++fn rotulo_id(rotulo: &'static str) -> usize {
++    let mut r = ROTULOS
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    if let Some(i) = r
++        .iter()
++        .position(|x| std::ptr::eq(*x, rotulo) || *x == rotulo)
++    {
++        return i;
++    }
++    r.push(rotulo);
++    r.len() - 1
++}
++
++/// Marks this thread busy until dropped. The time counts from the outermost guard, the label is
++/// the innermost open one (restored when an inner guard closes).
++pub struct Guarda {
++    /// Whether this guard raised the depth (false when the watchdog was off).
++    contou: bool,
++    /// Label to restore on drop, `usize::MAX` for none.
++    anterior: usize,
++}
++
++impl Guarda {
++    #[inline]
++    pub fn new(rotulo: &'static str) -> Self {
++        if SEGUNDOS.load(Relaxed) == 0 {
++            return Self {
++                contou: false,
++                anterior: usize::MAX,
++            };
++        }
++        MEU.with(|m| {
++            let (mut slot, prof) = m.get();
++            if slot == usize::MAX - 1 {
++                slot = registrar();
++            }
++            m.set((slot, prof + 1));
++            if slot >= SLOTS {
++                return Self {
++                    contou: true,
++                    anterior: usize::MAX,
++                };
++            }
++            let s = &TABELA[slot];
++            let anterior = s.rotulo.swap(rotulo_id_rapido(rotulo), Relaxed);
++            if prof == 0 {
++                s.vez.fetch_add(1, Relaxed);
++                s.desde.store(agora(), Relaxed);
++            }
++            Self {
++                contou: true,
++                anterior,
++            }
++        })
++    }
++}
++
++impl Drop for Guarda {
++    #[inline]
++    fn drop(&mut self) {
++        if !self.contou {
++            return; // opened while the watchdog was off
++        }
++        MEU.with(|m| {
++            let (slot, prof) = m.get();
++            if slot < SLOTS {
++                if prof == 1 {
++                    TABELA[slot].desde.store(0, Relaxed);
++                }
++                if self.anterior != usize::MAX {
++                    TABELA[slot].rotulo.store(self.anterior, Relaxed);
++                }
++            }
++            m.set((slot, prof.saturating_sub(1)));
++        });
++    }
++}
++
++thread_local! {
++    static CACHE_ROTULO: Cell<(usize, usize)> = const { Cell::new((0, usize::MAX)) };
++}
++
++/// Label id without the mutex on the hot path: labels are few and the same pointer repeats.
++fn rotulo_id_rapido(rotulo: &'static str) -> usize {
++    CACHE_ROTULO.with(|c| {
++        let (ptr, id) = c.get();
++        if ptr == rotulo.as_ptr() as usize && id != usize::MAX {
++            return id;
++        }
++        let id = rotulo_id(rotulo);
++        c.set((rotulo.as_ptr() as usize, id));
++        id
++    })
++}
++
++fn registrar() -> usize {
++    let i = PROXIMO.fetch_add(1, Relaxed);
++    if i >= SLOTS {
++        return usize::MAX;
++    }
++    // SAFETY: `pthread_self` has no preconditions.
++    let eu = unsafe { libc::pthread_self() };
++    TABELA[i].thread.store(eu as u64, Relaxed);
++    i
++}
++
++// --- signal side: fixed buffers, filled by the stalled thread inside the handler ---
++static FRAMES: [AtomicUsize; MAX_FRAMES] = [const { AtomicUsize::new(0) }; MAX_FRAMES];
++static N_FRAMES: AtomicUsize = AtomicUsize::new(0);
++static PRONTO: AtomicBool = AtomicBool::new(false);
++const SINAL: libc::c_int = libc::SIGUSR2;
++
++extern "C" fn ao_sinal(_: libc::c_int) {
++    let mut buf = [std::ptr::null_mut::<libc::c_void>(); MAX_FRAMES];
++    // `backtrace` was called once at startup, so it does not load anything here.
++    // SAFETY: `buf` holds `MAX_FRAMES` pointers.
++    let n = unsafe { libc::backtrace(buf.as_mut_ptr(), MAX_FRAMES as libc::c_int) }.max(0) as usize;
++    for (i, f) in buf.iter().take(n).enumerate() {
++        FRAMES[i].store(*f as usize, Relaxed);
++    }
++    N_FRAMES.store(n, Relaxed);
++    PRONTO.store(true, SeqCst);
++}
++
++/// Starts the watchdog thread (once). Does nothing while `SEGUNDOS` is 0.
++pub fn iniciar() {
++    INICIO.get_or_init(Instant::now);
++    // SAFETY: plain libc calls on local, zeroed structs; the handler only touches atomics and
++    // a stack buffer.
++    unsafe {
++        let mut aquece = [std::ptr::null_mut::<libc::c_void>(); 4];
++        libc::backtrace(aquece.as_mut_ptr(), 4);
++        let mut sa: libc::sigaction = std::mem::zeroed();
++        sa.sa_sigaction = ao_sinal as extern "C" fn(libc::c_int) as usize;
++        sa.sa_flags = libc::SA_RESTART;
++        libc::sigemptyset(&raw mut sa.sa_mask);
++        if libc::sigaction(SINAL, &raw const sa, std::ptr::null_mut()) != 0 {
++            tracing::warn!("[vigia] sem sinal, vigia desligada");
++            return;
++        }
++    }
++    let _ = std::thread::Builder::new().name("vigia".into()).spawn(laco);
++}
++
++fn laco() {
++    let mut ja: [u64; SLOTS] = [0; SLOTS];
++    let mut hora = Instant::now();
++    let mut nesta_hora = 0u32;
++    loop {
++        std::thread::sleep(Duration::from_secs(1));
++        let limite = SEGUNDOS.load(Relaxed);
++        if limite == 0 {
++            continue;
++        }
++        if hora.elapsed() >= Duration::from_secs(3600) {
++            hora = Instant::now();
++            nesta_hora = 0;
++        }
++        let t = agora();
++        let usados = PROXIMO.load(Relaxed).min(SLOTS);
++        for (i, s) in TABELA.iter().take(usados).enumerate() {
++            let desde = s.desde.load(Relaxed);
++            let vez = s.vez.load(Relaxed);
++            if desde == 0 || ja[i] == vez || t.saturating_sub(desde) < limite * 1_000_000_000 {
++                continue;
++            }
++            ja[i] = vez;
++            if nesta_hora >= MAX_POR_HORA {
++                continue;
++            }
++            nesta_hora += 1;
++            let rotulo = ROTULOS
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .get(s.rotulo.load(Relaxed))
++                .copied()
++                .unwrap_or("?");
++            despejar(s.thread.load(Relaxed), rotulo, (t - desde) / 1_000_000);
++        }
++    }
++}
++
++fn despejar(thread: u64, rotulo: &str, ms: u64) {
++    PRONTO.store(false, SeqCst);
++    // SAFETY: the id came from `pthread_self` on a tick thread (rayon or the ticker), which
++    // live as long as the server.
++    if unsafe { libc::pthread_kill(thread as libc::pthread_t, SINAL) } != 0 {
++        return;
++    }
++    let ate = Instant::now() + Duration::from_millis(500);
++    while !PRONTO.load(SeqCst) {
++        if Instant::now() > ate {
++            tracing::warn!("[vigia] {rotulo} parado ha {ms} ms, a thread nao respondeu ao sinal");
++            return;
++        }
++        std::thread::sleep(Duration::from_millis(1));
++    }
++    let n = N_FRAMES.load(Relaxed);
++    let mut linhas = Vec::with_capacity(n);
++    for f in FRAMES.iter().take(n) {
++        linhas.push(endereco(f.load(Relaxed)));
++    }
++    tracing::warn!(
++        "[vigia] {rotulo} parado ha {ms} ms; pilha (simbolizar com o binario sem strip): {}",
++        linhas.join(" ")
++    );
++}
++
++/// `file+0xoffset`, plus the symbol when the binary still has it.
++fn endereco(ip: usize) -> String {
++    // SAFETY: `Dl_info` is plain data; `dladdr` fills it and `dli_fname` is a C string when it
++    // succeeds.
++    let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
++    // SAFETY: see above.
++    if unsafe { libc::dladdr(ip as *const libc::c_void, &raw mut info) } == 0
++        || info.dli_fbase.is_null()
++    {
++        return format!("{ip:#x}");
++    }
++    // SAFETY: see above.
++    let nome = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }.to_string_lossy();
++    let nome = nome.rsplit('/').next().unwrap_or("?").to_string();
++    format!("{nome}+{:#x}", ip - info.dli_fbase as usize)
++}
++
++/// Test hook: with `MINEVATES_VIGIA_TESTE=<entity type>` (e.g. `iron_golem`) the first tick of
++/// that type sleeps 5 s, so the bot test can check that the stack reaches the log.
++pub fn teste(tipo: &str) {
++    static ALVO: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
++    static FEITO: AtomicBool = AtomicBool::new(false);
++    if ALVO
++        .get_or_init(|| std::env::var("MINEVATES_VIGIA_TESTE").ok())
++        .as_deref()
++        == Some(tipo)
++        && !FEITO.swap(true, Relaxed)
++    {
++        std::thread::sleep(Duration::from_secs(5));
++    }
++}
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 98d527b4..0d0e4dec 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -227,6 +227,8 @@ fn tick_entity(entity: &dyn EntityBase, server: &Server) {
+     }
+     // MINEVATES PATCH: time of every entity tick by type, chunk and position, for `/perfil`
+     let inicio = std::time::Instant::now();
++    let _vigia = crate::vigia::Guarda::new(base.entity_type.resource_name);
++    crate::vigia::teste(base.entity_type.resource_name);
+     entity.tick(entity, server);
+     let chunk = base.chunk_pos.load();
+     let pos = base.pos.load();
+@@ -2048,6 +2050,7 @@ impl World {
+         let start = std::time::Instant::now();
+         // MINEVATES PATCH: phase times for `/perfil`
+         let pf = self.dimension.minecraft_name;
++        let _vigia = crate::vigia::Guarda::new(pf);
+         let m = crate::perfil::Medida::new(pf, "blocos/eventos/POI");
+ 
+         self.flush_block_updates();
+@@ -2059,6 +2062,7 @@ impl World {
+         // tick advances time and runs scheduled ticks, and so before any player ticks.
+         let t_packets = std::time::Instant::now();
+         self.players.load().par_iter().for_each(|player| {
++            let _vigia = crate::vigia::Guarda::new("pacotes de jogador");
+             player.process_inbound_packets();
+         });
+         let packet_elapsed = t_packets.elapsed();
+-- 
+2.55.0
+
