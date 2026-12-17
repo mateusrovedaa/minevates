@@ -96,8 +96,17 @@ O CodeRabbit (`.coderabbit.yaml`) revisa o código linha a linha em todo PR: cor
 segurança do jogo, desempenho, economia, reversibilidade, marca `MINEVATES PATCH`,
 documentação e dados sensíveis. **Não refaça essa revisão.** Leia o que ele comentou:
 
-    gh api repos/mateusrovedaa/minevates/pulls/N/comments --jq '.[] | select(.user.login=="coderabbitai[bot]") | {path, line, body}'
+    gh api --paginate repos/mateusrovedaa/minevates/pulls/N/comments --jq '.[] | select(.user.login=="coderabbitai[bot]") | {path, line, body}'
     gh pr view N --comments   # resumo e pre-merge checks dele
+
+Confira se a última revisão dele cobre o commit atual do PR:
+
+    gh api --paginate repos/mateusrovedaa/minevates/pulls/N/reviews --jq '[.[] | select(.user.login=="coderabbitai[bot]")] | last | .commit_id'
+    gh pr view N --json headRefOid -q .headRefOid
+
+Se forem diferentes, o código novo ainda não foi revisado por ele: diga isso no
+relatório (a staff pode pedir `@coderabbitai review`) e não trate os comentários
+antigos como revisão do commit atual.
 
 E faça só o que ele não faz:
 
@@ -113,7 +122,8 @@ E faça só o que ele não faz:
    sua (abaixo).
 
 Se o CodeRabbit ainda não revisou (PR recente ou em rascunho), diga no relatório e
-pare aqui na parte de código.
+pare aqui na parte de código, exceto pelos patches do Pumpkin: ele nunca os revisa,
+então a leitura abaixo vale sempre.
 
 **Patch do Pumpkin** (`pumpkin-patch/*.patch`): leia o Pumpkin com a série aplicada, não
 só o diff. Num diretório temporário, fora do repositório:

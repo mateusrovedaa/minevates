@@ -34,6 +34,8 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
+    # Continua revisando cada push, sem pausar depois de 5.
+    auto_pause_after_reviewed_commits: 0
 
   path_filters:
     # Diff de diff do Pumpkin: a triagem lê com a série aplicada.
@@ -123,6 +125,7 @@ chat:
 knowledge_base:
   code_guidelines:
     enabled: true
+    # Forma de objeto: só o caminho aplicaria o guia apenas à pasta dele.
     filePatterns:
-      - "docs/principios.md"
-      - "CONTRIBUTING.md"
+      - files: "docs/principios.md,CONTRIBUTING.md"
+        applyTo: "**"
