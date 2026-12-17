@@ -55,7 +55,7 @@ de 1 min parada no chão e quando o dono guarda a vara, morre, sai ou se afasta 
 Teste: `tests/bots/pesca.sh` (o `mcbot` ganhou o passo `fish`, que puxa quando a boia avisa que o
 peixe mordeu).
 
-0055 (issue #95, ainda não está no painel) `/perfil vigia <s>`: quando o tick de um mundo, os
+0055 (issue #95, no painel desde 17/12) `/perfil vigia <s>`: quando o tick de um mundo, os
 pacotes de um jogador ou o tick de uma entidade ficam parados por `<s>` segundos, a thread recebe
 um sinal e a pilha dela vai para o log como `pumpkin+0x...` (um registro por travamento, no
 máximo 10 por hora; desligado por padrão e guardado em `logs/perfil/config.txt`). Serve para
@@ -65,6 +65,13 @@ isso o zig tira os nomes) e os endereços se traduzem com o próprio binário do
 `tools/vigia_simbolos.py`. Na farm real à noite o tick ficou igual com a vigia
 ligada e desligada (6,1 a 7,2 ms nos dois). Testes: `tests/bots/vigia.sh` e
 `tests/bots/troca-aldeao.sh` (o `mcbot` ganhou o passo `trade`).
+
+Ainda não está no painel: a vigia passa a registrar também todas as outras threads do servidor
+logo depois da que travou (só no Linux, uma linha por pilha, com as threads de pilha igual
+agrupadas). O primeiro travamento pego em 17/12 mostrou o tick esperando a resposta de um plugin
+a um evento (água escorrendo, jogador andando ou clicando) em plugins diferentes ao mesmo tempo;
+a pilha das outras threads mostra quem segurava os plugins. Teste: `VIGIA_LINUX=1
+tests/bots/vigia.sh` com o binário Linux (no Mac, pelo podman).
 
 O binário de 16/12/2026 com os patches 0001 a 0036 e 0040 a 0046 tem sha256
 `3e141b23a660952234b180d3fd4b31ee878d36528296abc942e9dadf4c6bf715`, no painel desde o reinício

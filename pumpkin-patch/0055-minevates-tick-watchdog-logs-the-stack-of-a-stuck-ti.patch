@@ -1,4 +1,4 @@
-From 1e4c42a26de045445b3231f87f775c7c1f1ffc14 Mon Sep 17 00:00:00 2001
+From 5aeeb4d082b761c3e9cc3ab3688575693fbf73be Mon Sep 17 00:00:00 2001
 From: Mateus Roveda <mateus@roveeb.com>
 Date: Thu, 17 Dec 2026 11:57:10 -0300
 Subject: [PATCH] minevates: tick watchdog logs the stack of a stuck tick
@@ -9,9 +9,9 @@ A world tick, a player's packets or an entity tick held for /perfil vigia <s> se
  .../src/command/commands/perfil.rs            |  25 +-
  crates/pumpkin-core/src/lib.rs                |   1 +
  crates/pumpkin-core/src/perfil.rs             |   6 +-
- crates/pumpkin-core/src/vigia.rs              | 298 ++++++++++++++++++
+ crates/pumpkin-core/src/vigia.rs              | 370 ++++++++++++++++++
  crates/pumpkin-core/src/world/mod.rs          |   4 +
- 5 files changed, 329 insertions(+), 5 deletions(-)
+ 5 files changed, 401 insertions(+), 5 deletions(-)
  create mode 100644 crates/pumpkin-core/src/vigia.rs
 
 diff --git a/crates/pumpkin-core/src/command/commands/perfil.rs b/crates/pumpkin-core/src/command/commands/perfil.rs
@@ -120,10 +120,10 @@ index e7fb9ebd..9a1f7457 100644
  }
 diff --git a/crates/pumpkin-core/src/vigia.rs b/crates/pumpkin-core/src/vigia.rs
 new file mode 100644
-index 00000000..eba6bf73
+index 00000000..5f0cb2b4
 --- /dev/null
 +++ b/crates/pumpkin-core/src/vigia.rs
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,370 @@
 +//! MINEVATES PATCH: tick watchdog, to find where a tick stalls for seconds.
 +//!
 +//! The world tick, each player's packets and each entity tick hold a [`Guarda`] on their own
@@ -131,7 +131,8 @@ index 00000000..eba6bf73
 +//! least `/perfil vigia <s>` seconds, it sends that thread a signal, the handler copies the
 +//! thread's raw return addresses (no allocation, no lock) and the watchdog logs them as
 +//! `binary+offset`, to be symbolized offline with the unstripped build. One dump per stall,
-+//! at most [`MAX_POR_HORA`] per hour. The hot path is a thread-local and three relaxed stores.
++//! at most [`MAX_POR_HORA`] per hour. On Linux it then dumps every other thread too (grouped by
++//! identical stack), since the stalled thread is usually waiting on another one. The hot path is a thread-local and three relaxed stores.
 +
 +// Addresses, pthread ids and frame counts move between libc and Rust integer types here.
 +#![allow(
@@ -365,6 +366,24 @@ index 00000000..eba6bf73
 +    }
 +}
 +
++/// Waits for the handler after a signal was sent; the raw frames, or `None` if the thread did
++/// not answer within `espera`.
++fn colher(espera: Duration) -> Option<Vec<usize>> {
++    let ate = Instant::now() + espera;
++    while !PRONTO.load(SeqCst) {
++        if Instant::now() > ate {
++            return None;
++        }
++        std::thread::sleep(Duration::from_millis(1));
++    }
++    let n = N_FRAMES.load(Relaxed);
++    Some(FRAMES.iter().take(n).map(|f| f.load(Relaxed)).collect())
++}
++
++fn texto(frames: &[usize]) -> String {
++    frames.iter().map(|f| endereco(*f)).collect::<Vec<_>>().join(" ")
++}
++
 +fn despejar(thread: u64, rotulo: &str, ms: u64) {
 +    PRONTO.store(false, SeqCst);
 +    // SAFETY: the id came from `pthread_self` on a tick thread (rayon or the ticker), which
@@ -372,24 +391,77 @@ index 00000000..eba6bf73
 +    if unsafe { libc::pthread_kill(thread as libc::pthread_t, SINAL) } != 0 {
 +        return;
 +    }
-+    let ate = Instant::now() + Duration::from_millis(500);
-+    while !PRONTO.load(SeqCst) {
-+        if Instant::now() > ate {
-+            tracing::warn!("[vigia] {rotulo} parado ha {ms} ms, a thread nao respondeu ao sinal");
-+            return;
-+        }
-+        std::thread::sleep(Duration::from_millis(1));
-+    }
-+    let n = N_FRAMES.load(Relaxed);
-+    let mut linhas = Vec::with_capacity(n);
-+    for f in FRAMES.iter().take(n) {
-+        linhas.push(endereco(f.load(Relaxed)));
-+    }
++    let Some(frames) = colher(Duration::from_millis(500)) else {
++        tracing::warn!("[vigia] {rotulo} parado ha {ms} ms, a thread nao respondeu ao sinal");
++        return;
++    };
 +    tracing::warn!(
 +        "[vigia] {rotulo} parado ha {ms} ms; pilha (simbolizar com o binario sem strip): {}",
-+        linhas.join(" ")
++        texto(&frames)
 +    );
++    todas_as_threads();
 +}
++
++/// The stalled thread is usually waiting on another one (a plugin call, a lock): dump every
++/// thread of the process once, grouping threads with the same stack (idle workers) in one line.
++#[cfg(target_os = "linux")]
++fn todas_as_threads() {
++    let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
++        return;
++    };
++    // SAFETY: `getpid` and `gettid` have no preconditions.
++    let (pid, eu) = unsafe { (libc::getpid(), libc::gettid()) };
++    let mut grupos: Vec<(Vec<usize>, Vec<String>)> = Vec::new();
++    let mut mudas = Vec::new();
++    for tid in dir
++        .flatten()
++        .filter_map(|e| e.file_name().to_str()?.parse::<libc::pid_t>().ok())
++        .filter(|t| *t != eu)
++    {
++        let nome = std::fs::read_to_string(format!("/proc/self/task/{tid}/comm"))
++            .map(|n| n.trim().to_string())
++            .unwrap_or_default();
++        PRONTO.store(false, SeqCst);
++        // SAFETY: tgkill on a thread of this process; if it already exited the call fails.
++        if unsafe { libc::syscall(libc::SYS_tgkill, pid, tid, SINAL) } != 0 {
++            continue;
++        }
++        match colher(Duration::from_millis(200)) {
++            Some(f) => match grupos.iter_mut().find(|(g, _)| *g == f) {
++                Some((_, nomes)) => nomes.push(nome),
++                None => grupos.push((f, vec![nome])),
++            },
++            None => mudas.push(nome),
++        }
++    }
++    let total: usize = grupos.iter().map(|(_, n)| n.len()).sum::<usize>() + mudas.len();
++    tracing::warn!(
++        "[vigia] todas as threads: {total} em {} pilhas diferentes{}",
++        grupos.len(),
++        if mudas.is_empty() {
++            String::new()
++        } else {
++            format!("; sem resposta: {}", mudas.join(","))
++        }
++    );
++    for (frames, nomes) in &grupos {
++        let mut nomes = nomes.clone();
++        nomes.sort();
++        nomes.dedup();
++        tracing::warn!(
++            "[vigia] thread x{} ({}): {}",
++            grupos
++                .iter()
++                .find(|(g, _)| g == frames)
++                .map_or(0, |(_, n)| n.len()),
++            nomes.join(","),
++            texto(frames)
++        );
++    }
++}
++
++#[cfg(not(target_os = "linux"))]
++fn todas_as_threads() {}
 +
 +/// `file+0xoffset`, plus the symbol when the binary still has it.
 +fn endereco(ip: usize) -> String {

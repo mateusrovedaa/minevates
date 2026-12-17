@@ -36,8 +36,10 @@ def main():
     for linha in sys.stdin:
         if "[vigia]" not in linha:
             continue
-        print(linha.split("; pilha")[0].strip())
-        for m in re.finditer(r"(\S+)\+0x([0-9a-f]+)", linha.split("; pilha", 1)[-1]):
+        # "... parado ha N ms; pilha ...: <enderecos>" ou "thread xN (nomes): <enderecos>"
+        cabeca, sep, resto = (re.split(r"(; pilha[^:]*: |\): )", linha, maxsplit=1) + ["", ""])[:3]
+        print(cabeca.strip() + (")" if sep == "): " else ""))
+        for m in re.finditer(r"(\S+)\+0x([0-9a-f]+)", resto):
             arquivo, off = m.group(1), int(m.group(2), 16)
             if arquivo != "pumpkin":
                 print(f"    {arquivo}+{off:#x}")
