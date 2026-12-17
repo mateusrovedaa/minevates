@@ -92,20 +92,28 @@ no relatório que a staff precisa aprovar a execução.
 
 ### 3. Código
 
-Leia o diff (`gh pr diff N`) e o código em volta. Critérios, nesta ordem:
+O CodeRabbit (`.coderabbit.yaml`) revisa o código linha a linha em todo PR: correção,
+segurança do jogo, desempenho, economia, reversibilidade, marca `MINEVATES PATCH`,
+documentação e dados sensíveis. **Não refaça essa revisão.** Leia o que ele comentou:
 
-1. **Correção:** faz o que diz? Casos de borda, laços que podem não terminar, travas,
-   `unwrap` que derruba o servidor, concorrência.
-2. **Segurança do jogo:** pode dar dupe, perda de item, travar o servidor, bloquear área
-   comum? (princípio 7)
-3. **Jogo original:** segue o Minecraft oficial? Se diverge, há motivo e chave de
-   configuração desligada por padrão? (princípio 2)
-4. **Desempenho:** custo por tick, buscas em área, crescimento sem limite (princípio 5).
-   Quem diz que melhora o desempenho mostra a medição.
-5. **Reversível:** grava dado que a versão anterior não entende? Tem plano de volta?
-6. **Contribuição:** marca `// MINEVATES PATCH: ...` em código de terceiros, teste com
-   bots para mudança de comportamento, documentação (`pumpkin-patch/README.md`,
-   `plugins-patch/LEIA-ANTES-DE-ATUALIZAR.md`, `server/`), nada de dado sensível.
+    gh api repos/mateusrovedaa/minevates/pulls/N/comments --jq '.[] | select(.user.login=="coderabbitai[bot]") | {path, line, body}'
+    gh pr view N --comments   # resumo e pre-merge checks dele
+
+E faça só o que ele não faz:
+
+1. **Filtre o CodeRabbit.** Para cada ponto dele: procede, já foi resolvido ou está
+   errado? No relatório, diga quais o autor precisa resolver e quais a staff pode
+   ignorar (e por quê). Não republique os pontos dele com outras palavras.
+2. **Jogo original** (princípio 2): o CodeRabbit não conhece o Minecraft oficial a
+   fundo. Se o PR muda comportamento do jogo, confira se segue o original ou, se
+   diverge, se tem motivo e chave de configuração desligada por padrão.
+3. **O desenho como um todo:** o PR resolve a causa (não o sintoma)? Há um jeito bem
+   mais simples? Algo cai em "O que é decisão da staff"?
+4. **Patch do Pumpkin:** o CodeRabbit ignora `pumpkin-patch/*.patch`; essa leitura é
+   sua (abaixo).
+
+Se o CodeRabbit ainda não revisou (PR recente ou em rascunho), diga no relatório e
+pare aqui na parte de código.
 
 **Patch do Pumpkin** (`pumpkin-patch/*.patch`): leia o Pumpkin com a série aplicada, não
 só o diff. Num diretório temporário, fora do repositório:
@@ -136,8 +144,8 @@ pronto para revisão, diga no relatório qual teste rodar (o do PR ou um de
   correção pronto; a exceção é algo mecânico (um comando de git, uma configuração).
 - Reconheça o que está bom em uma linha, sem elogio vazio.
 - Pergunte quando não tiver certeza, em vez de afirmar.
-- PR: um comentário geral (resumo, veredito, perguntas) e comentários nas linhas para os
-  problemas específicos. Commit novo: diga o que foi resolvido e o que falta.
+- PR: um comentário geral (resumo, veredito, perguntas). Comentários nas linhas só para o
+  que o CodeRabbit não apontou. Commit novo: diga o que foi resolvido e o que falta.
 - Termine todo comentário com:
 
       <!-- triagem: sha=<commit do PR revisado ou "issue"> -->

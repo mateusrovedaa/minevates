@@ -1,0 +1,128 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# Revisão automática do CodeRabbit. Ele revisa o código linha a linha; a
+# triagem (.claude/skills/triagem) cuida do resto: se a ideia foi aprovada,
+# rótulos, duplicatas, patches do Pumpkin e o veredito. Quem aprova e faz
+# merge é a staff.
+language: pt-BR
+tone_instructions: >-
+  Português direto e educado, para alunos aprendendo. Diga onde, o que está
+  errado, por quê (princípio de docs/principios.md ou jogo original) e o que
+  fazer. Pergunte quando não tiver certeza.
+
+reviews:
+  profile: chill
+  # Só comenta: nunca aprova nem bloqueia.
+  auto_approvals:
+    enabled: false
+  fail_commit_status: false
+  # Menos enfeite no PR.
+  high_level_summary: false
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  related_issues: false
+  related_prs: false
+  in_progress_fortune: false
+  poem: false
+  # Rótulos e revisores são da triagem e da staff.
+  suggested_labels: false
+  auto_apply_labels: false
+  suggested_reviewers: false
+  assess_linked_issues: true
+
+  auto_review:
+    enabled: true
+    drafts: false
+
+  path_filters:
+    # Diff de diff do Pumpkin: a triagem lê com a série aplicada.
+    - "!pumpkin-patch/*.patch"
+    # Binários e hashes gerados.
+    - "!**/*.wasm"
+    - "!server/plugins/PLUGINS.txt"
+    - "!**/Cargo.lock"
+    - "!logo/**"
+
+  path_instructions:
+    - path: "plugins/**/*.rs"
+      instructions: |
+        Plugins WASM do servidor. Critérios, nesta ordem:
+        1. Correção: casos de borda, laços que podem não terminar, unwrap/expect/panic ou índice que derruba o plugin com dado vindo de jogador ou de arquivo.
+        2. Segurança do jogo (princípio 7): dupe, perda de item, travar o servidor, mexer no terreno, baú ou item de outro jogador, bloquear spawn, portais ou a ilha do End.
+        3. Desempenho (princípio 5): trabalho a cada tick para todos os jogadores ou blocos, busca em área grande, mapa ou lista que cresce sem limite. Quem diz que melhora o desempenho precisa mostrar medição.
+        4. Economia (princípio 4): toda nova entrada de pilas precisa de saída equivalente; aponte prêmio, venda ou recompensa nova.
+        5. Reversível (contribuição 4): campo novo salvo em JSON/TOML precisa de #[serde(default)] para a versão anterior e a nova lerem o mesmo arquivo.
+        6. Opção nova de config tem padrão que não muda nada.
+        Sobrevivência (princípio 1): nada de voo, modo criativo ou invencibilidade para jogador.
+    - path: "plugins/**/tests/**"
+      instructions: "Testes: confira se testam o comportamento descrito no PR, não só que o código roda."
+    - path: "tests/bots/**"
+      instructions: |
+        Testes com bots (tests/bots/lib.sh). Uma correção precisa de um teste que falha no binário antigo e passa no novo.
+        Aponte checagens que passam por acaso (grep amplo demais, espera curta, chunk ainda não carregado) e sleeps sem motivo.
+    - path: "pumpkin-patch/README.md"
+      instructions: "Cada patch novo precisa de um parágrafo com número, o que muda e por quê."
+    - path: "plugins-patch/LEIA-ANTES-DE-ATUALIZAR.md"
+      instructions: "Os sha256 listados precisam bater com os .wasm do PR; mudança de comportamento de plugin precisa de nota."
+    - path: "server/**"
+      instructions: |
+        Config real do servidor. Nada de webhook, token, IP ou dado de jogador.
+        Mudança de preço, prêmio, regra de PvP, terreno ou clan é decisão da staff: diga isso no comentário, sem julgar o valor.
+    - path: "site/**"
+      instructions: "Texto para jogadores, em português simples. Changelog cita a issue (#N) e não menciona comandos de staff como god ou fly."
+    - path: ".github/**"
+      instructions: "Workflows rodam com segredos do repositório: aponte pull_request_target, checkout de código do PR com segredos e ações sem versão fixa."
+    - path: "tools/**"
+      instructions: "Ferramentas de operação do painel. Nunca imprimir ou salvar chave de API ou webhook."
+
+  pre_merge_checks:
+    title:
+      mode: "off"
+    docstrings:
+      mode: "off"
+    description:
+      mode: warning
+    issue_assessment:
+      mode: warning
+    custom_checks:
+      - name: "Marca MINEVATES PATCH"
+        mode: warning
+        instructions: |
+          Passa se todo código de terceiros alterado no PR (fora de plugins/ escritos pelo Minevates, por exemplo código copiado de outro projeto) tem um comentário `// MINEVATES PATCH: ...` explicando a mudança. Passa se o PR não muda código de terceiros.
+      - name: "Documentação do plugin ou patch"
+        mode: warning
+        instructions: |
+          Se o PR muda algum arquivo em plugins/ ou plugins-patch/*.wasm, passa só se plugins-patch/LEIA-ANTES-DE-ATUALIZAR.md também mudou. Se o PR adiciona um arquivo em pumpkin-patch/, passa só se pumpkin-patch/README.md também mudou. Caso contrário, passa.
+      - name: "Teste com bots em correção"
+        mode: warning
+        instructions: |
+          Se o PR é uma correção de comportamento no jogo (título ou descrição falam em bug, corrige, conserta, ou a issue ligada tem o rótulo bug) e muda plugins/ ou pumpkin-patch/, passa só se adiciona ou altera um arquivo em tests/bots/ ou um teste Rust do plugin. Caso contrário, passa.
+      - name: "Sem dados sensíveis"
+        mode: error
+        instructions: |
+          Falha se o diff adiciona webhook (discord.com/api/webhooks), token, chave de API, senha, hash de senha, endereço IP real ou dado pessoal de jogador. Passa caso contrário.
+
+  tools:
+    clippy:
+      enabled: true
+    shellcheck:
+      enabled: true
+    gitleaks:
+      enabled: true
+    actionlint:
+      enabled: true
+    markdownlint:
+      enabled: false
+    languagetool:
+      enabled: false
+
+chat:
+  auto_reply: true
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "docs/principios.md"
+      - "CONTRIBUTING.md"

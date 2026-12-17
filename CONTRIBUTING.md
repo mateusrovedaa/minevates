@@ -37,6 +37,10 @@ ou ajustes para você), `decisao` (só a administração decide) e
 `pronto-para-revisao`. O CI também confere se o PR está ligado a uma issue
 (`Closes #N` ou `Refs #N`) e se os `.sh` estão com quebra de linha LF.
 
+Em todo PR, o CodeRabbit comenta o código linha a linha, em português. Responda a
+ele no próprio comentário (`@coderabbitai` + sua pergunta) ou explique por que o
+ponto não vale; quem decide o que precisa mudar é a staff.
+
 ## O que tem em cada pasta
 
 | Pasta | O que é |
