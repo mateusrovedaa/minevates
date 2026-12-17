@@ -300,10 +300,15 @@ impl State {
         })
     }
 
-    pub(crate) fn save(&self, k: &str) {
-        if let Some(d) = self.players.get(k) {
-            c::save_json(&format!("players/{k}.json"), d);
+    /// False when the file could not be written (disk full, no permission): the change lives only
+    /// in memory until the next save of this player succeeds.
+    pub(crate) fn save(&self, k: &str) -> bool {
+        let Some(d) = self.players.get(k) else { return true };
+        let ok = c::save_json(&format!("players/{k}.json"), d);
+        if !ok {
+            tracing::error!("basics: could not write players/{k}.json ({}, balance {:.2})", d.name, d.balance);
         }
+        ok
     }
 
     /// Write files marked dirty (positions for /back change often; money and homes save at once).
@@ -1800,7 +1805,14 @@ impl Plugin for Basics {
             if let Some(d) = st.players.get_mut(&k) {
                 d.balance = new;
             }
-            st.save(&k);
+            // The caller hands out items or takes money of its own on "ok": answer it only once
+            // the new balance is on disk, so a crash can't undo half of the deal (#74).
+            if !st.save(&k) {
+                if let Some(d) = st.players.get_mut(&k) {
+                    d.balance = balance;
+                }
+                return refuse("could not save");
+            }
         }
         Ok(serde_json::json!({ "ok": true, "balance": new }).to_string().into_bytes())
     }

@@ -128,6 +128,10 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   O `/cc` saiu do `clans` e é do `basics`, que pede ao `clans` a linha pronta e os membros
   (`kind: "chat"`). Por isso `/mute`, `/mutechat`, `/ignore` e o filtro agora valem também no chat do clan.
   Ele continua pedindo a permissão `clans:use`.
+- `basics` e `clans`: se o `basics` não consegue gravar o saldo (disco cheio, sem permissão),
+  recusa `withdraw`/`deposit`/`set` de outros plugins com `"error": "could not save"` e volta o
+  saldo em memória, e a falha aparece no log (issue #74). O `clans` lê essa recusa como "o
+  Basics não respondeu", não como "sem dinheiro". Teste: `tests/bots/saldo-sem-gravar.sh`.
   O `/clan c` vira `/cc` antes de rodar. Só o `[G]` vai para o Discord; o blocklog guarda os outros como `[perto]` e `[clan TAG]`.
   `livres`, da arena, libera os canais durante a guerra. (`/s` é do `/tphere`.)
   Teste: `tests/bots/canais-chat.sh`.
@@ -182,13 +186,13 @@ não tem cor de tag.
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
 - `basics-0.10.1-minevates.wasm`
-  sha256 `295b08d5a0eedc3d890fc8d5a228a618fa08bb81d16b8625b776fc266e136681`
+  sha256 `f64435dfa8590af1d10735223d5a35fe509c6affae70673320cda4ac5cce833a`
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `8ea2f5296251850404e7d407a8dcfd249ed4ae31afffbfc2a881226a5f30ba24`
 - `claims-0.10.1-minevates.wasm`
   sha256 `93d5b920b79cf2654ad85c846fcb35ef5ba2aee7d2a79f1eadc682ad9834d1a0`
 - `clans-0.10.1-minevates.wasm`
-  sha256 `c012382e7be1bdb8951d8f3e4eea44bfe927597692c60e8225fd1dcd0b524f3a`
+  sha256 `2ca77052db8a050e8580d75388533f3b4bc42fa0cfc4c683bc39952083d0fa7b`
 - `eventos-minevates.wasm`
   sha256 `5d7d66be7e51a00c11f9458c76043e1335f0777c3794392b8af90707812a15f9`
 - `graves-0.10.1-minevates.wasm`
