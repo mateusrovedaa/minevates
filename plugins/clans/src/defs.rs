@@ -30,6 +30,9 @@ pub struct Config {
     pub pvp_custo: f64,
     /// MINEVATES PATCH: days a peaceful clan stays peaceful before the leader may undo it.
     pub pacifico_dias: u32,
+    /// MINEVATES PATCH (issue #76): minutes a player who left a clan waits to join or create
+    /// another; 0 = off.
+    pub espera_entrar_min: u32,
 }
 
 impl Default for Config {
@@ -48,6 +51,7 @@ impl Default for Config {
             pvp_espera_horas: 72,
             pvp_custo: 500.0,
             pacifico_dias: 7,
+            espera_entrar_min: 0,
         }
     }
 }
@@ -62,6 +66,7 @@ impl Config {
         self.guerra_min_clas = self.guerra_min_clas.clamp(2, 50);
         self.guerra_max_lutadores = self.guerra_max_lutadores.clamp(1, 50);
         self.pvp_custo = if self.pvp_custo.is_finite() { self.pvp_custo.max(0.0) } else { 500.0 };
+        self.espera_entrar_min = self.espera_entrar_min.min(7 * 24 * 60);
         if !self.chat_format.contains("{message}") {
             self.chat_format = Config::default().chat_format;
         }
@@ -291,6 +296,21 @@ pub struct Book {
     pub guerra: Guerra,
     /// MINEVATES PATCH: the tag of the clan that won the last war (★ in chat until the next one).
     pub campeao: Option<String>,
+    /// MINEVATES PATCH (issue #76): who left a clan lately, by player key (see `Saida`).
+    pub saidas: std::collections::BTreeMap<String, Saida>,
+}
+
+/// MINEVATES PATCH (issue #76): a player left a clan. Kept in `clans.json` so a restart does
+/// not end the wait; the official plugin ignores the field.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saida {
+    /// The player's name, for `/clan liberar <name>` while they are offline and in no clan.
+    pub nome: String,
+    /// When they left (seconds).
+    pub quando: u64,
+    /// Kicked out: the wait only holds for this clan (tag). `None`: any clan, a new one too.
+    pub so_do: Option<String>,
 }
 
 // ---- MINEVATES PATCH: weekly clan war ---------------------------------------------------
@@ -611,6 +631,34 @@ impl Book {
         Ok(self.clans.remove(at))
     }
 
+    /// MINEVATES PATCH (issue #76): `key` just left a clan (`so_do`: kicked out of that one).
+    pub fn marcar_saida(&mut self, key: &str, nome: &str, so_do: Option<&str>, now: u64) {
+        self.saidas.insert(key.to_owned(), Saida { nome: nome.to_owned(), quando: now, so_do: so_do.map(str::to_owned) });
+    }
+
+    /// MINEVATES PATCH (issue #76): seconds `key` still waits to enter the clan `tag` (`None`:
+    /// a clan they create); 0 = may enter now.
+    pub fn espera_falta(&self, key: &str, tag: Option<&str>, espera_min: u32, now: u64) -> u64 {
+        let Some(s) = self.saidas.get(key) else { return 0 };
+        if let Some(so) = &s.so_do
+            && !tag.is_some_and(|t| t.eq_ignore_ascii_case(so))
+        {
+            return 0;
+        }
+        (s.quando + u64::from(espera_min) * 60).saturating_sub(now)
+    }
+
+    /// MINEVATES PATCH (issue #76): the staff ends someone's wait (by key or name); their name.
+    pub fn liberar(&mut self, quem: &str) -> Option<String> {
+        let key = self.saidas.iter().find(|(k, s)| *k == quem || s.nome.eq_ignore_ascii_case(quem)).map(|(k, _)| k.clone())?;
+        self.saidas.remove(&key).map(|s| s.nome)
+    }
+
+    /// MINEVATES PATCH (issue #76): forgets waits that are over (all of them when it is off).
+    pub fn limpar_saidas(&mut self, espera_min: u32, now: u64) {
+        self.saidas.retain(|_, s| s.quando + u64::from(espera_min) * 60 > now);
+    }
+
     /// MINEVATES PATCH: PvP of a player: the clan's lock, else their own `/pvp` (off by default).
     pub fn pvp_de(&self, key: &str) -> bool {
         match self.of(key).map(|c| c.pvp) {
@@ -849,6 +897,50 @@ mod tests {
         assert_eq!(b.leave("a"), Ok(()));
         assert_eq!(b.disband("b").map(|c| c.tag), Ok("RED".into()));
         assert!(b.clans.is_empty());
+    }
+
+    #[test]
+    fn espera_para_entrar_depois_de_sair() {
+        let mut b = Book::default();
+        let h = 60;
+        b.create("RED", "Red", "a", "A", 0).unwrap();
+        b.create("BLU", "Blue", "z", "Z", 0).unwrap();
+        b.join("red", "b", "B", 9, 0).unwrap();
+        // Saiu: espera para qualquer clan, inclusive para criar um
+        b.leave("b").unwrap();
+        b.marcar_saida("b", "Bia", None, 1000);
+        assert_eq!(b.espera_falta("b", Some("RED"), h, 1000), 3600);
+        assert_eq!(b.espera_falta("b", Some("BLU"), h, 1000 + 1080), 2520);
+        assert_eq!(b.espera_falta("b", None, h, 1000 + 3599), 1);
+        assert_eq!(b.espera_falta("b", Some("BLU"), h, 1000 + 3600), 0);
+        // Desligado (0): ninguem espera
+        assert_eq!(b.espera_falta("b", Some("RED"), 0, 1000), 0);
+        // Quem nunca saiu nao espera
+        assert_eq!(b.espera_falta("c", Some("RED"), h, 1000), 0);
+        // Expulso: so espera para voltar ao mesmo clan
+        b.join("red", "c", "C", 9, 0).unwrap();
+        b.kick("a", "c").unwrap();
+        b.marcar_saida("c", "Caio", Some("RED"), 1000);
+        assert_eq!(b.espera_falta("c", Some("red"), h, 1000), 3600);
+        assert_eq!(b.espera_falta("c", Some("BLU"), h, 1000), 0);
+        assert_eq!(b.espera_falta("c", None, h, 1000), 0);
+        // A staff libera pelo nome
+        assert_eq!(b.liberar("bia"), Some("Bia".into()));
+        assert_eq!(b.espera_falta("b", Some("RED"), h, 1000), 0);
+        assert_eq!(b.liberar("bia"), None);
+        // A limpeza esquece quem ja pode entrar
+        b.limpar_saidas(h, 1000 + 3599);
+        assert!(b.saidas.contains_key("c"));
+        b.limpar_saidas(h, 1000 + 3600);
+        assert!(b.saidas.is_empty());
+    }
+
+    #[test]
+    fn saidas_vem_vazias_de_um_clans_json_antigo() {
+        let b: Book = serde_json::from_str(r#"{"clans":[]}"#).unwrap();
+        assert!(b.saidas.is_empty());
+        let cfg: Config = toml::from_str("max-members = 5").unwrap();
+        assert_eq!(cfg.espera_entrar_min, 0);
     }
 
     #[test]

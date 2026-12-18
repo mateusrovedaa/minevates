@@ -8,6 +8,9 @@ guerra-min-clas = 2
 guerra-max-lutadores = 6
 pvp-espera-horas = 72
 pvp-custo = 500.0
+# Minutos que quem sai de um clan espera para entrar em outro ou criar um (issue #76). 0 = desligado.
+# Expulso (/clan kick) espera so para voltar ao mesmo clan; no /clan disband so o lider espera.
+espera-entrar-min = 60
 # Itens dados a cada lutador do clan vencedor da guerra (como no /give). Ex.: ["minecraft:enchanted_golden_apple 1"]
 guerra-premio-itens = ["minecraft:enchanted_golden_apple 1"]
 

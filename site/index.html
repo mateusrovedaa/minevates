@@ -268,7 +268,7 @@ details.log li b{color:var(--ink)}
         <tr><td><code>/cc</code></td><td>Passa a falar no chat do clan até você trocar de canal ou sair do servidor.</td></tr>
         <tr><td><code>/clan home</code></td><td>Vai para a base do clan após 3 segundos parado.</td></tr>
         <tr><td><code>/clan caixa</code></td><td>Mostra o caixa do clan. <code>/clan caixa depositar &lt;valor&gt;</code> põe dinheiro nele.</td></tr>
-        <tr><td><code>/clan leave</code></td><td>Sai do clan. O líder precisa antes passar a liderança ou desfazer o clan.</td></tr>
+        <tr><td><code>/clan leave</code></td><td>Sai do clan. O líder precisa antes passar a liderança ou desfazer o clan. Depois de sair, você espera 1 hora para entrar em outro clan, criar um ou voltar; por isso o comando avisa e pede <code>/clan leave confirmar</code>.</td></tr>
       </tbody></table>
     </div>
     <div class="card">
@@ -425,6 +425,13 @@ details.log li b{color:var(--ink)}
 <section class="band" id="novidades"><div class="wrap">
   <h2>Novidades</h2>
   <p>O que mudou no servidor, da atualização mais recente para a mais antiga. Clique para abrir. Os avisos saem também no canal de changelog do Discord. O número ao lado de um item (como <a href="https://github.com/mateusrovedaa/minevates/issues/44">#44</a>) leva à issue do GitHub onde ele foi pedido e discutido.</p>
+
+  <details class="log" open><summary>Próxima atualização <span>atualização com reinício</span></summary><div>
+    <h4>Clans</h4>
+    <ul>
+      <li>Quem sai de um clan espera <b>1 hora</b> para entrar em outro, criar um ou voltar ao mesmo. O <b>/clan leave</b> avisa antes e pede confirmação. Quem foi expulso espera só para voltar ao clan de onde saiu, e quando o clan é desfeito só o líder espera (<a href="https://github.com/mateusrovedaa/minevates/issues/76">#76</a>, ideia do Rafael, feito pelo Bernardo).</li>
+    </ul>
+  </div></details>
 
   <details class="log" open><summary>16/12 <span>atualização com reinício</span></summary><div>
     <h4>Correções</h4>
