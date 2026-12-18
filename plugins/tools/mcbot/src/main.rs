@@ -16,6 +16,7 @@
 //!   trade <i>  (pick villager offer i in the open merchant window; then `click 2 0 1` buys)
 //!   beacon <effect id> [effect id]  (choose the effects in an open beacon; speed is 0)
 //!   useitem [yaw] [pitch]  (right click into the air with the held item; pitch 90 = down)
+//!   shoot [yaw] [pitch] [seconds]  (aim, draw a held bow/trident, hold, and release)
 //!   fish <n> [seconds] [yaw] [pitch]  (cast a held fishing rod, reel in when it bites: FISHED or NOBITE)
 //!   dialog <id>  (press a dialog button that sends that custom click)   input <flags>  (keys held)
 //!   respawn  (after a death)
@@ -239,12 +240,16 @@ fn play_move(conn: &Arc<Mutex<Conn>>, p: Pos) {
 }
 
 fn play_move_ground(conn: &Arc<Mutex<Conn>>, p: Pos, ground: bool) {
+    play_move_rot(conn, p, 0.0, 0.0, ground);
+}
+
+fn play_move_rot(conn: &Arc<Mutex<Conn>>, p: Pos, yaw: f32, pitch: f32, ground: bool) {
     let mut b = Vec::new();
     for v in [p.x, p.y, p.z] {
         b.extend_from_slice(&v.to_be_bytes());
     }
-    b.extend_from_slice(&0f32.to_be_bytes());
-    b.extend_from_slice(&0f32.to_be_bytes());
+    b.extend_from_slice(&yaw.to_be_bytes());
+    b.extend_from_slice(&pitch.to_be_bytes());
     b.push(u8::from(ground)); // 0x01 = on ground
     let _ = conn.lock().unwrap().send(sb::play::MOVE_PLAYER_POS_ROT.0, &b);
 }
@@ -278,6 +283,17 @@ fn action(status: i32, at: (i32, i32, i32), seq: i32) -> Vec<u8> {
     b.push(1);
     put_varint(&mut b, seq);
     b
+}
+
+/// Use-item packet: main hand, next sequence, aim direction.
+fn send_use_item(conn: &Arc<Mutex<Conn>>, seq: &mut i32, yaw: f32, pitch: f32) {
+    *seq += 1;
+    let mut b = Vec::new();
+    put_varint(&mut b, 0);
+    put_varint(&mut b, *seq);
+    b.extend_from_slice(&yaw.to_be_bytes());
+    b.extend_from_slice(&pitch.to_be_bytes());
+    let _ = conn.lock().unwrap().send(sb::play::USE_ITEM.0, &b);
 }
 
 /// The play packets a test looks for by name; the rest are shown by number.
@@ -815,14 +831,24 @@ fn main() {
                 // useitem [yaw] [pitch]: right click with the held item into the air (buckets, food);
                 // pitch 90 looks straight down
                 let v: Vec<f32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
-                seq += 1;
-                let mut b = Vec::new();
-                put_varint(&mut b, 0);
-                put_varint(&mut b, seq);
-                b.extend_from_slice(&v.first().copied().unwrap_or(0.0).to_be_bytes());
-                b.extend_from_slice(&v.get(1).copied().unwrap_or(90.0).to_be_bytes());
-                let _ = conn.lock().unwrap().send(sb::play::USE_ITEM.0, &b);
+                send_use_item(&conn, &mut seq, v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(90.0));
                 println!("USEDITEM");
+            }
+            "shoot" => {
+                // shoot [yaw] [pitch] [seconds]: aim, draw a held bow/trident, hold, and release
+                let v: Vec<f64> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                let yaw = v.first().copied().unwrap_or(0.0) as f32;
+                let pitch = v.get(1).copied().unwrap_or(0.0) as f32;
+                let hold = v.get(2).copied().unwrap_or(1.1);
+                if let Some(p) = *pos.lock().unwrap() {
+                    play_move_rot(&conn, p, yaw, pitch, true);
+                }
+                send_use_item(&conn, &mut seq, yaw, pitch);
+                std::thread::sleep(Duration::from_secs_f64(hold));
+                seq += 1;
+                // 26.3 numbering: 6 = release item in use
+                let _ = conn.lock().unwrap().send(sb::play::PLAYER_ACTION.0, &action(6, (0, 0, 0), seq));
+                println!("SHOT {yaw} {pitch}");
             }
             "fish" => {
                 // fish <n> [seconds] [yaw] [pitch]: cast, reel in when the bobber bites, n times;
@@ -830,24 +856,15 @@ fn main() {
                 let v: Vec<f32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
                 let (n, limite) = (v.first().copied().unwrap_or(1.0) as u32, v.get(1).copied().unwrap_or(60.0));
                 let (yaw, pitch) = (v.get(2).copied().unwrap_or(0.0), v.get(3).copied().unwrap_or(30.0));
-                let mut usar = |seq: &mut i32| {
-                    *seq += 1;
-                    let mut b = Vec::new();
-                    put_varint(&mut b, 0);
-                    put_varint(&mut b, *seq);
-                    b.extend_from_slice(&yaw.to_be_bytes());
-                    b.extend_from_slice(&pitch.to_be_bytes());
-                    let _ = conn.lock().unwrap().send(sb::play::USE_ITEM.0, &b);
-                };
                 for _ in 0..n {
                     bite.store(false, std::sync::atomic::Ordering::Relaxed);
-                    usar(&mut seq);
+                    send_use_item(&conn, &mut seq, yaw, pitch);
                     let inicio = Instant::now();
                     while !bite.load(std::sync::atomic::Ordering::Relaxed) && inicio.elapsed().as_secs_f32() < limite {
                         std::thread::sleep(Duration::from_millis(50));
                     }
                     let mordeu = bite.load(std::sync::atomic::Ordering::Relaxed);
-                    usar(&mut seq);
+                    send_use_item(&conn, &mut seq, yaw, pitch);
                     println!("{}", if mordeu { "FISHED" } else { "NOBITE" });
                     std::thread::sleep(Duration::from_millis(1500));
                     if !mordeu {

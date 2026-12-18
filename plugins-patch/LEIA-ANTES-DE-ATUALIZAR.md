@@ -95,6 +95,10 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   tempo nenhum teleporte do basics (`/spawn`, `/home`, `/warp`, `/tpa`, `/back`,
   `/rtp`) nem o `/clan home` funciona, e um teleporte que estava esperando é
   cancelado. Morrer tira a marca. Admins com `basics:bypass.combat` passam.
+  No `basics`, o plugin também guarda quem lançou flechas e tridentes
+  (`ProjectileLaunchEvent`, até 30 s em voo) para que abates à distância contem
+  no `/ranking kills` (até 15 s entre o acerto e a morte) e marquem combate,
+  como no `clans`.
 - `oldpvp`: além de tirar a espera do golpe, deixa o machado com o dano da 1.8
   (1 a menos que a espada do mesmo material), senão ele bateria mais forte que
   a espada sem custo nenhum.
@@ -182,7 +186,7 @@ não tem cor de tag.
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
 - `basics-0.10.1-minevates.wasm`
-  sha256 `295b08d5a0eedc3d890fc8d5a228a618fa08bb81d16b8625b776fc266e136681`
+  sha256 `2f2b8c68ab8f7e09d802fa9180efd6f9e6b0ada615d79eb73e2a6825fd14a552`
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `8ea2f5296251850404e7d407a8dcfd249ed4ae31afffbfc2a881226a5f30ba24`
 - `claims-0.10.1-minevates.wasm`
