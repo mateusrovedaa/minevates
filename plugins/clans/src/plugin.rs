@@ -99,6 +99,49 @@ fn problem(th: bool, p: &Problem) -> String {
     msg(th, t, e)
 }
 
+/// MINEVATES PATCH (issue #76): `key` left a clan; they wait `espera-entrar-min` to enter another
+/// (`so_do`: kicked out, the wait only holds for that clan). Off (0): nothing is kept.
+fn marcar_saida(st: &mut State, key: &str, nome: &str, so_do: Option<&str>) {
+    let now = c::now_secs();
+    st.book.limpar_saidas(st.cfg.espera_entrar_min, now);
+    if st.cfg.espera_entrar_min > 0 {
+        st.book.marcar_saida(key, nome, so_do, now);
+    }
+}
+
+/// MINEVATES PATCH (issue #76): the refusal while `key` waits to enter `tag` (`None`: create one).
+fn espera_recusa(st: &State, key: &str, tag: Option<&str>) -> Option<String> {
+    let falta = st.book.espera_falta(key, tag, st.cfg.espera_entrar_min, c::now_secs());
+    if falta == 0 {
+        return None;
+    }
+    let expulso = st.book.saidas.get(key).is_some_and(|s| s.so_do.is_some());
+    let (o_que, para) = if expulso { ("foi expulso desse clan", "voltar") } else { ("saiu de um clan", "entrar em outro") };
+    Some(msg(false, "", &format!("&cVoce {o_que} ha pouco. Espere mais {} para {para}.", tempo(falta))))
+}
+
+/// MINEVATES PATCH (issue #76): "42 min", "1 h 5 min"; rounds up, so it never says 0.
+fn tempo(seg: u64) -> String {
+    let min = seg.div_ceil(60).max(1);
+    match (min / 60, min % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// MINEVATES PATCH (issue #76): `/clan liberar <player>` (admin or console).
+fn liberar(st: &mut State, quem: Option<&String>) -> String {
+    let Some(quem) = quem else { return "&f/clan liberar <jogador>".into() };
+    match st.book.liberar(quem) {
+        Some(nome) => {
+            save(st);
+            format!("&a{nome} ja pode entrar em um clan")
+        }
+        None => format!("&7{quem} nao esta esperando para entrar em um clan"),
+    }
+}
+
 /// Tell every online member of a clan.
 fn tell_clan(server: &Server, book: &Book, tag: &str, line: &str) {
     let Some(clan) = book.by_tag(tag) else { return };
@@ -138,7 +181,8 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
                 st.cfg = c::load_config::<Config>("config.toml").cleaned();
                 vec!["settings read again".into()]
             }
-            _ => vec!["clans version | list | delete <tag> | reload".into()],
+            Some("liberar") => vec![liberar(st, w.get(1))],
+            _ => vec!["clans version | list | delete <tag> | liberar <jogador> | reload".into()],
         };
     };
     let me = c::game::key(&p);
@@ -149,6 +193,12 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
         Some("create") => {
             let (Some(tag), name_text) = (w.get(1), rest(2)) else { return vec![msg(th, "&f/clan create <แท็ก> <ชื่อแคลน>", "&f/clan create <tag> <nome>")] };
             let clan_name = if name_text.trim().is_empty() { tag.clone() } else { name_text };
+            // MINEVATES PATCH (issue #76): who left a clan waits to create one too
+            if st.book.of(&me).is_none()
+                && let Some(recusa) = espera_recusa(st, &me, None)
+            {
+                return vec![recusa];
+            }
             if st.cfg.create_cost > 0.0 {
                 if st.book.of(&me).is_some() {
                     return vec![problem(th, &Problem::InAClan)];
@@ -189,6 +239,12 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
             if !invited {
                 return vec![msg(th, "&cยังไม่มีคำเชิญจากแคลนนี้", "&cVoce nao tem convite desse clan")];
             }
+            // MINEVATES PATCH (issue #76): the wait after leaving a clan
+            if st.book.of(&me).is_none()
+                && let Some(recusa) = espera_recusa(st, &me, Some(tag.as_str()))
+            {
+                return vec![recusa];
+            }
             match st.book.join(tag, &me, &name, st.cfg.max_members, c::now_secs()) {
                 Ok(()) => {
                     st.invites.remove(&me);
@@ -200,16 +256,31 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
                 Err(e) => vec![problem(th, &e)],
             }
         }
-        Some("leave") => match st.book.leave(&me) {
-            Ok(()) => {
-                save(st);
-                if let Some(tag) = &mine {
-                    tell_clan(server, &st.book, tag, &msg(th, &format!("&7{name} ออกจากแคลน"), &format!("&7{name} saiu do clan")));
-                }
-                vec![msg(th, "&7ออกจากแคลนแล้ว", "&7Voce saiu do clan")]
+        Some("leave") => {
+            // MINEVATES PATCH (issue #76): with a wait to enter another clan, warn and ask to confirm
+            let espera = st.cfg.espera_entrar_min;
+            if espera > 0 && !matches!(w.get(1).map(|s| s.to_ascii_lowercase()).as_deref(), Some("confirmar" | "confirm")) {
+                return match st.book.of(&me).map(|cl| cl.rank_of(&me) == Some(Rank::Leader)) {
+                    None => vec![problem(th, &Problem::NotInAClan)],
+                    Some(true) => vec![problem(th, &Problem::Leader)],
+                    Some(false) => vec![
+                        msg(false, "", &format!("&eSe sair, voce espera {} para entrar em outro clan (ou criar um), inclusive para voltar a este.", tempo(u64::from(espera) * 60))),
+                        "&7Para sair mesmo assim: &f/clan leave confirmar".into(),
+                    ],
+                };
             }
-            Err(e) => vec![problem(th, &e)],
-        },
+            match st.book.leave(&me) {
+                Ok(()) => {
+                    marcar_saida(st, &me, &name, None);
+                    save(st);
+                    if let Some(tag) = &mine {
+                        tell_clan(server, &st.book, tag, &msg(th, &format!("&7{name} ออกจากแคลน"), &format!("&7{name} saiu do clan")));
+                    }
+                    vec![msg(th, "&7ออกจากแคลนแล้ว", "&7Voce saiu do clan")]
+                }
+                Err(e) => vec![problem(th, &e)],
+            }
+        }
         Some(verb @ ("kick" | "promote" | "demote" | "leader")) => {
             let Some((who, who_name)) = w.get(1).and_then(|n| key_by_name(st, server, n)) else { return vec![msg(th, "&cไม่รู้จักผู้เล่นนี้", "&cJogador desconhecido")] };
             let done = match verb {
@@ -220,6 +291,10 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
             };
             match done {
                 Ok(()) => {
+                    // MINEVATES PATCH (issue #76): kicked out, they only wait to come back to this clan
+                    if verb == "kick" {
+                        marcar_saida(st, &who, &who_name, mine.as_deref());
+                    }
                     save(st);
                     let line = match verb {
                         "kick" => msg(th, &format!("&7{who_name} ถูกนำออกจากแคลน"), &format!("&7{who_name} foi expulso do clan")),
@@ -256,6 +331,8 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
                     if total > 0.0 && c::game::money::deposit(&name, total).is_none() {
                         c::log_info(&format!("clans: {total} pilas do caixa de [{}] nao chegaram a {name}", clan.tag));
                     }
+                    // MINEVATES PATCH (issue #76): the leader who undid it waits; the members do not
+                    marcar_saida(st, &me, &name, None);
                     save(st);
                     holo_pacifico(st, &clan.tag);
                     for m in &clan.members {
@@ -498,6 +575,8 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
             st.cfg = c::load_config::<Config>("config.toml").cleaned();
             vec![msg(st.cfg.thai(), "&aอ่านค่าตั้งใหม่แล้ว", "&aConfiguracao recarregada")]
         }
+        // MINEVATES PATCH (issue #76): the staff ends someone's wait to enter a clan
+        Some("liberar") if admin => vec![msg(false, "", &liberar(st, w.get(1)))],
         Some("version") => vec![format!("Clans {VERSION}")],
         _ => {
             let mut out = vec![
@@ -505,7 +584,7 @@ fn run(st: &mut State, sender: &CommandSender, server: &Server, w: &[String]) ->
                 msg(th, "&f/clan kick|promote|demote|leader <ผู้เล่น> &7| &fdisband confirm &7| &fsethome &7| &fhome &7| &fff on|off &7| &f/cc <ข้อความ>", "&f/clan kick|promote|demote|leader <jogador> &7| &fdisband confirm &7| &fsethome &7| &fhome &7| &fff on|off &7| &fpvp ligado|livre|desligado &7| &fpacifico &7| &fcolor <cor> &7| &f/cc <mensagem> &7| &f/pvp"),
             ];
             if admin {
-                out.push(msg(th, "&f/clan delete <แท็ก> &7| &freload &7| &fversion", "&f/clan delete <tag> &7| &freload &7| &fversion"));
+                out.push(msg(th, "&f/clan delete <แท็ก> &7| &freload &7| &fversion", "&f/clan delete <tag> &7| &fliberar <jogador> &7| &freload &7| &fversion"));
             }
             out
         }
