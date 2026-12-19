@@ -14,9 +14,10 @@
 source "$(dirname "$0")/lib.sh"
 servidor
 LENTO="cmd tick rate 1; wait 1.5"; NORMAL="cmd tick rate 20"
-# Os toques rapidos ficam entre dois `stats`: o tick do jogador soma 1 ao tempo agachado
-# (sneak_time) antes de descer. Se ele nao mudou, o aperto e a soltura cairam no mesmo tick.
-MCBOT_META=1 bot Alice "wait 8; $LENTO; vehicle 0.5 130.3 0.5; vehicle 0.5 130.6 0.5; input 32; vehicle 0.5 130.9 0.5; wait 1.5; input 0; $NORMAL; wait 6; $LENTO; stats; input 32; input 0; wait 2.5; stats; $NORMAL; wait 5; $LENTO; stats; input 32; input 0; interact type=59; wait 2.5; stats; $NORMAL; wait 1; quit"
+# Cada rajada dos toques rapidos (aperto, soltura e, na parte 3, o clique) fica entre dois `stats`
+# mandados junto com ela. O tick do jogador soma 1 ao tempo de jogo (play_time) a cada tick: igual
+# nas duas respostas quer dizer que nenhum tick rodou no meio da rajada.
+MCBOT_META=1 bot Alice "wait 8; $LENTO; vehicle 0.5 130.3 0.5; vehicle 0.5 130.6 0.5; input 32; vehicle 0.5 130.9 0.5; wait 1.5; input 0; $NORMAL; wait 6; $LENTO; stats; input 32; input 0; stats; wait 2.5; $NORMAL; wait 5; $LENTO; stats; input 32; input 0; interact type=59; stats; wait 2.5; $NORMAL; wait 1; quit"
 c "op Alice"
 c "fill -8 100 -8 8 100 8 minecraft:stone"
 c "tp Alice 0.5 101 0.5"
@@ -65,10 +66,11 @@ toques_lentos() {
        END { exit !(n == 3 && ruim == 0) }' "$W/Alice.log"
 }
 confere "os tres toques sairam com o servidor a 1 tick por segundo" toques_lentos
-# tempo agachado (estatistica 5) antes e depois de cada toque rapido: igual = mesmo tick
+# tempo de jogo (estatistica 1) antes e depois de cada rajada: tem que existir, ser positivo e igual
 mesmo_tick() {
-  awk '/^STATS/ { v = 0; for (i = 2; i <= NF; i++) if ($i ~ /^5=/) v = substr($i, 3); s[++n] = v }
-       END { exit !(n == 4 && s[1] == s[2] && s[3] == s[4]) }' "$W/Alice.log"
+  awk '/^STATS/ { v = ""; for (i = 2; i <= NF; i++) if ($i ~ /^1=/) v = substr($i, 3); s[++n] = v }
+       END { for (i = 1; i <= 4; i++) if (s[i] !~ /^[0-9]+$/ || s[i] + 0 <= 0) exit 1
+             exit !(n == 4 && s[1] == s[2] && s[3] == s[4]) }' "$W/Alice.log"
 }
-confere "nos toques rapidos o aperto e a soltura cairam no mesmo tick" mesmo_tick
+confere "cada toque rapido (aperto, soltura e clique) caiu num tick so" mesmo_tick
 fim

@@ -19,7 +19,7 @@
 //!   fish <n> [seconds] [yaw] [pitch]  (cast a held fishing rod, reel in when it bites: FISHED or NOBITE)
 //!   dialog <id>  (press a dialog button that sends that custom click)   input <flags>  (keys held)
 //!   respawn  (after a death)   vehicle <x> <y> <z>  (move the vehicle the bot drives, as a driving client does)
-//!   stats  (ask for the statistics; prints `STATS <id>=<value> ...` of the custom ones, 5 = sneak_time)
+//!   stats  (ask for the statistics; prints `STATS <id>=<value> ...` of the custom ones, 1 = play_time)
 //!   interact <entity id | type=N>   (right click an entity; ids come from the `ENTITY <id>
 //!   type=<n>` lines, `type=N` means the newest entity of that type)   attack <same>
 //! `MCBOT_FIND=a,b` prints `FOUND <text> in <packet>` for every play packet that carries one of
@@ -519,7 +519,7 @@ fn main() {
                     println!("PASSENGERS {vehicle} [{}]", ids.join(","));
                 } else if id == cb::play::AWARD_STATS.0 {
                     // The `stats` step's answer: category, statistic and value of each one; only
-                    // the custom ones (category 8, e.g. 5 = sneak_time) are printed, as `id=value`
+                    // the custom ones (category 8, e.g. 1 = play_time) are printed, as `id=value`
                     let n = r.varint().unwrap_or(0);
                     let mut custom = Vec::new();
                     for _ in 0..n {
