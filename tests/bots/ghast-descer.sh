@@ -8,12 +8,17 @@
 # toque dado a pe nao pode tirar o jogador de um veiculo que ele montou logo depois.
 source "$(dirname "$0")/lib.sh"
 servidor
-MCBOT_META=1 bot Alice "wait 9; vehicle 0.5 130.3 0.5; wait 0.05; vehicle 0.5 130.6 0.5; wait 0.05; input 32; vehicle 0.5 130.9 0.5; wait 0.3; input 0; wait 9; input 32; input 0; wait 4; input 32; input 0; interact type=59; wait 3; quit"
+# Cada toque roda com o servidor a 1 tick por segundo (`tick rate 1`): os pacotes que o bot manda
+# juntos caem com certeza no mesmo tick, como num tick lento. A 20 tps eles podiam cair em ticks
+# seguidos, e o teste passaria num binario com a regressao. Tempos do bot: parte 1 em ~9 s,
+# parte 2 em ~18 s, parte 3 em ~26 s (depois dos 60 ticks de espera para montar de novo).
+MCBOT_META=1 bot Alice "wait 9; vehicle 0.5 130.3 0.5; vehicle 0.5 130.6 0.5; input 32; vehicle 0.5 130.9 0.5; wait 0.3; input 0; wait 9; input 32; input 0; wait 8; input 32; input 0; interact type=59; wait 4; quit"
 c "fill -8 100 -8 8 100 8 minecraft:stone"
 c "tp Alice 0.5 101 0.5"
 c "summon minecraft:happy_ghast 0.5 130 0.5 {NoAI:1b,equipment:{body:{id:\"minecraft:white_harness\",count:1}}}"
 c "ride Alice mount @e[type=minecraft:happy_ghast,limit=1]"
-sleep 9
+sleep 4
+c "tick rate 1"; sleep 4.5; c "tick rate 20"; sleep 1
 
 # y do ghast no servidor e y do ultimo teleporte do jogador (o de descer)
 GHAST=$(q "data get entity @e[type=minecraft:happy_ghast,limit=1] Pos" | grep -o "\[.*\]" | tr -d '[]d ' | cut -d, -f2)
@@ -32,16 +37,17 @@ confere "o ghast vai ate onde o cliente levou no tick do shift" ghast_subiu
 confere "o jogador desce no topo do ghast que o cliente ve, nao dentro dele" em_cima
 
 # monta de novo e da so um toque no shift: os dois inputs chegam antes do tick do jogador
-sleep 2
+sleep 1
 c "ride Alice mount @e[type=minecraft:happy_ghast,limit=1]"
-sleep 4
+c "tick rate 1"; sleep 3; c "tick rate 20"; sleep 1
 desceu_de_novo() { [ "$(desceram)" -ge 2 ]; }
 montou_de_novo() { [ "$(montaram)" -ge 2 ]; }
 confere "monta de novo" montou_de_novo
 confere "um toque rapido no shift tambem desce" desceu_de_novo
 
 # a pe, em cima do ghast: toque no shift e clique no ghast no mesmo tick (59 = happy ghast)
-sleep 6
+sleep 3
+c "tick rate 1"; sleep 3; c "tick rate 20"; sleep 1
 montou_a_pe() { [ "$(montaram)" -ge 3 ]; }
 continua() { [ "$(desceram)" -eq 2 ]; }
 confere "monta clicando no ghast" montou_a_pe
