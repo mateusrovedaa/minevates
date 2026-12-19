@@ -66,6 +66,16 @@ isso o zig tira os nomes) e os endereços se traduzem com o próprio binário do
 ligada e desligada (6,1 a 7,2 ms nos dois). Testes: `tests/bots/vigia.sh` e
 `tests/bots/troca-aldeao.sh` (o `mcbot` ganhou o passo `trade`).
 
+0056 (issue #118, ainda não está no painel) quem desce do happy ghast com shift fica em pé em
+cima dele. Pilotando, o cliente manda no mesmo tick o shift e a posição nova do ghast, e o
+Pumpkin descia o jogador assim que lia o shift: o topo vinha da posição anterior do ghast, e a
+nova era ignorada porque o jogador já não pilotava. Com o ghast subindo, o jogador começava
+dentro do ghast que o cliente via e caía atravessando. Segue o `Player.rideTick` do jogo oficial:
+o shift só marca o agachamento, e a descida é no tick do jogador, depois dos pacotes do tick.
+Vale para todo veículo (cavalo, barco, porco...), que agora também fica onde o cliente o deixou.
+Teste: `tests/bots/ghast-descer.sh` (o `mcbot` ganhou o passo `vehicle`, que manda a posição do
+veículo como um cliente pilotando).
+
 O binário de 16/12/2026 com os patches 0001 a 0036 e 0040 a 0046 tem sha256
 `3e141b23a660952234b180d3fd4b31ee878d36528296abc942e9dadf4c6bf715`, no painel desde o reinício
 das 2h de 16/12 (rodada 2 da issue #81). 0046 a distância até a vila (aldeão e iron golem fora de

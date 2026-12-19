@@ -1,0 +1,27 @@
+#!/bin/bash
+# Descer do happy ghast pilotando (patch 0056, issue #118): o jogador tem que ficar em pe em cima
+# do ghast. O cliente manda, no mesmo tick, o shift e a posicao nova do ghast. O Pumpkin descia o
+# jogador ao ler o shift, com o ghast ainda na posicao anterior, e ignorava a nova: subindo, o
+# topo que o cliente ve fica acima do jogador, que comeca dentro do ghast e cai atravessando.
+# No jogo oficial (`Player.rideTick`) a descida e no tick do jogador, depois dos pacotes.
+source "$(dirname "$0")/lib.sh"
+servidor
+MCBOT_META=1 bot Alice "wait 9; vehicle 0.5 130.3 0.5; wait 0.05; vehicle 0.5 130.6 0.5; wait 0.05; input 32; vehicle 0.5 130.9 0.5; wait 0.3; input 0; wait 8; quit"
+c "fill -8 100 -8 8 100 8 minecraft:stone"
+c "tp Alice 0.5 101 0.5"
+c "summon minecraft:happy_ghast 0.5 130 0.5 {NoAI:1b,equipment:{body:{id:\"minecraft:white_harness\",count:1}}}"
+c "ride Alice mount @e[type=minecraft:happy_ghast,limit=1]"
+sleep 9
+
+# y do ghast no servidor e y do ultimo teleporte do jogador (o de descer)
+GHAST=$(q "data get entity @e[type=minecraft:happy_ghast,limit=1] Pos" | grep -o "\[.*\]" | tr -d '[]d ' | cut -d, -f2)
+DESCEU=$(grep -A1 "^PASSENGERS [0-9]* \[\]" "$W/Alice.log" | grep "^POS" | tail -1 | cut -d' ' -f3)
+echo "ghast y=$GHAST, jogador desceu em y=$DESCEU"
+desceu() { grep -q "^PASSENGERS [0-9]* \[\]" "$W/Alice.log"; }
+ghast_subiu() { awk -v g="$GHAST" 'BEGIN { exit !(g > 130.85 && g < 130.95) }'; }
+# o topo que o cliente ve: o ghast em 130.9 (o ultimo `vehicle`) mais 4 de altura
+em_cima() { [ -n "$DESCEU" ] && awk -v p="$DESCEU" 'BEGIN { d = p - 134.9; exit !(d > -0.05 && d < 0.05) }'; }
+confere "shift pilotando desce do ghast" desceu
+confere "o ghast vai ate onde o cliente levou no tick do shift" ghast_subiu
+confere "o jogador desce no topo do ghast que o cliente ve, nao dentro dele" em_cima
+fim

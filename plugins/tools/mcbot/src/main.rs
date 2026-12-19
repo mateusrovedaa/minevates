@@ -18,7 +18,7 @@
 //!   useitem [yaw] [pitch]  (right click into the air with the held item; pitch 90 = down)
 //!   fish <n> [seconds] [yaw] [pitch]  (cast a held fishing rod, reel in when it bites: FISHED or NOBITE)
 //!   dialog <id>  (press a dialog button that sends that custom click)   input <flags>  (keys held)
-//!   respawn  (after a death)
+//!   respawn  (after a death)   vehicle <x> <y> <z>  (move the vehicle the bot drives, as a driving client does)
 //!   interact <entity id | type=N>   (right click an entity; ids come from the `ENTITY <id>
 //!   type=<n>` lines, `type=N` means the newest entity of that type)   attack <same>
 //! `MCBOT_FIND=a,b` prints `FOUND <text> in <packet>` for every play packet that carries one of
@@ -943,6 +943,22 @@ fn main() {
                 put_varint(&mut b, 0);
                 let _ = conn.lock().unwrap().send(sb::play::CLIENT_COMMAND.0, &b);
                 println!("RESPAWNING");
+            }
+            "vehicle" => {
+                // vehicle <x> <y> <z>: where the driven vehicle is now (ServerboundMoveVehicle),
+                // sent every tick by a client that drives a horse, boat or happy ghast
+                let v: Vec<f64> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                if let [x, y, z] = v[..] {
+                    let mut b = Vec::new();
+                    for c in [x, y, z] {
+                        b.extend_from_slice(&c.to_be_bytes());
+                    }
+                    b.extend_from_slice(&0f32.to_be_bytes());
+                    b.extend_from_slice(&0f32.to_be_bytes());
+                    b.push(0); // not on the ground
+                    let _ = conn.lock().unwrap().send(sb::play::MOVE_VEHICLE.0, &b);
+                    println!("VEHICLE {x:.2} {y:.2} {z:.2}");
+                }
             }
             "input" => {
                 // input <flags>: the keys held (1 forward, 2 back, 4 left, 8 right, 16 jump,
