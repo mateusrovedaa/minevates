@@ -14,7 +14,9 @@
 source "$(dirname "$0")/lib.sh"
 servidor
 LENTO="cmd tick rate 1; wait 1.5"; NORMAL="cmd tick rate 20"
-MCBOT_META=1 bot Alice "wait 8; $LENTO; vehicle 0.5 130.3 0.5; vehicle 0.5 130.6 0.5; input 32; vehicle 0.5 130.9 0.5; wait 1.5; input 0; $NORMAL; wait 6; $LENTO; input 32; input 0; wait 2.5; $NORMAL; wait 5; $LENTO; input 32; input 0; interact type=59; wait 2.5; $NORMAL; wait 1; quit"
+# Os toques rapidos ficam entre dois `stats`: o tick do jogador soma 1 ao tempo agachado
+# (sneak_time) antes de descer. Se ele nao mudou, o aperto e a soltura cairam no mesmo tick.
+MCBOT_META=1 bot Alice "wait 8; $LENTO; vehicle 0.5 130.3 0.5; vehicle 0.5 130.6 0.5; input 32; vehicle 0.5 130.9 0.5; wait 1.5; input 0; $NORMAL; wait 6; $LENTO; stats; input 32; input 0; wait 2.5; stats; $NORMAL; wait 5; $LENTO; stats; input 32; input 0; interact type=59; wait 2.5; stats; $NORMAL; wait 1; quit"
 c "op Alice"
 c "fill -8 100 -8 8 100 8 minecraft:stone"
 c "tp Alice 0.5 101 0.5"
@@ -63,4 +65,10 @@ toques_lentos() {
        END { exit !(n == 3 && ruim == 0) }' "$W/Alice.log"
 }
 confere "os tres toques sairam com o servidor a 1 tick por segundo" toques_lentos
+# tempo agachado (estatistica 5) antes e depois de cada toque rapido: igual = mesmo tick
+mesmo_tick() {
+  awk '/^STATS/ { v = 0; for (i = 2; i <= NF; i++) if ($i ~ /^5=/) v = substr($i, 3); s[++n] = v }
+       END { exit !(n == 4 && s[1] == s[2] && s[3] == s[4]) }' "$W/Alice.log"
+}
+confere "nos toques rapidos o aperto e a soltura cairam no mesmo tick" mesmo_tick
 fim

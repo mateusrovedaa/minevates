@@ -19,6 +19,7 @@
 //!   fish <n> [seconds] [yaw] [pitch]  (cast a held fishing rod, reel in when it bites: FISHED or NOBITE)
 //!   dialog <id>  (press a dialog button that sends that custom click)   input <flags>  (keys held)
 //!   respawn  (after a death)   vehicle <x> <y> <z>  (move the vehicle the bot drives, as a driving client does)
+//!   stats  (ask for the statistics; prints `STATS <id>=<value> ...` of the custom ones, 5 = sneak_time)
 //!   interact <entity id | type=N>   (right click an entity; ids come from the `ENTITY <id>
 //!   type=<n>` lines, `type=N` means the newest entity of that type)   attack <same>
 //! `MCBOT_FIND=a,b` prints `FOUND <text> in <packet>` for every play packet that carries one of
@@ -516,6 +517,18 @@ fn main() {
                     let n = r.varint().unwrap_or(0);
                     let ids: Vec<String> = (0..n).filter_map(|_| r.varint()).map(|v| v.to_string()).collect();
                     println!("PASSENGERS {vehicle} [{}]", ids.join(","));
+                } else if id == cb::play::AWARD_STATS.0 {
+                    // The `stats` step's answer: category, statistic and value of each one; only
+                    // the custom ones (category 8, e.g. 5 = sneak_time) are printed, as `id=value`
+                    let n = r.varint().unwrap_or(0);
+                    let mut custom = Vec::new();
+                    for _ in 0..n {
+                        let (Some(cat), Some(stat), Some(value)) = (r.varint(), r.varint(), r.varint()) else { break };
+                        if cat == 8 {
+                            custom.push(format!("{stat}={value}"));
+                        }
+                    }
+                    println!("STATS {}", custom.join(" "));
                 } else if meta && id == cb::play::SET_ENTITY_LINK.0 {
                     let (attached, holder) = (r.i32().unwrap_or(-1), r.i32().unwrap_or(-1));
                     println!("LINK {attached} {holder}");
@@ -943,6 +956,12 @@ fn main() {
                 put_varint(&mut b, 0);
                 let _ = conn.lock().unwrap().send(sb::play::CLIENT_COMMAND.0, &b);
                 println!("RESPAWNING");
+            }
+            "stats" => {
+                // stats: ask for the statistics screen (client command 1); the answer prints `STATS`
+                let mut b = Vec::new();
+                put_varint(&mut b, 1);
+                let _ = conn.lock().unwrap().send(sb::play::CLIENT_COMMAND.0, &b);
             }
             "vehicle" => {
                 // vehicle <x> <y> <z>: where the driven vehicle is now (ServerboundMoveVehicle),
