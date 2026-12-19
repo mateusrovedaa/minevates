@@ -4,10 +4,11 @@
 # jogador ao ler o shift, com o ghast ainda na posicao anterior, e ignorava a nova: subindo, o
 # topo que o cliente ve fica acima do jogador, que comeca dentro do ghast e cai atravessando.
 # No jogo oficial (`Player.rideTick`) a descida e no tick do jogador, depois dos pacotes. Um toque
-# rapido no shift (apertar e soltar no mesmo tick, com tick lento) tambem tem que descer.
+# rapido no shift (apertar e soltar no mesmo tick, com tick lento) tambem tem que descer, mas um
+# toque dado a pe nao pode tirar o jogador de um veiculo que ele montou logo depois.
 source "$(dirname "$0")/lib.sh"
 servidor
-MCBOT_META=1 bot Alice "wait 9; vehicle 0.5 130.3 0.5; wait 0.05; vehicle 0.5 130.6 0.5; wait 0.05; input 32; vehicle 0.5 130.9 0.5; wait 0.3; input 0; wait 9; input 32; input 0; wait 4; quit"
+MCBOT_META=1 bot Alice "wait 9; vehicle 0.5 130.3 0.5; wait 0.05; vehicle 0.5 130.6 0.5; wait 0.05; input 32; vehicle 0.5 130.9 0.5; wait 0.3; input 0; wait 9; input 32; input 0; wait 4; input 32; input 0; interact type=59; wait 3; quit"
 c "fill -8 100 -8 8 100 8 minecraft:stone"
 c "tp Alice 0.5 101 0.5"
 c "summon minecraft:happy_ghast 0.5 130 0.5 {NoAI:1b,equipment:{body:{id:\"minecraft:white_harness\",count:1}}}"
@@ -16,9 +17,13 @@ sleep 9
 
 # y do ghast no servidor e y do ultimo teleporte do jogador (o de descer)
 GHAST=$(q "data get entity @e[type=minecraft:happy_ghast,limit=1] Pos" | grep -o "\[.*\]" | tr -d '[]d ' | cut -d, -f2)
-DESCEU=$(grep -A1 "^PASSENGERS [0-9]* \[\]" "$W/Alice.log" | grep "^POS" | tail -1 | cut -d' ' -f3)
+# contagens so do ghast (o primeiro veiculo do bot): mobs montados do mundo tambem mandam PASSENGERS
+GV=$(grep -m1 "^PASSENGERS [0-9]* \[1\]" "$W/Alice.log" | cut -d" " -f2)
+desceram() { grep -c "^PASSENGERS ${GV:-x} \[\]" "$W/Alice.log"; }
+montaram() { grep -c "^PASSENGERS ${GV:-x} \[1\]" "$W/Alice.log"; }
+DESCEU=$(grep -A1 -m1 "^PASSENGERS ${GV:-x} \[\]" "$W/Alice.log" | grep "^POS" | cut -d' ' -f3)
 echo "ghast y=$GHAST, jogador desceu em y=$DESCEU"
-desceu() { grep -q "^PASSENGERS [0-9]* \[\]" "$W/Alice.log"; }
+desceu() { [ "$(desceram)" -ge 1 ]; }
 ghast_subiu() { awk -v g="$GHAST" 'BEGIN { exit !(g > 130.85 && g < 130.95) }'; }
 # o topo que o cliente ve: o ghast em 130.9 (o ultimo `vehicle`) mais 4 de altura
 em_cima() { [ -n "$DESCEU" ] && awk -v p="$DESCEU" 'BEGIN { d = p - 134.9; exit !(d > -0.05 && d < 0.05) }'; }
@@ -30,8 +35,15 @@ confere "o jogador desce no topo do ghast que o cliente ve, nao dentro dele" em_
 sleep 2
 c "ride Alice mount @e[type=minecraft:happy_ghast,limit=1]"
 sleep 4
-desceu_de_novo() { [ "$(grep -c "^PASSENGERS [0-9]* \[\]" "$W/Alice.log")" -ge 2 ]; }
-montou_de_novo() { [ "$(grep -c "^PASSENGERS [0-9]* \[1\]" "$W/Alice.log")" -ge 2 ]; }
+desceu_de_novo() { [ "$(desceram)" -ge 2 ]; }
+montou_de_novo() { [ "$(montaram)" -ge 2 ]; }
 confere "monta de novo" montou_de_novo
 confere "um toque rapido no shift tambem desce" desceu_de_novo
+
+# a pe, em cima do ghast: toque no shift e clique no ghast no mesmo tick (59 = happy ghast)
+sleep 6
+montou_a_pe() { [ "$(montaram)" -ge 3 ]; }
+continua() { [ "$(desceram)" -eq 2 ]; }
+confere "monta clicando no ghast" montou_a_pe
+confere "o toque dado a pe nao tira do ghast montado depois" continua
 fim
