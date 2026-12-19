@@ -3,10 +3,11 @@
 # do ghast. O cliente manda, no mesmo tick, o shift e a posicao nova do ghast. O Pumpkin descia o
 # jogador ao ler o shift, com o ghast ainda na posicao anterior, e ignorava a nova: subindo, o
 # topo que o cliente ve fica acima do jogador, que comeca dentro do ghast e cai atravessando.
-# No jogo oficial (`Player.rideTick`) a descida e no tick do jogador, depois dos pacotes.
+# No jogo oficial (`Player.rideTick`) a descida e no tick do jogador, depois dos pacotes. Um toque
+# rapido no shift (apertar e soltar no mesmo tick, com tick lento) tambem tem que descer.
 source "$(dirname "$0")/lib.sh"
 servidor
-MCBOT_META=1 bot Alice "wait 9; vehicle 0.5 130.3 0.5; wait 0.05; vehicle 0.5 130.6 0.5; wait 0.05; input 32; vehicle 0.5 130.9 0.5; wait 0.3; input 0; wait 8; quit"
+MCBOT_META=1 bot Alice "wait 9; vehicle 0.5 130.3 0.5; wait 0.05; vehicle 0.5 130.6 0.5; wait 0.05; input 32; vehicle 0.5 130.9 0.5; wait 0.3; input 0; wait 9; input 32; input 0; wait 4; quit"
 c "fill -8 100 -8 8 100 8 minecraft:stone"
 c "tp Alice 0.5 101 0.5"
 c "summon minecraft:happy_ghast 0.5 130 0.5 {NoAI:1b,equipment:{body:{id:\"minecraft:white_harness\",count:1}}}"
@@ -24,4 +25,13 @@ em_cima() { [ -n "$DESCEU" ] && awk -v p="$DESCEU" 'BEGIN { d = p - 134.9; exit 
 confere "shift pilotando desce do ghast" desceu
 confere "o ghast vai ate onde o cliente levou no tick do shift" ghast_subiu
 confere "o jogador desce no topo do ghast que o cliente ve, nao dentro dele" em_cima
+
+# monta de novo e da so um toque no shift: os dois inputs chegam antes do tick do jogador
+sleep 2
+c "ride Alice mount @e[type=minecraft:happy_ghast,limit=1]"
+sleep 4
+desceu_de_novo() { [ "$(grep -c "^PASSENGERS [0-9]* \[\]" "$W/Alice.log")" -ge 2 ]; }
+montou_de_novo() { [ "$(grep -c "^PASSENGERS [0-9]* \[1\]" "$W/Alice.log")" -ge 2 ]; }
+confere "monta de novo" montou_de_novo
+confere "um toque rapido no shift tambem desce" desceu_de_novo
 fim

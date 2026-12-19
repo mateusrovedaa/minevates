@@ -71,7 +71,9 @@ cima dele. Pilotando, o cliente manda no mesmo tick o shift e a posição nova d
 Pumpkin descia o jogador assim que lia o shift: o topo vinha da posição anterior do ghast, e a
 nova era ignorada porque o jogador já não pilotava. Com o ghast subindo, o jogador começava
 dentro do ghast que o cliente via e caía atravessando. Segue o `Player.rideTick` do jogo oficial:
-o shift só marca o agachamento, e a descida é no tick do jogador, depois dos pacotes do tick.
+o shift só marca o agachamento, e a descida é no tick do jogador, depois dos pacotes do tick. O
+aperto do shift fica guardado até esse tick, para um toque rápido (apertar e soltar antes dele,
+com o tick lento) não se perder.
 Vale para todo veículo (cavalo, barco, porco...), que agora também fica onde o cliente o deixou.
 Teste: `tests/bots/ghast-descer.sh` (o `mcbot` ganhou o passo `vehicle`, que manda a posição do
 veículo como um cliente pilotando).
