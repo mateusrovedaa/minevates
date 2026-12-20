@@ -140,6 +140,9 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   clan vencedor, vivo ou não. Os comandos `abrir`/`fechar` da arena também ligam e desligam o
   PvP da região `arena` (`rg flag arena pvp allow|deny`), que fica negado fora da luta para a
   visita. Teste: `tests/bots/guerra.sh`.
+- `clans`: na hora da chamada, se a guerra não tem o mínimo de clans inscritos, ela é
+  cancelada ali mesmo e as taxas voltam ao caixa, com aviso no chat (antes ficava parada até
+  alguém usar `/guerra` depois da sexta).
 - `clans`, regras da guerra no código: o lutador é posto no sobrevivência e perde voo e god
   (`/fly`, `/god`, `/admin` do basics) enquanto está na luta, checado a cada segundo. Só é
   chamado quem entrou no clan antes das 20h do dia da luta (`desde` de cada membro em
@@ -188,7 +191,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `claims-0.10.1-minevates.wasm`
   sha256 `93d5b920b79cf2654ad85c846fcb35ef5ba2aee7d2a79f1eadc682ad9834d1a0`
 - `clans-0.10.1-minevates.wasm`
-  sha256 `c012382e7be1bdb8951d8f3e4eea44bfe927597692c60e8225fd1dcd0b524f3a`
+  sha256 `4c330fc6cadc1d64a1dd8ac59a16ba6777ed832ada8fc4d0e63c2b73ac99acd6`
 - `eventos-minevates.wasm`
   sha256 `5d7d66be7e51a00c11f9458c76043e1335f0777c3794392b8af90707812a15f9`
 - `graves-0.10.1-minevates.wasm`

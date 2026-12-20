@@ -950,7 +950,18 @@ fn sem_poderes(p: &Player, f: &mut Feito) {
 fn chamar(st: &mut State, server: &Server, f: &mut Feito, abre: u64, now: u64) {
     st.book.virar_semana(now);
     let g = &st.book.guerra;
-    if g.encerrada || g.inscritos.len() < st.cfg.guerra_min_clas.max(2) {
+    if g.encerrada || g.inscritos.is_empty() {
+        return;
+    }
+    // MINEVATES: without a rival the war is called off now and the fees go back at once,
+    // instead of waiting for someone to use /guerra after Friday
+    if g.inscritos.len() < st.cfg.guerra_min_clas.max(2) {
+        let volta = st.book.cancelar(now);
+        save(st);
+        for (tag, v) in &volta {
+            c::log_info(&format!("guerra sem rival: {} devolvidos ao caixa de [{tag}]", pilas(*v)));
+        }
+        f.todos.push(format!("{A}&7A guerra de hoje foi cancelada: faltaram clans inscritos. {} taxa(s) devolvida(s) ao caixa", volta.len()));
         return;
     }
     let players = server.get_all_players();
