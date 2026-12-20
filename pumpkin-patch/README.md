@@ -305,6 +305,24 @@ Pumpkin sem o patch recebe `None` e faz como antes. Os plugins nativos leem `eve
 API v0.1 (a dos nossos plugins) responde; a v0.2 compila com o campo novo mas não responde.
 Teste: `tests/bots/explosao-mundo.sh`.
 
+0070 a 0072 (issue #95, depois do primeiro dia com o 0058 no painel, 20/12: 3 travadas contra 21
+na véspera, mas 9 jogadores expulsos ao entrar). 0070 o `PlayerLoginEvent` fica fora do prazo de
+200 ms do 0058: ele é disparado da tarefa da conexão, não do tick, então o prazo não protegia
+nada ali; com o Basics segurando a trava dos plugins por até 26 s, o Login passava do prazo, o
+evento era cancelado (`login` está em `cancel_on_deadline`) e cancelar o login expulsa quem está
+entrando. Agora o login espera os plugins, como antes do prazo existir. 0071 o aviso de prazo
+estourado diz qual chamada do plugin segura a trava (`basics em PlayerJoinEvent`,
+`basics em comando /home`, `basics em tarefa agendada`; do comando só o nome, nunca os
+argumentos): só o nome do plugin não dizia o que ele fazia por 26 s. 0072 a vigia (0055) diz o
+que faltou à máquina: na linha da travada entram a pressão (PSI do Linux) de CPU, disco e
+memória dos últimos 10 s e o contador do limite de CPU do container; quando a thread parada não
+responde ao sinal (em 20/12 a thread dos pacotes ficou 16 e 18 s assim, sem pilha), entram o
+estado dela no kernel (`D` = esperando disco ou memória), a espera de disco acumulada, a syscall
+e a função do kernel onde dorme, e as outras threads são registradas do mesmo jeito. Uma thread
+só deixa de rodar o tratador de sinal enquanto o kernel a segura, então isso separa "a máquina
+da hospedagem engasgou" de "o servidor travou sozinho". Testes de unidade em `prazo.rs` e
+`vigia.rs`; `tests/bots/vigia.sh`.
+
 0069 shulker box não entra em outra shulker box pela tela (issue #128). A tela da shulker usava a
 tela genérica de baú, cujos slots aceitam qualquer item; só o funil e o dropper consultavam o
 `is_valid_slot_for` da shulker. Agora ela tem a própria tela (`create_shulker_box`, tipo de janela
@@ -323,7 +341,7 @@ antigo nos três caminhos da tela; o funil já recusava).
   desfaz a troca). As formas do teste vêm de um servidor oficial 26.4 com os mesmos trilhos
   postos na mesma ordem. Teste: `tests/bots/trilhos-curva.sh` (o `mcbot` ganhou o passo `look`).
 
-0067 (issue #95, ainda não está no painel) o servidor usa o mimalloc no lugar do malloc do glibc.
+0067 (issue #95, no painel desde 20/12) o servidor usa o mimalloc no lugar do malloc do glibc.
 No painel (container de 8 GB) o processo sobe de uns 3 GB para uns 7 GB em 2 dias; a suspeita é o
 malloc do glibc segurando memória já liberada, espalhada pelas arenas das ~47 threads, sem
 devolver ao sistema. O mimalloc devolve as páginas livres ao sistema e não cria uma arena por

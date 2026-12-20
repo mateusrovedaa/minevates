@@ -1,0 +1,73 @@
+From 78a6d8d268882fbc1df97e4036422cdf4527d036 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sun, 20 Dec 2026 16:18:27 -0300
+Subject: [PATCH 70/72] minevates: the login event waits for its plugins
+ without the deadline
+
+PlayerLoginEvent is fired from the connection's own task, not from the tick, so the 200 ms deadline of fire_blocking protected nothing there. On 20/12, with the Basics plugin holding the shared admission for up to 26 s, Login missed the deadline, the event was cancelled (login is in plugins.cancel_on_deadline) and 9 players were kicked while joining. The login now waits for its handlers as it did before the deadline existed. Issue #95.
+---
+ crates/pumpkin-core/src/plugin/mod.rs   |  2 +-
+ crates/pumpkin-core/src/plugin/prazo.rs | 27 +++++++++++++++++++++----
+ 2 files changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/plugin/mod.rs b/crates/pumpkin-core/src/plugin/mod.rs
+index f12845380..d98bb0a81 100644
+--- a/crates/pumpkin-core/src/plugin/mod.rs
++++ b/crates/pumpkin-core/src/plugin/mod.rs
+@@ -2371,7 +2371,7 @@ impl PluginManager {
+ 
+         let slot = Arc::new(RwLock::new(Some(event)));
+         let done = std::sync::atomic::AtomicUsize::new(0);
+-        let deadline = prazo::deadline(&server.advanced_config.plugins);
++        let deadline = prazo::deadline(&server.advanced_config.plugins, E::get_name_static());
+         let started = std::time::Instant::now();
+         let mut dispatch = Box::pin(Self::run_handlers(server, &slot, handlers, &done));
+         let finished = Self::block_on_dispatch(server, dispatch.as_mut(), deadline);
+diff --git a/crates/pumpkin-core/src/plugin/prazo.rs b/crates/pumpkin-core/src/plugin/prazo.rs
+index 3558d1b26..ec501cf8c 100644
+--- a/crates/pumpkin-core/src/plugin/prazo.rs
++++ b/crates/pumpkin-core/src/plugin/prazo.rs
+@@ -44,9 +44,16 @@ fn now_ms() -> u64 {
+     START.get_or_init(Instant::now).elapsed().as_millis() as u64
+ }
+ 
+-/// The longest the next event may wait; `None` = no limit (`event_deadline_ms = 0`).
+-pub(super) fn deadline(config: &PluginsConfig) -> Option<Duration> {
+-    if config.event_deadline_ms == 0 {
++/// Events fired from a connection's own task, never from the tick: there is no tick to protect,
++/// so a late plugin makes that one player wait, as before the deadline existed. With the
++/// deadline a busy Login plugin cancelled the login, which kicked whoever was joining (9 kicks
++/// on 20/12).
++const OFF_TICK: [&str; 1] = ["PlayerLoginEvent"];
++
++/// The longest the next event may wait; `None` = no limit (`event_deadline_ms = 0`, or an event
++/// of [`OFF_TICK`]).
++pub(super) fn deadline(config: &PluginsConfig, event: &str) -> Option<Duration> {
++    if config.event_deadline_ms == 0 || OFF_TICK.contains(&event) {
+         return None;
+     }
+     let full = Duration::from_millis(config.event_deadline_ms);
+@@ -161,7 +168,19 @@ fn may_log() -> bool {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::cancels;
++    use super::{cancels, deadline};
++    use pumpkin_config::plugins::PluginsConfig;
++    use std::time::Duration;
++
++    #[test]
++    fn the_login_waits_for_its_plugins_without_a_deadline() {
++        let config = PluginsConfig::default();
++        assert_eq!(deadline(&config, "PlayerLoginEvent"), None);
++        // At most the configured 200 ms; shorter right after another test missed a deadline
++        assert!(
++            deadline(&config, "PlayerMoveEvent").is_some_and(|d| d <= Duration::from_millis(200))
++        );
++    }
+ 
+     #[test]
+     fn only_a_late_protection_plugin_cancels() {
+-- 
+2.55.0
+
