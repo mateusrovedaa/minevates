@@ -128,13 +128,16 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   O `/cc` saiu do `clans` e é do `basics`, que pede ao `clans` a linha pronta e os membros
   (`kind: "chat"`). Por isso `/mute`, `/mutechat`, `/ignore` e o filtro agora valem também no chat do clan.
   Ele continua pedindo a permissão `clans:use`.
-- `basics` e `clans`: se o `basics` não consegue gravar o saldo (disco cheio, sem permissão),
-  recusa `withdraw`/`deposit`/`set` de outros plugins com `"error": "could not save"` e volta o
-  saldo em memória, e a falha aparece no log (issue #74). O `clans` lê essa recusa como "o
-  Basics não respondeu", não como "sem dinheiro". Teste: `tests/bots/saldo-sem-gravar.sh`.
   O `/clan c` vira `/cc` antes de rodar. Só o `[G]` vai para o Discord; o blocklog guarda os outros como `[perto]` e `[clan TAG]`.
   `livres`, da arena, libera os canais durante a guerra. (`/s` é do `/tphere`.)
   Teste: `tests/bots/canais-chat.sh`.
+- `basics` e `clans`: se o `basics` não consegue gravar o saldo (disco cheio, sem permissão),
+  recusa o `withdraw` de outros plugins com `"error": "could not save"` e volta o saldo em
+  memória, e a falha aparece no log (issue #74). `deposit` e `set` continuam valendo em memória
+  e são gravados no próximo save que der certo, só com a falha no log: quem paga (rewards,
+  quests, crates, `/clan disband`) ignora a recusa e o dinheiro sumiria. O `clans` lê a recusa
+  do `withdraw` como "o Basics não respondeu", não como "sem dinheiro".
+  Teste: `tests/bots/saldo-sem-gravar.sh`.
 - `clans`: fora de guerra a arena é aberta para visita; durante a guerra, quem não luta
   recebe um aviso e um `/spawn` a cada 10 s (antes, a cada segundo, sempre, o que dava
   flood porque o `/spawn` espera 3 s parado).
@@ -186,7 +189,7 @@ não tem cor de tag.
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
 - `basics-0.10.1-minevates.wasm`
-  sha256 `f64435dfa8590af1d10735223d5a35fe509c6affae70673320cda4ac5cce833a`
+  sha256 `c983ec870bbc2043901110ba026987a3b68f1afec2bb47e0698af4c2d9926ed6`
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `8ea2f5296251850404e7d407a8dcfd249ed4ae31afffbfc2a881226a5f30ba24`
 - `claims-0.10.1-minevates.wasm`

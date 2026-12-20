@@ -1792,28 +1792,24 @@ impl Plugin for Basics {
         }
         let balance = st.players.get(&k).map_or(0.0, |d| d.balance);
         let refuse = |error: &str| Ok(serde_json::json!({ "ok": false, "error": error, "balance": balance }).to_string().into_bytes());
-        let new = match kind {
-            "balance" => balance,
-            _ if !amount.is_finite() || amount < 0.0 => return refuse("bad amount"),
-            "deposit" => store::credit(balance, amount),
-            "withdraw" if balance < amount => return refuse("not enough money"),
-            "withdraw" => store::credit(balance, -amount),
-            "set" => store::credit(0.0, amount),
-            _ => return Err(format!("unknown kind {kind}")),
-        };
-        if new != balance {
+        if !matches!(kind, "balance" | "deposit" | "withdraw" | "set") {
+            return Err(format!("unknown kind {kind}"));
+        }
+        let saved = |new: f64| {
             if let Some(d) = st.players.get_mut(&k) {
                 d.balance = new;
             }
-            // The caller hands out items or takes money of its own on "ok": answer it only once
-            // the new balance is on disk, so a crash can't undo half of the deal (#74).
-            if !st.save(&k) {
+            st.save(&k)
+        };
+        let new = match store::ipc_money(kind, balance, amount, saved) {
+            Ok(new) => new,
+            Err(e) => {
                 if let Some(d) = st.players.get_mut(&k) {
                     d.balance = balance;
                 }
-                return refuse("could not save");
+                return refuse(e);
             }
-        }
+        };
         Ok(serde_json::json!({ "ok": true, "balance": new }).to_string().into_bytes())
     }
 

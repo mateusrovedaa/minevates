@@ -15,7 +15,7 @@ sleep 4
 c "eco set Ana 500"
 confere "saldo inicial 500" tem "balance Ana" "500"
 chmod 555 plugins/data/basics/players
-sleep 6
+for _ in $(seq 30); do grep -q "nao respondeu" "$W/Ana.log" && break; sleep 1; done
 confere "basics nao confirmou a cobranca" grep -q "nao respondeu" "$W/Ana.log"
 confere "falha de gravacao no log" grep -q "could not write players/" server.log
 confere "saldo em memoria continua 500" tem "balance Ana" "500"
