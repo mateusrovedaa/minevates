@@ -1197,9 +1197,41 @@ pub fn read_varint(bytes: &[u8]) -> Option<i32> {
     None
 }
 
+/// MINEVATES PATCH (#74): new balance for a money request from another plugin, or why it is
+/// refused. `saved(new)` puts the new balance in memory and says whether it reached the disk. Only
+/// a withdrawal is refused when it did not: the caller hands out what was paid for on "ok", and a crash must not
+/// undo the payment. A deposit or set stays in memory and is written by the next save that works,
+/// since the plugins that pay (rewards, quests, crates, /clan disband) would otherwise lose it.
+pub fn ipc_money(kind: &str, balance: f64, amount: f64, saved: impl FnOnce(f64) -> bool) -> Result<f64, &'static str> {
+    let new = match kind {
+        "balance" => return Ok(balance),
+        _ if !amount.is_finite() || amount < 0.0 => return Err("bad amount"),
+        "withdraw" if balance < amount => return Err("not enough money"),
+        "withdraw" => credit(balance, -amount),
+        "set" => credit(0.0, amount),
+        _ => credit(balance, amount),
+    };
+    if new != balance && !saved(new) && kind == "withdraw" {
+        return Err("could not save");
+    }
+    Ok(new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsaved_money_only_refuses_withdrawals() {
+        let unsaved = |_| false;
+        assert_eq!(ipc_money("deposit", 100.0, 50.0, unsaved), Ok(150.0));
+        assert_eq!(ipc_money("set", 100.0, 20.0, unsaved), Ok(20.0));
+        assert_eq!(ipc_money("withdraw", 100.0, 30.0, unsaved), Err("could not save"));
+        assert_eq!(ipc_money("withdraw", 100.0, 30.0, |_| true), Ok(70.0));
+        assert_eq!(ipc_money("withdraw", 10.0, 30.0, |_| panic!("no change to save")), Err("not enough money"));
+        assert_eq!(ipc_money("deposit", 10.0, -1.0, unsaved), Err("bad amount"));
+        assert_eq!(ipc_money("balance", 10.0, 0.0, unsaved), Ok(10.0));
+    }
 
     #[test]
     fn amounts() {

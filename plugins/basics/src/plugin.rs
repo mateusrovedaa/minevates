@@ -300,10 +300,15 @@ impl State {
         })
     }
 
-    pub(crate) fn save(&self, k: &str) {
-        if let Some(d) = self.players.get(k) {
-            c::save_json(&format!("players/{k}.json"), d);
+    /// False when the file could not be written (disk full, no permission): the change lives only
+    /// in memory until the next save of this player succeeds.
+    pub(crate) fn save(&self, k: &str) -> bool {
+        let Some(d) = self.players.get(k) else { return true };
+        let ok = c::save_json(&format!("players/{k}.json"), d);
+        if !ok {
+            tracing::error!("basics: could not write players/{k}.json ({}, balance {:.2})", d.name, d.balance);
         }
+        ok
     }
 
     /// Write files marked dirty (positions for /back change often; money and homes save at once).
@@ -1787,21 +1792,24 @@ impl Plugin for Basics {
         }
         let balance = st.players.get(&k).map_or(0.0, |d| d.balance);
         let refuse = |error: &str| Ok(serde_json::json!({ "ok": false, "error": error, "balance": balance }).to_string().into_bytes());
-        let new = match kind {
-            "balance" => balance,
-            _ if !amount.is_finite() || amount < 0.0 => return refuse("bad amount"),
-            "deposit" => store::credit(balance, amount),
-            "withdraw" if balance < amount => return refuse("not enough money"),
-            "withdraw" => store::credit(balance, -amount),
-            "set" => store::credit(0.0, amount),
-            _ => return Err(format!("unknown kind {kind}")),
-        };
-        if new != balance {
+        if !matches!(kind, "balance" | "deposit" | "withdraw" | "set") {
+            return Err(format!("unknown kind {kind}"));
+        }
+        let saved = |new: f64| {
             if let Some(d) = st.players.get_mut(&k) {
                 d.balance = new;
             }
-            st.save(&k);
-        }
+            st.save(&k)
+        };
+        let new = match store::ipc_money(kind, balance, amount, saved) {
+            Ok(new) => new,
+            Err(e) => {
+                if let Some(d) = st.players.get_mut(&k) {
+                    d.balance = balance;
+                }
+                return refuse(e);
+            }
+        };
         Ok(serde_json::json!({ "ok": true, "balance": new }).to_string().into_bytes())
     }
 

@@ -195,11 +195,14 @@ pub mod money {
     }
 
     /// `Some(Ok(new balance))`, `Some(Err(balance))` when there is not enough, `None` when
-    /// Basics did not answer.
+    /// Basics did not answer or refused for another reason (it could not save the balance).
     pub fn withdraw(player: &str, amount: f64) -> Option<Result<f64, f64>> {
         let v = ask("withdraw", player, amount)?;
         let balance = v.get("balance")?.as_f64()?;
-        Some(if v.get("ok")?.as_bool()? { Ok(balance) } else { Err(balance) })
+        if v.get("ok")?.as_bool()? {
+            return Some(Ok(balance));
+        }
+        (v.get("error")?.as_str()? == "not enough money").then_some(Err(balance))
     }
 }
 
