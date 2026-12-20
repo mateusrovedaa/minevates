@@ -1,7 +1,7 @@
 From 3a36edffb14f94c13805d82f091006b058c39fae Mon Sep 17 00:00:00 2001
 From: Mateus Roveda <mateus@roveeb.com>
 Date: Sun, 20 Dec 2026 16:22:02 -0300
-Subject: [PATCH 71/72] minevates: the missed-deadline log says which call of
+Subject: [PATCH 71/73] minevates: the missed-deadline log says which call of
  the plugin holds the admission
 
 The log named only the plugin holding the shared admission ("o lock dos plugins esta com basics ha 26491 ms"), which did not say what Basics was doing for 26 s. call_guest_as names the call: the event, "comando /name" (never the arguments) or "tarefa agendada"; the log now reads "basics em PlayerJoinEvent". Issue #95.

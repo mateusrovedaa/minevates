@@ -1,0 +1,334 @@
+From ae03c88fe854ae966e363b053355d618be60721d Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sun, 20 Dec 2026 17:10:38 -0300
+Subject: [PATCH 73/73] minevates: the log is written by a thread of its own,
+ never by the tick
+
+Every log line was written to the console and to latest.log, and the file flushed, by the thread that logged it, under one lock. A thread inside a disk write does not run signal handlers, and the three long stalls of 20/12 (5, 17 and 19 s in the packet phase, two of them with the thread not answering the watchdog) each start in the second the packet thread logged a missed plugin deadline. That is not proof: the warning is by design the first line of a hold-up, and freezing the log's disk for 15 s in the lab did not hold the writer. But the tick has no reason to touch the disk for a log line, so it no longer does, and a stall that survives this is not the log.
+
+Lines go to a queue (16384 lines; a full queue drops the line and says how many were lost) and only the `log` thread touches the console and the file. The queue is emptied at exit, at most 3 s.
+---
+ crates/pumpkin-core/src/lib.rs     |  13 +-
+ crates/pumpkin-core/src/logging.rs | 219 ++++++++++++++++++++++++-----
+ 2 files changed, 198 insertions(+), 34 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/lib.rs b/crates/pumpkin-core/src/lib.rs
+index fc0c5536f..7ac3c7dbf 100644
+--- a/crates/pumpkin-core/src/lib.rs
++++ b/crates/pumpkin-core/src/lib.rs
+@@ -10,7 +10,8 @@ extern crate pumpkin_macros;
+ use crate::crash::CrashReport;
+ use crate::data::VanillaData;
+ use crate::logging::{
+-    ConsoleWriter, GzipRollingLogger, PumpkinCommandCompleter, ReadlineLogWrapper,
++    ConsoleWriter, GzipRollingLogger, LogQueue, PumpkinCommandCompleter, QueuedConsole,
++    ReadlineLogWrapper,
+ };
+ use crate::net::bedrock::{
+     BedrockClient,
+@@ -121,6 +122,9 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
+             EnvFilter::new(level_str)
+         });
+ 
++        // MINEVATES PATCH: one `log` thread writes the console and the file (issue #95)
++        let log_queue = LogQueue::start();
++
+         let file_logger: Option<GzipRollingLogger> = if advanced_config.logging.file.is_empty() {
+             None
+         } else {
+@@ -131,6 +135,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
+                         .logging
+                         .timestamp
+                         .then(|| log_timer(&advanced_config.logging.timestamp_format));
++                    logger.queue = Some(log_queue.clone());
+                     Some(logger)
+                 }
+                 Err(err) => {
+@@ -172,7 +177,11 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
+         };
+ 
+         let fmt_layer = fmt::layer()
+-            .with_writer(std::sync::Mutex::new(logger))
++            // MINEVATES PATCH: console and file are written by the `log` thread (issue #95)
++            .with_writer({
++                let console = QueuedConsole::new(log_queue, logger);
++                move || console.clone()
++            })
+             .with_ansi(advanced_config.logging.color)
+             .with_ansi_sanitization(false)
+             .with_target(advanced_config.logging.target)
+diff --git a/crates/pumpkin-core/src/logging.rs b/crates/pumpkin-core/src/logging.rs
+index d0c944198..7ac9b7140 100644
+--- a/crates/pumpkin-core/src/logging.rs
++++ b/crates/pumpkin-core/src/logging.rs
+@@ -140,6 +140,122 @@ impl Write for ConsoleWriter {
+     }
+ }
+ 
++// MINEVATES PATCH (issue #95): the log is written by a thread of its own.
++//
++// Every log line used to be written, and the file flushed, by the thread that logged it, under
++// one lock. A thread inside a disk write does not even run signal handlers, so when the host's
++// disk stood still the tick thread that had just logged a warning stayed in that write for as
++// long as the disk took (16 and 18 s on 20/12), and every other thread that logged queued
++// behind it. Lines now go to a queue and only the `log` thread touches the console and the file.
++type LogJob = Box<dyn FnOnce() + Send>;
++
++/// Lines that may wait for the `log` thread: minutes of a disk standing still.
++const LOG_QUEUE_LINES: usize = 16_384;
++
++/// The queue emptied before the process exits (`atexit`), so the last lines are not lost.
++static EXIT_QUEUE: std::sync::OnceLock<LogQueue> = std::sync::OnceLock::new();
++
++/// Hands log writes to the `log` thread.
++#[derive(Clone)]
++pub struct LogQueue {
++    jobs: std::sync::mpsc::SyncSender<LogJob>,
++    lost: Arc<std::sync::atomic::AtomicU64>,
++}
++
++impl LogQueue {
++    /// Starts the `log` thread.
++    #[must_use]
++    pub fn start() -> Self {
++        let (jobs, queued) = std::sync::mpsc::sync_channel::<LogJob>(LOG_QUEUE_LINES);
++        let _ = std::thread::Builder::new()
++            .name("log".into())
++            .spawn(move || {
++                for job in queued {
++                    job();
++                }
++            });
++        let queue = Self {
++            jobs,
++            lost: Arc::default(),
++        };
++        if EXIT_QUEUE.set(queue.clone()).is_ok() {
++            extern "C" fn drain() {
++                if let Some(queue) = EXIT_QUEUE.get() {
++                    queue.wait(std::time::Duration::from_secs(3));
++                }
++            }
++            // SAFETY: `drain` only waits on a channel; `atexit` has no other precondition.
++            unsafe { libc::atexit(drain) };
++        }
++        queue
++    }
++
++    /// Queues `job` without ever waiting: with the queue full the line is dropped and counted,
++    /// and the count is logged once the queue takes lines again.
++    fn push(&self, job: LogJob) {
++        use std::sync::atomic::Ordering::Relaxed;
++        if self.jobs.try_send(job).is_err() {
++            self.lost.fetch_add(1, Relaxed);
++            return;
++        }
++        let lost = self.lost.swap(0, Relaxed);
++        if lost > 0 {
++            let _ = self.jobs.try_send(Box::new(move || {
++                eprintln!(
++                    "[log] {lost} linha(s) de log perdida(s): a fila encheu com o disco parado"
++                );
++            }));
++        }
++    }
++
++    /// Waits until everything queued so far is written, at most `limit`.
++    pub fn wait(&self, limit: std::time::Duration) {
++        let (done, written) = std::sync::mpsc::channel();
++        let job: LogJob = Box::new(move || {
++            let _ = done.send(());
++        });
++        if self.jobs.try_send(job).is_ok() {
++            let _ = written.recv_timeout(limit);
++        }
++    }
++}
++
++/// The console behind the [`LogQueue`]: `write` only queues the bytes.
++#[derive(Clone)]
++pub struct QueuedConsole {
++    queue: LogQueue,
++    console: Arc<std::sync::Mutex<ConsoleWriter>>,
++}
++
++impl QueuedConsole {
++    #[must_use]
++    pub fn new(queue: LogQueue, console: ConsoleWriter) -> Self {
++        Self {
++            queue,
++            console: Arc::new(std::sync::Mutex::new(console)),
++        }
++    }
++}
++
++impl Write for QueuedConsole {
++    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++        let bytes = buf.to_vec();
++        let console = Arc::clone(&self.console);
++        self.queue.push(Box::new(move || {
++            let mut console = console
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            let _ = console.write_all(&bytes);
++            let _ = console.flush();
++        }));
++        Ok(buf.len())
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        Ok(())
++    }
++}
++
+ struct GzipRollingLoggerData {
+     pub current_day_of_month: u8,
+     pub last_rotate_time: time::OffsetDateTime,
+@@ -149,7 +265,10 @@ struct GzipRollingLoggerData {
+ 
+ pub struct GzipRollingLogger {
+     log_level: LevelFilter,
+-    data: std::sync::Mutex<GzipRollingLoggerData>,
++    data: Arc<std::sync::Mutex<GzipRollingLoggerData>>,
++    /// MINEVATES PATCH: the file is written by the `log` thread (see [`LogQueue`]); `None`
++    /// writes on the calling thread, as before.
++    pub queue: Option<LogQueue>,
+     /// MINEVATES PATCH: `logging.timestamp` for the file too (it only reached the console)
+     pub timestamp: Option<(
+         time::UtcOffset,
+@@ -194,12 +313,13 @@ impl GzipRollingLogger {
+         Ok(Self {
+             log_level,
+             timestamp: None,
+-            data: std::sync::Mutex::new(GzipRollingLoggerData {
++            queue: None,
++            data: Arc::new(std::sync::Mutex::new(GzipRollingLoggerData {
+                 current_day_of_month: now.day(),
+                 last_rotate_time: now,
+                 latest_filename: filename,
+                 file,
+-            }),
++            })),
+         })
+     }
+ 
+@@ -252,10 +372,11 @@ impl GzipRollingLogger {
+         .into())
+     }
+ 
+-    fn rotate_log(&self) -> Result<(), Box<dyn std::error::Error>> {
++    fn rotate_log(
++        data: &std::sync::Mutex<GzipRollingLoggerData>,
++    ) -> Result<(), Box<dyn std::error::Error>> {
+         let now = time::OffsetDateTime::now_utc();
+-        let mut data = self
+-            .data
++        let mut data = data
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
+ 
+@@ -329,37 +450,40 @@ where
+ 
+         let now = time::OffsetDateTime::now_utc();
+ 
+-        if let Ok(mut data) = self.data.lock() {
+-            // Format the event
+-            let mut visitor = StringVisitor::default();
+-            event.record(&mut visitor);
+-            let message = visitor.0;
+-
+-            let clean_message = remove_ansi_color_code(&message);
+-
+-            // Write to file
+-            // MINEVATES PATCH: the time in front, as on the console
+-            match self
+-                .timestamp
+-                .as_ref()
+-                .and_then(|(offset, format)| now.to_offset(*offset).format(format).ok())
+-            {
+-                Some(time) => {
+-                    let _ = writeln!(data.file, "[{time}] [{level}] {clean_message}");
+-                }
+-                None => {
+-                    let _ = writeln!(data.file, "[{level}] {clean_message}");
+-                }
+-            }
+-            let _ = data.file.flush();
++        // Format the event
++        let mut visitor = StringVisitor::default();
++        event.record(&mut visitor);
++        let clean_message = remove_ansi_color_code(&visitor.0);
++        // MINEVATES PATCH: the time in front, as on the console
++        let line = match self
++            .timestamp
++            .as_ref()
++            .and_then(|(offset, format)| now.to_offset(*offset).format(format).ok())
++        {
++            Some(time) => format!("[{time}] [{level}] {clean_message}"),
++            None => format!("[{level}] {clean_message}"),
++        };
++
++        // MINEVATES PATCH: written by the `log` thread, so a slow disk never holds this one
++        let data = Arc::clone(&self.data);
++        let write = move || {
++            let Ok(mut file) = data.lock() else {
++                return;
++            };
++            let _ = writeln!(file.file, "{line}");
++            let _ = file.file.flush();
+ 
+             // Check if we need to rotate
+-            if data.current_day_of_month != now.day() {
+-                drop(data);
+-                if let Err(e) = self.rotate_log() {
++            if file.current_day_of_month != now.day() {
++                drop(file);
++                if let Err(e) = Self::rotate_log(&data) {
+                     eprintln!("Failed to rotate log: {e}");
+                 }
+             }
++        };
++        match &self.queue {
++            Some(queue) => queue.push(Box::new(write)),
++            None => write(),
+         }
+     }
+ }
+@@ -525,3 +649,34 @@ impl Completer for PumpkinCommandCompleter {
+         Ok((0, Vec::new()))
+     }
+ }
++
++#[cfg(test)]
++mod log_queue_tests {
++    use super::LogQueue;
++    use std::sync::{Arc, Mutex, mpsc};
++    use std::time::{Duration, Instant};
++
++    /// MINEVATES PATCH (issue #95): a write that stands still (the disk) holds only the `log`
++    /// thread; whoever logs meanwhile goes on at once, and the lines come out in order.
++    #[test]
++    fn a_stuck_write_does_not_hold_who_logs() {
++        let queue = LogQueue::start();
++        let written = Arc::new(Mutex::new(Vec::new()));
++        let (release, stuck) = mpsc::channel::<()>();
++        queue.push(Box::new(move || {
++            let _ = stuck.recv();
++        }));
++
++        let start = Instant::now();
++        for line in 0..100 {
++            let written = Arc::clone(&written);
++            queue.push(Box::new(move || written.lock().unwrap().push(line)));
++        }
++        assert!(start.elapsed() < Duration::from_millis(200));
++        assert!(written.lock().unwrap().is_empty());
++
++        release.send(()).unwrap();
++        queue.wait(Duration::from_secs(5));
++        assert_eq!(*written.lock().unwrap(), (0..100).collect::<Vec<_>>());
++    }
++}
+-- 
+2.55.0
+

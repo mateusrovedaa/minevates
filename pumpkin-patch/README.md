@@ -305,7 +305,7 @@ Pumpkin sem o patch recebe `None` e faz como antes. Os plugins nativos leem `eve
 API v0.1 (a dos nossos plugins) responde; a v0.2 compila com o campo novo mas não responde.
 Teste: `tests/bots/explosao-mundo.sh`.
 
-0070 a 0072 (issue #95, depois do primeiro dia com o 0058 no painel, 20/12: 3 travadas contra 21
+0070 a 0073 (issue #95, depois do primeiro dia com o 0058 no painel, 20/12: 3 travadas contra 21
 na véspera, mas 9 jogadores expulsos ao entrar). 0070 o `PlayerLoginEvent` fica fora do prazo de
 200 ms do 0058: ele é disparado da tarefa da conexão, não do tick, então o prazo não protegia
 nada ali; com o Basics segurando a trava dos plugins por até 26 s, o Login passava do prazo, o
@@ -317,11 +317,22 @@ argumentos): só o nome do plugin não dizia o que ele fazia por 26 s. 0072 a vi
 que faltou à máquina: na linha da travada entram a pressão (PSI do Linux) de CPU, disco e
 memória dos últimos 10 s e o contador do limite de CPU do container; quando a thread parada não
 responde ao sinal (em 20/12 a thread dos pacotes ficou 16 e 18 s assim, sem pilha), entram o
-estado dela no kernel (`D` = esperando disco ou memória), a espera de disco acumulada, a syscall
-e a função do kernel onde dorme, e as outras threads são registradas do mesmo jeito. Uma thread
-só deixa de rodar o tratador de sinal enquanto o kernel a segura, então isso separa "a máquina
-da hospedagem engasgou" de "o servidor travou sozinho". Testes de unidade em `prazo.rs` e
-`vigia.rs`; `tests/bots/vigia.sh`.
+estado dela no kernel (`D` = esperando disco ou memória), quantas páginas ela teve de buscar no
+disco, a espera de disco acumulada, a syscall e a função do kernel onde dorme, e as outras
+threads são registradas do mesmo jeito. A linha também diz quanto da memória do servidor a
+máquina mandou para a troca (`VmSwap`). Uma thread só deixa de rodar o tratador de sinal enquanto
+o kernel a segura, então isso separa "a máquina da hospedagem engasgou" de "o servidor travou
+sozinho". 0073 o log (console e `latest.log`) é escrito por uma thread própria, `log`: antes cada
+linha era gravada, com flush, pela thread que logava, e as três travadas longas de 20/12 começam
+no segundo em que a thread dos pacotes gravou um aviso. Não é prova (o aviso é a primeira linha
+de cada engasgo, e congelar o disco do log por 15 s em laboratório não segurou quem escrevia),
+mas o tick não tem por que tocar no disco para logar; se a travada continuar, não é o log. A fila
+guarda 16384 linhas, descarta e conta o que passar disso, e é esvaziada na saída (até 3 s).
+Em laboratório (binário Linux no podman, disco congelado com `dmsetup suspend`): disco parado
+15 s sob log, dados dos plugins e mundo não trava o tick; com a memória do servidor empurrada
+para a troca, o tick trava na fase "pacotes" e um plugin segura a trava por segundos, que é a
+assinatura vista no painel. Testes de unidade em `prazo.rs`, `vigia.rs` e `logging.rs`;
+`tests/bots/vigia.sh`.
 
 0069 shulker box não entra em outra shulker box pela tela (issue #128). A tela da shulker usava a
 tela genérica de baú, cujos slots aceitam qualquer item; só o funil e o dropper consultavam o

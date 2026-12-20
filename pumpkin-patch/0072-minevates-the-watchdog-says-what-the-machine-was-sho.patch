@@ -1,16 +1,16 @@
-From 369fce1349b71e40793fa59987c3528a326305d8 Mon Sep 17 00:00:00 2001
+From bd58fd035bbfd7cb0fa4b380653e8731d157ebf2 Mon Sep 17 00:00:00 2001
 From: Mateus Roveda <mateus@roveeb.com>
 Date: Sun, 20 Dec 2026 16:24:29 -0300
-Subject: [PATCH 72/72] minevates: the watchdog says what the machine was short
+Subject: [PATCH 72/73] minevates: the watchdog says what the machine was short
  of and where the kernel holds a silent thread
 
 On 20/12 the thread handling a player's packets stood still for 16 and 18 s and did not answer the watchdog's signal, so there was no stack: a thread only fails to run a signal handler while the kernel holds it (disk, memory reclaim, CPU limit). The stall line now carries the Linux pressure (PSI) of CPU, disk and memory over the last 10 s and the container's CPU-limit counter; for a thread that does not answer, its kernel state, accumulated block I/O delay, system call and the kernel function it sleeps in. The other threads are dumped in that case too. Issue #95.
 ---
- crates/pumpkin-core/src/vigia.rs | 131 ++++++++++++++++++++++++++++---
- 1 file changed, 120 insertions(+), 11 deletions(-)
+ crates/pumpkin-core/src/vigia.rs | 140 ++++++++++++++++++++++++++++---
+ 1 file changed, 129 insertions(+), 11 deletions(-)
 
 diff --git a/crates/pumpkin-core/src/vigia.rs b/crates/pumpkin-core/src/vigia.rs
-index 5f0cb2b4f..04348ffd8 100644
+index 5f0cb2b4f..31dadfc34 100644
 --- a/crates/pumpkin-core/src/vigia.rs
 +++ b/crates/pumpkin-core/src/vigia.rs
 @@ -28,6 +28,9 @@ const MAX_POR_HORA: u32 = 10;
@@ -57,7 +57,7 @@ index 5f0cb2b4f..04348ffd8 100644
          }
      }
  }
-@@ -255,27 +269,106 @@ fn colher(espera: Duration) -> Option<Vec<usize>> {
+@@ -255,27 +269,115 @@ fn colher(espera: Duration) -> Option<Vec<usize>> {
  }
  
  fn texto(frames: &[usize]) -> String {
@@ -112,12 +112,14 @@ index 5f0cb2b4f..04348ffd8 100644
 +        .find_map(|campo| campo.strip_prefix("avg10="))
 +}
 +
-+/// State (field 3) and block I/O delay in centiseconds (field 42) of a `/proc/.../stat` line.
-+fn estado_e_disco(stat: &str) -> Option<(&str, &str)> {
++/// State (field 3), major page faults (field 12: pages it had to fetch from disk or swap) and
++/// block I/O delay in centiseconds (field 42) of a `/proc/.../stat` line.
++fn estado_e_disco(stat: &str) -> Option<(&str, &str, &str)> {
 +    // The name, in parentheses, may hold spaces: the fields start after the last `)`
 +    let mut campos = stat.rsplit_once(')')?.1.split_whitespace();
 +    let estado = campos.next()?;
-+    Some((estado, campos.nth(38)?))
++    let faltas = campos.nth(8)?;
++    Some((estado, faltas, campos.nth(29)?))
 +}
 +
 +/// What the machine was short of while the thread stood still: Linux pressure (PSI) of CPU,
@@ -144,6 +146,13 @@ index 5f0cb2b4f..04348ffd8 100644
 +            break;
 +        }
 +    }
++    // Memory of this process that the machine pushed to swap: reading it back is a disk wait
++    if let Ok(texto) = std::fs::read_to_string("/proc/self/status")
++        && let Some(linha) = texto.lines().find(|l| l.starts_with("VmSwap:"))
++    {
++        let troca = linha["VmSwap:".len()..].trim();
++        partes.push(format!("memoria do servidor na troca {troca}"));
++    }
 +    if partes.is_empty() {
 +        String::new()
 +    } else {
@@ -161,11 +170,11 @@ index 5f0cb2b4f..04348ffd8 100644
 +            .unwrap_or_default()
 +    };
 +    let stat = ler("stat");
-+    let Some((estado, disco)) = estado_e_disco(&stat) else {
++    let Some((estado, faltas, disco)) = estado_e_disco(&stat) else {
 +        return String::new();
 +    };
 +    format!(
-+        "; no kernel: estado {estado}, espera de disco acumulada {disco} cs, syscall [{}], dormindo em [{}]",
++        "; no kernel: estado {estado}, {faltas} pagina(s) buscada(s) no disco, espera de disco acumulada {disco} cs, syscall [{}], dormindo em [{}]",
 +        ler("syscall"),
 +        ler("wchan")
 +    )
@@ -174,7 +183,7 @@ index 5f0cb2b4f..04348ffd8 100644
  /// The stalled thread is usually waiting on another one (a plugin call, a lock): dump every
  /// thread of the process once, grouping threads with the same stack (idle workers) in one line.
  #[cfg(target_os = "linux")]
-@@ -368,3 +461,19 @@ pub fn teste(tipo: &str) {
+@@ -368,3 +470,19 @@ pub fn teste(tipo: &str) {
          std::thread::sleep(Duration::from_secs(5));
      }
  }
@@ -189,8 +198,8 @@ index 5f0cb2b4f..04348ffd8 100644
 +        assert_eq!(avg10(psi), Some("12.34"));
 +        assert_eq!(avg10(""), None);
 +        // `man 5 proc`: 52 fields; the thread name may hold spaces and parentheses
-+        let stat = "4242 (Simula tion-1)) D 1 4242 4242 0 -1 4194560 100 0 0 0 5 6 0 0 20 0 61 0 1234 5678 90 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 777 0 0 0 0 0 0 0 0 0 0";
-+        assert_eq!(estado_e_disco(stat), Some(("D", "777")));
++        let stat = "4242 (Simula tion-1)) D 1 4242 4242 0 -1 4194560 100 0 33 0 5 6 0 0 20 0 61 0 1234 5678 90 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 777 0 0 0 0 0 0 0 0 0 0";
++        assert_eq!(estado_e_disco(stat), Some(("D", "33", "777")));
 +        assert_eq!(estado_e_disco("lixo"), None);
 +    }
 +}
