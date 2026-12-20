@@ -1,0 +1,120 @@
+From 531feaebfd833c65ae59432a024bc6909d5b1d48 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sun, 20 Dec 2026 20:32:17 -0300
+Subject: [PATCH] minevates: the watchdog logs the machine's memory, swap and
+ file systems at startup
+
+The host's backup holds disk writes for 5 to 15 s every 4 hours (measured on 20/12 at 20:00: a plugin stayed 42 s inside a file write, holding the lock every plugin shares). Plugin data could live in memory to survive that, but only if the container has a memory file system and it is large enough, which cannot be seen from outside. Two lines at startup say it: `[vigia] maquina:` (MemTotal, MemAvailable, SwapTotal, SwapFree, Max locked memory) and `[vigia] discos:` (the file system of the server folder and every tmpfs with its size).
+---
+ crates/pumpkin-core/src/vigia.rs | 79 +++++++++++++++++++++++++++++++-
+ 1 file changed, 78 insertions(+), 1 deletion(-)
+
+diff --git a/crates/pumpkin-core/src/vigia.rs b/crates/pumpkin-core/src/vigia.rs
+index 31dadfc34..d01ac2055 100644
+--- a/crates/pumpkin-core/src/vigia.rs
++++ b/crates/pumpkin-core/src/vigia.rs
+@@ -208,9 +208,75 @@ pub fn iniciar() {
+             return;
+         }
+     }
++    let host = memoria_do_host();
++    if !host.is_empty() {
++        tracing::info!("[vigia] maquina: {host}");
++    }
++    let discos = discos(
++        &std::fs::read_to_string("/proc/mounts").unwrap_or_default(),
++        &std::env::current_dir()
++            .unwrap_or_default()
++            .to_string_lossy(),
++    );
++    if !discos.is_empty() {
++        tracing::info!("[vigia] discos: {discos}");
++    }
+     let _ = std::thread::Builder::new().name("vigia".into()).spawn(laco);
+ }
+ 
++/// What the machine has for memory, once at startup: free memory, swap (a machine with swap in
++/// use can push this server's idle memory to disk) and how much memory this process may lock
++/// in RAM (`mlockall` would keep it out of swap). Empty outside Linux.
++fn memoria_do_host() -> String {
++    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
++    let limites = std::fs::read_to_string("/proc/self/limits").unwrap_or_default();
++    linhas_de(
++        &meminfo,
++        &["MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:"],
++    )
++    .chain(linhas_de(&limites, &["Max locked memory"]))
++    .collect::<Vec<_>>()
++    .join(", ")
++}
++
++/// From `/proc/mounts`: the file system the server folder `pasta` is on (the longest mount point
++/// above it) and the memory file systems (`tmpfs`, which a slow disk cannot hold up) with their
++/// size option. Says where plugin data could live to survive the host's disk standing still.
++fn discos(mounts: &str, pasta: &str) -> String {
++    let linhas: Vec<Vec<&str>> = mounts
++        .lines()
++        .map(|linha| linha.split_whitespace().collect())
++        .filter(|campos: &Vec<&str>| campos.len() >= 4)
++        .collect();
++    let mut partes = Vec::new();
++    if let Some(campos) = linhas
++        .iter()
++        .filter(|campos| std::path::Path::new(pasta).starts_with(campos[1]))
++        .max_by_key(|campos| campos[1].len())
++    {
++        partes.push(format!(
++            "pasta do servidor em {} ({} em {})",
++            campos[2], campos[0], campos[1]
++        ));
++    }
++    for campos in linhas.iter().filter(|campos| campos[2] == "tmpfs") {
++        let tamanho = campos[3]
++            .split(',')
++            .find(|opcao| opcao.starts_with("size="))
++            .unwrap_or("sem size=");
++        partes.push(format!("tmpfs {} {tamanho}", campos[1]));
++    }
++    partes.join(", ")
++}
++
++/// The lines of `texto` that start with one of `inicios`, with single spaces.
++fn linhas_de<'a>(texto: &'a str, inicios: &'a [&str]) -> impl Iterator<Item = String> + 'a {
++    texto
++        .lines()
++        .filter(|linha| inicios.iter().any(|inicio| linha.starts_with(inicio)))
++        .map(|linha| linha.split_whitespace().collect::<Vec<_>>().join(" "))
++}
++
+ fn laco() {
+     let mut ja: [u64; SLOTS] = [0; SLOTS];
+     let mut hora = Instant::now();
+@@ -473,7 +539,7 @@ pub fn teste(tipo: &str) {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{avg10, estado_e_disco};
++    use super::{avg10, discos, estado_e_disco, linhas_de};
+ 
+     #[test]
+     fn reads_pressure_and_thread_state() {
+@@ -484,5 +550,16 @@ mod tests {
+         let stat = "4242 (Simula tion-1)) D 1 4242 4242 0 -1 4194560 100 0 33 0 5 6 0 0 20 0 61 0 1234 5678 90 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 777 0 0 0 0 0 0 0 0 0 0";
+         assert_eq!(estado_e_disco(stat), Some(("D", "33", "777")));
+         assert_eq!(estado_e_disco("lixo"), None);
++        let mounts = "overlay / overlay rw,relatime 0 0\n/dev/sdb1 /home/container ext4 rw,noatime 0 0\ntmpfs /tmp tmpfs rw,nosuid,size=102400k 0 0\nshm /dev/shm tmpfs rw,size=65536k 0 0\n";
++        assert_eq!(
++            discos(mounts, "/home/container"),
++            "pasta do servidor em ext4 (/dev/sdb1 em /home/container), tmpfs /tmp size=102400k, tmpfs /dev/shm size=65536k"
++        );
++        assert_eq!(discos("", "/srv"), "");
++        let meminfo = "MemTotal:       16000 kB\nSwapCached:  1 kB\nSwapTotal:        8000 kB\n";
++        assert_eq!(
++            linhas_de(meminfo, &["MemTotal:", "SwapTotal:"]).collect::<Vec<_>>(),
++            ["MemTotal: 16000 kB", "SwapTotal: 8000 kB"]
++        );
+     }
+ }
+-- 
+2.55.0
+

@@ -305,6 +305,18 @@ Pumpkin sem o patch recebe `None` e faz como antes. Os plugins nativos leem `eve
 API v0.1 (a dos nossos plugins) responde; a v0.2 compila com o campo novo mas não responde.
 Teste: `tests/bots/explosao-mundo.sh`.
 
+0074 (issue #95) a vigia registra na partida a memória, a troca e os sistemas de arquivos da
+máquina: `[vigia] maquina:` (MemTotal, MemAvailable, SwapTotal, SwapFree, limite de memória
+travada) e `[vigia] discos:` (o sistema de arquivos da pasta do servidor e cada `tmpfs` com o
+tamanho). Em 20/12 às 20:00 medimos a causa das travadas de hora cheia: o backup dos servidores
+físicos da hospedagem, a cada 4 horas, deixa a gravação em disco entre 5 e 15 s por operação
+durante uns 2 minutos e meio (o normal é 0,18 s); nesse intervalo o Basics ficou 42 s dentro de
+uma gravação de arquivo, segurando a trava que todos os plugins dividem. Com o 0058, o 0070 e o
+0073 o tick não congelou e ninguém foi expulso, mas claims e regions tiveram eventos cancelados.
+Para os dados dos plugins poderem ficar em memória é preciso saber se o container tem `tmpfs` e
+de que tamanho, o que não dá para ver de fora: estas duas linhas dizem. Teste de unidade em
+`vigia.rs`.
+
 0070 a 0073 (issue #95, depois do primeiro dia com o 0058 no painel, 20/12: 3 travadas contra 21
 na véspera, mas 9 jogadores expulsos ao entrar). 0070 o `PlayerLoginEvent` fica fora do prazo de
 200 ms do 0058: ele é disparado da tarefa da conexão, não do tick, então o prazo não protegia
