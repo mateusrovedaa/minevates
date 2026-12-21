@@ -630,8 +630,8 @@ fn on_tick(server: Server) {
             c::save_json("estado.json", &st.estado);
         }
         if st.natal_salvar {
-            st.natal_salvar = false;
-            c::save_json("natal.json", &st.natal);
+            // falhou: tenta de novo no proximo segundo
+            st.natal_salvar = !c::save_json("natal.json", &st.natal);
         }
         (ef, std::mem::take(&mut st.estado.pagar))
     };
@@ -731,6 +731,12 @@ fn achou_bau(p: &Player, x: i32, y: i32, z: i32) -> bool {
     true
 }
 
+/// O bloco e o bau perdido do evento atual (achado ou nao): ninguem abre nem quebra ate ele sair.
+fn e_bau(p: &Player, x: i32, y: i32, z: i32) -> bool {
+    p.get_world().get_dimension() == OVERWORLD
+        && try_lock().is_some_and(|g| g.as_ref().and_then(|st| st.estado.atual.as_ref()).is_some_and(|a| a.tipo == Tipo::BauPerdido && a.ponto == Some((x, z, Some(y)))))
+}
+
 struct OnInteract;
 impl EventHandler<PlayerInteractEvent> for OnInteract {
     fn handle(&self, server: Server, mut e: Data<PlayerInteractEvent>) -> Data<PlayerInteractEvent> {
@@ -738,7 +744,7 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
             return e;
         }
         if let Some(b) = e.clicked_pos.as_ref()
-            && (achou_bau(&e.player, b.x, b.y, b.z) || presente(&server, &e.player, [b.x, b.y, b.z]))
+            && (achou_bau(&e.player, b.x, b.y, b.z) || e_bau(&e.player, b.x, b.y, b.z) || presente(&server, &e.player, [b.x, b.y, b.z]))
         {
             e.cancelled = true;
         }
@@ -751,7 +757,8 @@ struct OnBreakGuarda;
 impl EventHandler<BlockBreakEvent> for OnBreakGuarda {
     fn handle(&self, _server: Server, mut e: Data<BlockBreakEvent>) -> Data<BlockBreakEvent> {
         let Some(p) = &e.player else { return e };
-        if !e.cancelled && (achou_bau(p, e.block_pos.x, e.block_pos.y, e.block_pos.z) || e_presente([e.block_pos.x, e.block_pos.y, e.block_pos.z])) {
+        let (x, y, z) = (e.block_pos.x, e.block_pos.y, e.block_pos.z);
+        if !e.cancelled && (achou_bau(p, x, y, z) || e_bau(p, x, y, z) || (p.get_world().get_dimension() == OVERWORLD && e_presente([x, y, z]))) {
             e.cancelled = true;
         }
         e
@@ -1158,6 +1165,7 @@ impl Plugin for Eventos {
                 bar.remove_all();
             }
             c::save_json("estado.json", &st.estado);
+            c::save_json("natal.json", &st.natal);
         }
         c::mark_stopped();
         Ok(())
@@ -1256,9 +1264,9 @@ fn desmontar(st: &mut State, w: &World, ef: &mut Vec<Efeito>) {
         }
     }
     for [x, y, z] in std::mem::take(&mut st.natal.golems) {
+        // as bolas de neve que ele solta ficam no chao (somem sozinhas): apagar os itens em volta
+        // levaria junto o que for de algum jogador
         ef.push(Efeito::Console(format!("execute in {OVERWORLD} positioned {x}.5 {y} {z}.5 run kill @e[type=minecraft:snow_golem,distance=..1.5]")));
-        // as bolas de neve que ele solta
-        ef.push(Efeito::Console(format!("execute in {OVERWORLD} positioned {x}.5 {y} {z}.5 run kill @e[type=minecraft:item,distance=..3]")));
     }
     st.natal_salvar = true;
 }
@@ -1286,6 +1294,12 @@ fn fogos(st: &mut State, w: &World, ef: &mut Vec<Efeito>) {
 }
 
 fn natal_tick(st: &mut State, server: &Server, agora: u64, ef: &mut Vec<Efeito>) {
+    // O show de teste vale fora da temporada tambem
+    if agora < st.natal_show_ate
+        && let Some(w) = c::game::world_named(server, OVERWORLD)
+    {
+        fogos(st, &w, ef);
+    }
     if !st.cfg.natal.ligado && !st.natal.montado() {
         return;
     }
@@ -1309,6 +1323,8 @@ fn natal_tick(st: &mut State, server: &Server, agora: u64, ef: &mut Vec<Efeito>)
             golems(st, ef);
         } else if !temporada && st.natal.montado() {
             desmontar(st, &w, ef);
+            // a proxima temporada monta de novo, mesmo sem reiniciar
+            st.natal_ok = false;
             c::log_info("eventos: fim da temporada de Natal, decoracao retirada");
         }
     }
@@ -1357,7 +1373,6 @@ fn natal_tick(st: &mut State, server: &Server, agora: u64, ef: &mut Vec<Efeito>)
             }
             fogos(st, &w, ef);
         }
-        None if agora < st.natal_show_ate => fogos(st, &w, ef),
         None => {}
     }
 }
@@ -1366,10 +1381,11 @@ fn presentes_colocados(st: &State) -> usize {
     st.cfg.natal.presentes.iter().filter(|p| st.natal.colocados.contains_key(&natal::chave(**p))).count()
 }
 
-/// O bloco e um presente posto pelo plugin?
+/// O bloco e uma caixa de presente posta pelo plugin? (Mesmo se a posicao saiu da lista ao
+/// recarregar: a caixa continua protegida ate sair do mapa.)
 fn e_presente(pos: [i32; 3]) -> bool {
     let Some(g) = try_lock() else { return false };
-    g.as_ref().is_some_and(|st| st.cfg.natal.presentes.contains(&pos) && st.natal.colocados.contains_key(&natal::chave(pos)))
+    g.as_ref().is_some_and(|st| st.natal.colocados.get(&natal::chave(pos)).is_some_and(|b| b.ends_with("shulker_box")))
 }
 
 /// Clique num presente: um item por presente por jogador. Verdadeiro = era um presente.
@@ -1382,6 +1398,10 @@ fn presente(server: &Server, p: &Player, pos: [i32; 3]) -> bool {
     let (item, total, achou) = {
         let Some(mut g) = try_lock() else { return true };
         let Some(st) = g.as_mut() else { return true };
+        // caixa fora da lista atual, ou lista de itens vazia: nao abre e nao conta
+        if !st.cfg.natal.presentes.contains(&pos) || st.cfg.natal.presente_itens.is_empty() {
+            return true;
+        }
         if !st.natal.abrir(&nome, pos) {
             drop(g);
             c::action_bar(p, "&7Voce ja abriu este presente. Procure os outros!");
@@ -1436,7 +1456,8 @@ fn natal_cmd(st: &mut State, server: &Server, sender: &CommandSender, w: &[Strin
     // Sem ninguem perto, os chunks do spawn podem estar descarregados: os blocos parecem ar e a
     // decoracao seria esquecida sem sair do mapa
     let centro = st.cfg.natal.fogos;
-    let carregado = online(server).iter().any(|p| p.get_world().get_dimension() == OVERWORLD && perto(p, centro, 64.0));
+    // ha 5 s, como na montagem automatica
+    let carregado = st.natal_perto > 0 && c::now_secs() >= st.natal_perto + 5 && online(server).iter().any(|p| p.get_world().get_dimension() == OVERWORLD && perto(p, centro, 64.0));
     if !carregado && matches!(sub.as_deref(), Some("montar" | "desmontar" | "marcar" | "desmarcar")) {
         return vec!["&cPrecisa de alguem a menos de 64 blocos do spawn (os chunks carregados).".into()];
     }

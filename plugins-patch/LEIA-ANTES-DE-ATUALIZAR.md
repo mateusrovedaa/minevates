@@ -232,7 +232,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `clans-0.10.1-minevates.wasm`
   sha256 `882a2745862c7af1d26d81f649355de65f9ecc7a58e54aae6a4a643738c14313`
 - `eventos-minevates.wasm`
-  sha256 `31578b94f77ab05e2ec2c3553809e20a1fa81bf332a4b7d4426937ffab3d1551`
+  sha256 `09c80f66732e259b939cbe324e5fd44d56d85475decc1cfa7bd28cbc48ca13dd`
 - `graves-0.10.1-minevates.wasm`
   sha256 `1687af84ad9c8c395f298f950b8a5a43beec0f82b4555584754b36364d3f9e8d`
 - `login-0.10.1-minevates.wasm`

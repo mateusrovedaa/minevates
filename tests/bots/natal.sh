@@ -47,6 +47,7 @@ sleep 3
 c "kick Ana"
 sleep 2
 confere "sem ninguem perto nao desmonta" tem "evento natal desmontar" "Precisa de alguem"
+confere "fogos estouraram" grep -q "Summoned new Firework Rocket" server.log
 confere "fogos sem erro" nao grep -qiE "panicked|error" server.log
 rm -rf "${DADOS:?}"
 fim
