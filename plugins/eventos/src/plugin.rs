@@ -53,6 +53,17 @@ struct State {
     dormindo: Vec<String>,
     /// A regra de dormir ja foi posta neste boot.
     regra_dormir: bool,
+    natal: natal::NatalEstado,
+    /// A decoracao ja foi conferida neste boot (com alguem perto do spawn).
+    natal_ok: bool,
+    /// Ultimo segundo tratado da virada, ultimo `weather clear`, fim do show de teste.
+    natal_seg: u64,
+    natal_sol: u64,
+    natal_show_ate: u64,
+    natal_salvar: bool,
+    /// Desde quando ha alguem perto do spawn (0 = ninguem); ultima conferencia dos bonecos.
+    natal_perto: u64,
+    natal_golem: u64,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -598,6 +609,7 @@ fn on_tick(server: Server) {
             c::save_json("pulso.json", &agora);
         }
         dormir(st, &server, &mut ef);
+        natal_tick(st, &server, agora, &mut ef);
         if let Some(a) = &st.estado.atual {
             if agora >= a.fim || a.vencedor.is_some() {
                 terminar(st, &server, true, &mut ef);
@@ -616,6 +628,10 @@ fn on_tick(server: Server) {
         if st.salvar {
             st.salvar = false;
             c::save_json("estado.json", &st.estado);
+        }
+        if st.natal_salvar {
+            st.natal_salvar = false;
+            c::save_json("natal.json", &st.natal);
         }
         (ef, std::mem::take(&mut st.estado.pagar))
     };
@@ -717,13 +733,25 @@ fn achou_bau(p: &Player, x: i32, y: i32, z: i32) -> bool {
 
 struct OnInteract;
 impl EventHandler<PlayerInteractEvent> for OnInteract {
-    fn handle(&self, _server: Server, mut e: Data<PlayerInteractEvent>) -> Data<PlayerInteractEvent> {
+    fn handle(&self, server: Server, mut e: Data<PlayerInteractEvent>) -> Data<PlayerInteractEvent> {
         if e.cancelled || !matches!(e.action, InteractAction::RightClickBlock) || c::awaiting_login(&e.player) {
             return e;
         }
         if let Some(b) = e.clicked_pos.as_ref()
-            && achou_bau(&e.player, b.x, b.y, b.z)
+            && (achou_bau(&e.player, b.x, b.y, b.z) || presente(&server, &e.player, [b.x, b.y, b.z]))
         {
+            e.cancelled = true;
+        }
+        e
+    }
+}
+
+/// O bau perdido e os presentes nao quebram; quebrar o bau conta como acha-lo.
+struct OnBreakGuarda;
+impl EventHandler<BlockBreakEvent> for OnBreakGuarda {
+    fn handle(&self, _server: Server, mut e: Data<BlockBreakEvent>) -> Data<BlockBreakEvent> {
+        let Some(p) = &e.player else { return e };
+        if !e.cancelled && (achou_bau(p, e.block_pos.x, e.block_pos.y, e.block_pos.z) || e_presente([e.block_pos.x, e.block_pos.y, e.block_pos.z])) {
             e.cancelled = true;
         }
         e
@@ -732,15 +760,12 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
 
 struct OnBreak;
 impl EventHandler<BlockBreakEvent> for OnBreak {
-    fn handle(&self, _server: Server, mut e: Data<BlockBreakEvent>) -> Data<BlockBreakEvent> {
+    fn handle(&self, _server: Server, e: Data<BlockBreakEvent>) -> Data<BlockBreakEvent> {
         let Some(p) = &e.player else { return e };
         if e.cancelled {
             return e;
         }
-        if achou_bau(p, e.block_pos.x, e.block_pos.y, e.block_pos.z) {
-            e.cancelled = true;
-            return e;
-        }
+
         let Some(m) = minerio(&e.block) else { return e };
         let onde = lugar(&p.get_world().get_dimension(), e.block_pos.x, e.block_pos.y, e.block_pos.z);
         let sobrevivencia = matches!(p.get_gamemode(), GameMode::Survival);
@@ -885,6 +910,7 @@ fn ajuda_admin() -> Vec<String> {
         "&e/evento discord &7- manda uma mensagem de teste ao webhook".into(),
         "&e/evento discord admin &7- teste no canal da administracao".into(),
         "&e/evento recarregar &7- le config.toml e agenda.toml de novo".into(),
+        "&e/evento natal montar|desmontar|marcar|desmarcar|fogos|mapa &7- temporada de Natal".into(),
         format!("&7Tipos: {}", Tipo::TODOS.map(Tipo::id).join(", ")),
     ]
 }
@@ -901,6 +927,7 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, w: &[String], ef
     match sub.as_deref() {
         None | Some("info" | "agenda") => info(st, jogador.as_deref()),
         Some("entregar") => entregar(st, sender),
+        Some("natal") => natal_cmd(st, server, sender, &w[1..], admin, ef),
         Some(_) if !admin => info(st, jogador.as_deref()),
         Some(s @ ("iniciar" | "testar")) => {
             if let Some(a) = &st.estado.atual {
@@ -955,6 +982,7 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, w: &[String], ef
         }
         Some("recarregar") => {
             st.cfg = c::load_config("config.toml");
+            st.natal_ok = false;
             st.agenda = carregar_agenda();
             vec![format!("&aRecarregado: {} entradas na agenda.", st.agenda.evento.len())]
         }
@@ -1061,6 +1089,14 @@ impl Plugin for Eventos {
             salvar: false,
             dormindo: vec![],
             regra_dormir: false,
+            natal: c::load_json("natal.json").unwrap_or_default(),
+            natal_ok: false,
+            natal_seg: 0,
+            natal_sol: 0,
+            natal_show_ate: 0,
+            natal_salvar: false,
+            natal_perto: 0,
+            natal_golem: 0,
             cfg,
         };
         // Ligando: nada de relampago logo de cara (um proximo salvo que ainda nao venceu vale)
@@ -1083,8 +1119,12 @@ impl Plugin for Eventos {
         context.register_command(cmd, "eventos:usar");
         context.register_event_handler(OnChat, EventPriority::Lowest, false)?;
         context.register_event_handler(OnBreak, EventPriority::Lowest, false)?;
+        // MINEVATES PATCH: bloqueantes, senao o cancelamento e ignorado (o bau perdido e os
+        // presentes abriam e quebravam). O OnBreak fica sem bloquear: ele ve o resultado final
+        // (um minerio num terreno alheio, barrado pelo Claims, nao conta).
+        context.register_event_handler(OnBreakGuarda, EventPriority::Lowest, true)?;
         context.register_event_handler(OnPlace, EventPriority::Lowest, false)?;
-        context.register_event_handler(OnInteract, EventPriority::Lowest, false)?;
+        context.register_event_handler(OnInteract, EventPriority::Lowest, true)?;
         context.schedule_repeating_task(20, 20, on_tick);
         c::mark_running(VERSION);
         Ok(())
@@ -1121,6 +1161,348 @@ impl Plugin for Eventos {
         }
         c::mark_stopped();
         Ok(())
+    }
+}
+
+// ---- temporada de Natal e Ano Novo ----------------------------------------------------------
+
+use pumpkin_plugin_api::common::BlockPos;
+use pumpkin_plugin_api::world::World;
+use pumpkin_plugin_api::wit::pumpkin::plugin::sounds::SoundCategory;
+
+const PARTICULAS_FOGOS: [&str; 8] = ["firework", "totem_of_undying", "flame", "soul_fire_flame", "glow", "end_rod", "electric_spark", "wax_on"];
+
+fn bloco_em(w: &World, [x, y, z]: [i32; 3]) -> String {
+    w.get_block(BlockPos { x, y, z }).name
+}
+
+fn e_ar(nome: &str) -> bool {
+    nome.ends_with("air")
+}
+
+fn perto(p: &Player, [x, _, z]: [i32; 3], raio: f64) -> bool {
+    let (px, _, pz) = p.get_position();
+    (px - f64::from(x)).powi(2) + (pz - f64::from(z)).powi(2) <= raio * raio
+}
+
+/// Coloca o bloco se ali e ar (nunca por cima do que alguem construiu) e anota para tirar depois.
+fn colocar(st: &mut State, w: &World, pos: [i32; 3], bloco: &str, ef: &mut Vec<Efeito>) {
+    let k = natal::chave(pos);
+    if st.natal.colocados.contains_key(&k) || !e_ar(&bloco_em(w, pos)) {
+        return;
+    }
+    let [x, y, z] = pos;
+    ef.push(Efeito::Console(format!("execute in {OVERWORLD} run setblock {x} {y} {z} {bloco}")));
+    st.natal.colocados.insert(k, natal::sem_estado(bloco).to_owned());
+    st.natal_salvar = true;
+}
+
+fn montar(st: &mut State, w: &World, ef: &mut Vec<Efeito>) {
+    let cfg = st.cfg.natal.clone();
+    for base in &cfg.arvores {
+        for (pos, b) in natal::pinheiro(*base) {
+            colocar(st, w, pos, b, ef);
+        }
+    }
+    for (i, pos) in cfg.presentes.iter().enumerate() {
+        colocar(st, w, *pos, natal::caixa(i), ef);
+    }
+    // Neve no chao dos cantinhos: uma camada onde ha ar em cima de algo firme
+    for [x, y, z, r] in &cfg.neve {
+        for dx in -r..=*r {
+            for dz in -r..=*r {
+                let pos = [x + dx, *y, z + dz];
+                if dx * dx + dz * dz > r * r {
+                    continue;
+                }
+                // So a ceu aberto (nada de neve dentro de casa): o topo da coluna e o chao
+                let topo = w.get_top_block_y(pos[0], pos[2]);
+                let chao = if e_ar(&bloco_em(w, [pos[0], topo, pos[2]])) { topo - 1 } else { topo };
+                let baixo = bloco_em(w, [pos[0], y - 1, pos[2]]);
+                if chao == y - 1 && !e_ar(&baixo) && !baixo.contains("leaves") && !baixo.contains("water") && !baixo.contains("snow") {
+                    colocar(st, w, pos, "minecraft:snow[layers=1]", ef);
+                }
+            }
+        }
+    }
+    for g in &cfg.golems {
+        if !st.natal.golems.contains(g) {
+            st.natal.golems.push(*g);
+            st.natal_salvar = true;
+        }
+    }
+    golems(st, ef);
+}
+
+/// Poe cada boneco de neve que falta (o que ja esta ali fica): roda ao montar e a cada 5 min,
+/// porque um boneco invocado antes de o chunk terminar de carregar se perde.
+fn golems(st: &State, ef: &mut Vec<Efeito>) {
+    let nome = st.cfg.natal.golem_nome.replace(['"', '\\'], "");
+    for [x, y, z] in &st.natal.golems {
+        ef.push(Efeito::Console(format!(
+            "execute in {OVERWORLD} positioned {x}.5 {y}.125 {z}.5 unless entity @e[type=minecraft:snow_golem,distance=..1.5] run summon minecraft:snow_golem ~ ~ ~ {{CustomName:\"{nome}\",NoAI:1b,PersistenceRequired:1b,Invulnerable:1b}}"
+        )));
+    }
+}
+
+/// Tira so o que ainda e o bloco que o plugin pos (o que alguem trocou fica).
+fn desmontar(st: &mut State, w: &World, ef: &mut Vec<Efeito>) {
+    for (k, b) in std::mem::take(&mut st.natal.colocados) {
+        let v: Vec<i32> = k.split(' ').filter_map(|n| n.parse().ok()).collect();
+        let [x, y, z] = v[..] else { continue };
+        // o nome vem com ou sem `minecraft:`, conforme o caminho
+        if names::bare(natal::sem_estado(&bloco_em(w, [x, y, z]))) == names::bare(&b) {
+            ef.push(Efeito::Console(format!("execute in {OVERWORLD} run setblock {x} {y} {z} minecraft:air")));
+        }
+    }
+    for [x, y, z] in std::mem::take(&mut st.natal.golems) {
+        ef.push(Efeito::Console(format!("execute in {OVERWORLD} positioned {x}.5 {y} {z}.5 run kill @e[type=minecraft:snow_golem,distance=..1.5]")));
+        // as bolas de neve que ele solta
+        ef.push(Efeito::Console(format!("execute in {OVERWORLD} positioned {x}.5 {y} {z}.5 run kill @e[type=minecraft:item,distance=..3]")));
+    }
+    st.natal_salvar = true;
+}
+
+/// Um segundo de fogos sobre o spawn. Particulas e sons pela API (pelo console, cada um seria
+/// uma linha no log); so o foguete, que sobe e da o rastro, e um comando.
+fn fogos(st: &mut State, w: &World, ef: &mut Vec<Efeito>) {
+    let [fx, fy, fz] = st.cfg.natal.fogos;
+    for i in 0..3 {
+        let x = f64::from(fx) + st.rng.entre(0, 24) as f64 - 12.0;
+        let z = f64::from(fz) + st.rng.entre(0, 24) as f64 - 12.0;
+        let y = f64::from(fy) + 20.0 + st.rng.entre(0, 10) as f64;
+        let cor = st.rng.um_de(&PARTICULAS_FOGOS).copied().unwrap_or("firework");
+        if i == 0 {
+            ef.push(Efeito::Console(format!("execute in {OVERWORLD} run summon minecraft:firework_rocket {x} {} {z}", fy + 1)));
+        }
+        if let Some(p) = c::particles::particle(cor) {
+            w.spawn_particle(p, (x, y, z), (0.3, 0.3, 0.3), 0.35, 150);
+        }
+        if let Some(p) = c::particles::particle("firework") {
+            w.spawn_particle(p, (x, y, z), (0.2, 0.2, 0.2), 0.15, 60);
+        }
+        w.play_custom_sound("minecraft:entity.firework_rocket.large_blast", SoundCategory::Ambient, (x, y, z), 6.0, 1.0);
+    }
+}
+
+fn natal_tick(st: &mut State, server: &Server, agora: u64, ef: &mut Vec<Efeito>) {
+    if !st.cfg.natal.ligado && !st.natal.montado() {
+        return;
+    }
+    let dia = dia_local(agora, st.cfg.fuso_horas);
+    let temporada = st.cfg.natal.na_temporada(dia);
+    let Some(w) = c::game::world_named(server, OVERWORLD) else { return };
+    let aqui: Vec<Player> = online(server).into_iter().filter(|p| p.get_world().get_dimension() == OVERWORLD).collect();
+    let centro = st.cfg.natal.fogos;
+    // Montar e desmontar so com alguem perto do spawn ha 5 s: os chunks ja carregaram
+    if !aqui.iter().any(|p| perto(p, centro, 64.0)) {
+        st.natal_perto = 0;
+    } else if st.natal_perto == 0 {
+        st.natal_perto = agora;
+    } else if agora >= st.natal_perto + 5 {
+        if temporada && !st.natal_ok {
+            montar(st, &w, ef);
+            st.natal_ok = true;
+            st.natal_golem = agora;
+        } else if temporada && agora >= st.natal_golem + 300 {
+            st.natal_golem = agora;
+            golems(st, ef);
+        } else if !temporada && st.natal.montado() {
+            desmontar(st, &w, ef);
+            c::log_info("eventos: fim da temporada de Natal, decoracao retirada");
+        }
+    }
+    if !temporada {
+        return;
+    }
+    if st.cfg.natal.sol && agora >= st.natal_sol + 600 {
+        st.natal_sol = agora;
+        ef.push(Efeito::Console(format!("execute in {OVERWORLD} run weather clear 15000")));
+    }
+    for [x, y, z, r] in st.cfg.natal.neve.clone() {
+        if aqui.iter().any(|p| perto(p, [x, y, z], 40.0))
+            && let Some(neve) = c::particles::particle("snowflake")
+        {
+            let r = f64::from(r);
+            w.spawn_particle(neve, (f64::from(x) + 0.5, f64::from(y) + 8.0, f64::from(z) + 0.5), (r, 3.0, r), 0.0, (r * r).clamp(8.0, 60.0) as i32);
+        }
+    }
+    // Saudacao, uma vez por dia por jogador, depois de montado (senao diria 0 presentes)
+    if st.natal_ok {
+        let hoje = format!("{dia} ");
+        st.natal.saudados.retain(|k| k.starts_with(&hoje));
+        let total = presentes_colocados(st);
+        for p in &aqui {
+            let nome = p.get_name();
+            if st.natal.saudados.insert(format!("{hoje}{nome}")) {
+                let achou = st.natal.achados.get(&nome).map_or(0, BTreeSet::len);
+                ef.push(Efeito::Para(nome, format!("&aBoas festas! Natal no Minevates! &7Tem &f{total} presentes &7escondidos no spawn (voce achou &f{achou}&7). &e/evento natal")));
+                st.natal_salvar = true;
+            }
+        }
+    }
+    if agora == st.natal_seg {
+        return;
+    }
+    st.natal_seg = agora;
+    match natal::virada(agora, st.cfg.fuso_horas) {
+        Some(natal::Virada::Contagem(n)) => ef.push(Efeito::Console(format!("title @a title {{\"text\":\"{n}\",\"color\":\"gold\",\"bold\":true}}"))),
+        Some(natal::Virada::Fogos { chave, texto }) => {
+            if st.natal.anunciados.insert(chave.clone()) {
+                st.natal_salvar = true;
+                let (titulo, cor) = if chave.starts_with("ano") { ("Feliz Ano Novo!", "gold") } else { ("Feliz Natal!", "red") };
+                ef.push(Efeito::Console(format!("title @a title {{\"text\":\"{titulo}\",\"color\":\"{cor}\",\"bold\":true}}")));
+                ef.push(Efeito::Todos(texto.to_owned()));
+                discord(st, &sem_cor(texto));
+            }
+            fogos(st, &w, ef);
+        }
+        None if agora < st.natal_show_ate => fogos(st, &w, ef),
+        None => {}
+    }
+}
+
+fn presentes_colocados(st: &State) -> usize {
+    st.cfg.natal.presentes.iter().filter(|p| st.natal.colocados.contains_key(&natal::chave(**p))).count()
+}
+
+/// O bloco e um presente posto pelo plugin?
+fn e_presente(pos: [i32; 3]) -> bool {
+    let Some(g) = try_lock() else { return false };
+    g.as_ref().is_some_and(|st| st.cfg.natal.presentes.contains(&pos) && st.natal.colocados.contains_key(&natal::chave(pos)))
+}
+
+/// Clique num presente: um item por presente por jogador. Verdadeiro = era um presente.
+fn presente(server: &Server, p: &Player, pos: [i32; 3]) -> bool {
+    if p.get_world().get_dimension() != OVERWORLD || !e_presente(pos) {
+        return false;
+    }
+    let nome = p.get_name();
+    // Marca antes de dar: o clique chega uma vez por mao, e o segundo nao pode dar outro presente
+    let (item, total, achou) = {
+        let Some(mut g) = try_lock() else { return true };
+        let Some(st) = g.as_mut() else { return true };
+        if !st.natal.abrir(&nome, pos) {
+            drop(g);
+            c::action_bar(p, "&7Voce ja abriu este presente. Procure os outros!");
+            return true;
+        }
+        let itens = st.cfg.natal.presente_itens.clone();
+        let n = st.natal.achados.get(&nome).map_or(0, BTreeSet::len);
+        (st.rng.um_de(&itens).cloned(), presentes_colocados(st), n)
+    };
+    let Some(item) = item else { return true };
+    let stack = c::game::button(&format!("minecraft:{}", item.item), &format!("&f{}", item.nome), &["&7Presente de Natal do Minevates".into()]);
+    stack.set_count(item.quantidade.clamp(1, 64) as u8);
+    let dado = c::game::give_stack(p, stack);
+    if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
+        if !dado && let Some(s) = st.natal.achados.get_mut(&nome) {
+            s.remove(&natal::chave(pos));
+        }
+        st.natal_salvar = true;
+    }
+    if !dado {
+        c::action_bar(p, "&cInventario cheio: libere um espaco e abra de novo.");
+        return true;
+    }
+    let todos = achou == total;
+    c::tell(p, &format!("{P}&aPresente! &f{} {} &7({achou}/{total})", item.quantidade, item.nome));
+    if todos {
+        for o in online(server) {
+            c::tell(&o, &format!("{P}&6{nome} &eachou todos os {total} presentes de Natal do spawn!"));
+        }
+    }
+    true
+}
+
+fn natal_cmd(st: &mut State, server: &Server, sender: &CommandSender, w: &[String], admin: bool, ef: &mut Vec<Efeito>) -> Vec<String> {
+    let sub = w.first().map(|s| s.to_lowercase());
+    if !admin || sub.is_none() {
+        let dia = dia_local(c::now_secs(), st.cfg.fuso_horas);
+        if !st.cfg.natal.na_temporada(dia) {
+            return vec!["&7A temporada de Natal nao esta rolando agora.".into()];
+        }
+        let total = presentes_colocados(st);
+        let mut v = vec![format!("&aNatal no Minevates! &7Tem &f{total} presentes &7escondidos no spawn; cada um da um presente para cada jogador.")];
+        if let Some(n) = c::sender_player(sender).map(|p| p.get_name()) {
+            v.push(format!("&7Voce achou &f{}&7 de {total}.", st.natal.achados.get(&n).map_or(0, BTreeSet::len)));
+        }
+        for (i, (n, q)) in st.natal.placar(5).iter().enumerate() {
+            v.push(format!("&e{}o &f{n} &7({q})", i + 1));
+        }
+        return v;
+    }
+    let Some(mundo) = c::game::world_named(server, OVERWORLD) else { return vec!["&cSem o mundo normal.".into()] };
+    // Sem ninguem perto, os chunks do spawn podem estar descarregados: os blocos parecem ar e a
+    // decoracao seria esquecida sem sair do mapa
+    let centro = st.cfg.natal.fogos;
+    let carregado = online(server).iter().any(|p| p.get_world().get_dimension() == OVERWORLD && perto(p, centro, 64.0));
+    if !carregado && matches!(sub.as_deref(), Some("montar" | "desmontar" | "marcar" | "desmarcar")) {
+        return vec!["&cPrecisa de alguem a menos de 64 blocos do spawn (os chunks carregados).".into()];
+    }
+    match sub.as_deref() {
+        Some("montar") => {
+            montar(st, &mundo, ef);
+            st.natal_ok = true;
+            vec![format!("&aMontado: {} blocos, {} bonecos de neve.", st.natal.colocados.len(), st.natal.golems.len())]
+        }
+        Some("desmontar") => {
+            desmontar(st, &mundo, ef);
+            // Na temporada, volta a montar so com /evento natal montar
+            st.natal_ok = true;
+            vec!["&aDecoracao retirada.".into()]
+        }
+        Some("fogos") => {
+            st.natal_show_ate = c::now_secs() + 10;
+            vec!["&aShow de fogos de teste por 10 s.".into()]
+        }
+        Some("marcar" | "desmarcar") => {
+            let Some(p) = c::sender_player(sender) else { return vec!["&cUse dentro do jogo.".into()] };
+            let (x, y, z) = p.get_position();
+            let aqui = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
+            let n = &mut st.cfg.natal;
+            let msg = if sub.as_deref() == Some("desmarcar") {
+                let longe = |q: &[i32; 3]| (q[0] - aqui[0]).abs() > 3 || (q[2] - aqui[2]).abs() > 3 || (q[1] - aqui[1]).abs() > 3;
+                let antes = n.arvores.len() + n.presentes.len() + n.neve.len() + n.golems.len();
+                n.arvores.retain(|q| longe(q));
+                n.presentes.retain(|q| longe(q));
+                n.golems.retain(|q| longe(q));
+                n.neve.retain(|q| longe(&[q[0], q[1], q[2]]));
+                let tirados = antes - (n.arvores.len() + n.presentes.len() + n.neve.len() + n.golems.len());
+                format!("&a{tirados} ponto(s) tirado(s) daqui (ate 3 blocos).")
+            } else {
+                match w.get(1).map(|s| s.to_lowercase()).as_deref() {
+                    Some("arvore") => n.arvores.push(aqui),
+                    Some("presente") => n.presentes.push(aqui),
+                    Some("golem") => n.golems.push(aqui),
+                    Some("fogos") => n.fogos = aqui,
+                    Some("neve") => n.neve.push([aqui[0], aqui[1], aqui[2], w.get(2).and_then(|r| r.parse().ok()).unwrap_or(4).clamp(1, 8)]),
+                    _ => return vec!["&e/evento natal marcar <arvore|presente|golem|neve [raio]|fogos> &7- no lugar onde voce esta".into()],
+                }
+                format!("&aMarcado em {} {} {}.", aqui[0], aqui[1], aqui[2])
+            };
+            c::save_config("config.toml", &st.cfg);
+            // Desmonta tudo e monta de novo com a lista nova
+            desmontar(st, &mundo, ef);
+            st.natal_ok = false;
+            vec![msg]
+        }
+        Some("mapa") => {
+            let r: i32 = w.get(1).and_then(|s| s.parse().ok()).unwrap_or(40).clamp(5, 100);
+            let [cx, _, cz] = st.cfg.natal.fogos;
+            let mut txt = String::new();
+            for x in cx - r..=cx + r {
+                for z in cz - r..=cz + r {
+                    let topo = mundo.get_top_block_y(x, z);
+                    let b = bloco_em(&mundo, [x, topo, z]);
+                    let (y, b) = if e_ar(&b) { (topo - 1, bloco_em(&mundo, [x, topo - 1, z])) } else { (topo, b) };
+                    txt.push_str(&format!("{x} {z} {y} {}\n", b.trim_start_matches("minecraft:")));
+                }
+            }
+            let _ = std::fs::write(c::data_path("natal-mapa.txt"), txt);
+            vec![format!("&aMapa do topo ({}x{}) em plugins/data/eventos/natal-mapa.txt", 2 * r + 1, 2 * r + 1)]
+        }
+        _ => vec!["&e/evento natal montar|desmontar|fogos|mapa [raio] &7e &e/evento natal marcar|desmarcar ...".into()],
     }
 }
 

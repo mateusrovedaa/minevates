@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[path = "../../common/src/names.rs"]
 pub mod names;
+pub mod natal;
 
 // ---- tipos de evento -----------------------------------------------------------------------
 
@@ -162,6 +163,8 @@ pub struct Config {
     /// Porcentagem dos jogadores do mundo normal que precisa dormir para a noite passar
     /// (o plugin poe na regra `players_sleeping_percentage` ao ligar). 100 = todos.
     pub dormir_porcentagem: u32,
+    /// Temporada de Natal e Ano Novo (decoracao do spawn, presentes, fogos da virada).
+    pub natal: natal::NatalCfg,
 }
 
 impl Default for Config {
@@ -214,6 +217,7 @@ impl Default for Config {
                 ("experience_bottle", 16, "frascos de experiencia"),
             ]),
             dormir_porcentagem: 30,
+            natal: natal::NatalCfg::default(),
         }
     }
 }

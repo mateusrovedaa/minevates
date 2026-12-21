@@ -187,6 +187,11 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   (`discord-webhook`), só no painel: é segredo. Precisa de `fs.read.data`,
   `fs.write.data`, `http.outbound` e `network.dns` no `pumpkin.toml`. Instalado
   em 11/12/2026 com `relampago-ligado = false` (só testes).
+  Temporada de Natal e Ano Novo (`[natal]` no `config.toml`, de 23/12 a 1/1): pinheiros,
+  presentes e neve no spawn, bonecos de neve, fogos na virada; tudo sai sozinho no fim.
+  Desenho em `docs/eventos.md`. Os cliques e as quebras do baú perdido e dos presentes
+  passaram a ser tratados na hora (antes o cancelamento era ignorado e o baú abria e
+  quebrava).
   Clan pacífico (issue #103): `/clan pacifico confirmar`, só o líder, de graça;
   trava o PvP em desligado, tira o clan da guerra (a taxa volta ao caixa) e só
   pode ser desfeito `pacifico-dias` (7) depois. O `claims` pergunta ao `clans`
@@ -227,7 +232,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `clans-0.10.1-minevates.wasm`
   sha256 `882a2745862c7af1d26d81f649355de65f9ecc7a58e54aae6a4a643738c14313`
 - `eventos-minevates.wasm`
-  sha256 `5d7d66be7e51a00c11f9458c76043e1335f0777c3794392b8af90707812a15f9`
+  sha256 `31578b94f77ab05e2ec2c3553809e20a1fa81bf332a4b7d4426937ffab3d1551`
 - `graves-0.10.1-minevates.wasm`
   sha256 `1687af84ad9c8c395f298f950b8a5a43beec0f82b4555584754b36364d3f9e8d`
 - `login-0.10.1-minevates.wasm`

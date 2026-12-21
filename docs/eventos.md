@@ -139,6 +139,29 @@ dia = "sabado"
 hora = "19:00"
 ```
 
+## Temporada de Natal e Ano Novo
+
+Liga sozinha entre `inicio` e `fim` (`[natal]` no `config.toml`, padrão de 23/12 a 1/1) e
+desliga sozinha depois, tirando tudo do spawn. É um Natal de verão: tempo aberto (sem
+chuva) e, para lembrar o Natal do hemisfério norte, neve só em alguns cantinhos.
+
+- Pinheiros enfeitados, presentes (caixas coloridas) e neve no chão, só onde havia ar: o
+  plugin nunca cobre o que alguém construiu, e guarda o que pôs (`natal.json`) para tirar no
+  fim só o que ainda é dele. Monta e desmonta com alguém a menos de 64 blocos do spawn há 5 s,
+  para os chunks estarem carregados.
+- Cada presente dá um item com nome daqui (Panetone, Peru da ceia, Rabanada, Uvas da virada...)
+  uma vez para cada jogador. Só itens, nada de pilas (princípio 4). A caixa não abre nem
+  quebra. `/evento natal` mostra quantos você achou e o placar.
+- Bonecos de neve parados, com nome, invulneráveis. A cada 5 minutos o plugin põe de volta o que
+  faltar (um boneco invocado antes de o chunk carregar se perde).
+- Neve caindo (partículas) nos cantinhos, só com alguém a até 40 blocos.
+- Virada: contagem de 10 s na tela em 31/12 e, no primeiro minuto de 25/12 e de 1/1, título,
+  aviso no chat e no Discord e um minuto de fogos sobre a fonte do spawn.
+- Admin: `/evento natal montar|desmontar|fogos|mapa [raio]` e `/evento natal marcar
+  <arvore|presente|golem|neve [raio]|fogos>` / `desmarcar` no lugar onde está (grava o
+  `config.toml` e remonta). `mapa` grava em `natal-mapa.txt` o bloco do topo de cada coluna em
+  volta do spawn, para escolher os lugares.
+
 ## Testes
 
 - Testes de unidade (cargo test) para o que é lógica pura: sorteador, agenda e fuso, cálculo de vencedores, charadas.
