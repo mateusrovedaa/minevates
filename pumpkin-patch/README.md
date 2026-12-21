@@ -332,6 +332,14 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0076 (issue #116) o TAB mostra todos os jogadores do servidor, em qualquer mundo, como no jogo
+oficial. Ao trocar de mundo (portal, `/tp` para outra dimensão, renascer em outra dimensão), o
+Pumpkin tirava o jogador do TAB de quem ficou no mundo de origem, e quem entrava no servidor só
+recebia no TAB os jogadores do mesmo mundo. Agora o jogador só sai do TAB ao sair do servidor, para
+os jogadores de todos os mundos; quem entra recebe e é recebido por todos; e as mudanças no TAB
+(modo de jogo, ping, nome, ordem, visível ou não) chegam a todos os mundos. Teste:
+`tests/bots/tab-dimensoes.sh`.
+
 0074 (issue #95) a vigia registra na partida a memória, a troca e os sistemas de arquivos da
 máquina: `[vigia] maquina:` (MemTotal, MemAvailable, SwapTotal, SwapFree, limite de memória
 travada) e `[vigia] discos:` (o sistema de arquivos da pasta do servidor e cada `tmpfs` com o
