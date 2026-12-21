@@ -130,6 +130,11 @@ impl Table {
         self.names.iter().enumerate().filter(|(_, n)| wanted.contains(&n.to_ascii_lowercase())).map(|(i, _)| i as u32).collect()
     }
 
+    /// The names not on disk yet, one per line.
+    fn pending(&self) -> String {
+        self.names[self.flushed..].iter().map(|name| format!("{name}\n")).collect()
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         if self.flushed == self.names.len() {
             return Ok(());
@@ -141,8 +146,9 @@ impl Table {
         }
         let mut f = OpenOptions::new().create(true).append(true).open(&self.path)?;
         f.write_all(text.as_bytes())?;
-        // Block records written next refer to these lines
-        let _ = f.sync_data();
+        // No fsync: it waits for the disk itself, and the host's backup holds the disk for seconds
+        // every 4 hours while this plugin holds the lock every plugin shares (issue #95). Only a
+        // crash of the whole machine can now lose these lines before the records that use them.
         self.flushed = self.names.len();
         Ok(())
     }
@@ -176,6 +182,11 @@ pub struct Store {
     /// Records lost because the disk refused them.
     pub lost: u64,
     pub last_error: Option<String>,
+    /// MINEVATES PATCH (issue #95): our Pumpkin's queue folder in memory. Appends go there as
+    /// `.lote` files and the server writes them to disk, so a stalled disk never holds this plugin
+    /// (nor the lock all plugins share). A lookup sees them once the server wrote them (2 s).
+    fila: Option<PathBuf>,
+    lotes: u64,
 }
 
 impl Store {
@@ -195,7 +206,15 @@ impl Store {
             written_text: 0,
             lost: 0,
             last_error: None,
+            fila: None,
+            lotes: 0,
         }
+    }
+
+    /// Appends through the server's queue folder `fila` instead of writing the disk.
+    pub fn with_queue(mut self, fila: PathBuf) -> Store {
+        self.fila = Some(fila);
+        self
     }
 
     /// Remember a block change. `world` is a world key; `old` and `new` are state strings.
@@ -258,6 +277,9 @@ impl Store {
     /// Write everything that waits. Tables go first: a record must never reach the disk before the
     /// names it points at. A file that cannot be written keeps its tail for the next try.
     pub fn flush(&mut self) -> io::Result<()> {
+        if let Some(fila) = self.fila.clone() {
+            return self.flush_to_queue(&fila).inspect_err(|e| self.failed(e));
+        }
         let mut first_error = None;
         let mut note = |e: io::Error| {
             if first_error.is_none() {
@@ -298,18 +320,67 @@ impl Store {
         match first_error {
             None => Ok(()),
             Some(e) => {
-                self.last_error = Some(e.to_string());
-                if self.buffered > MAX_BUFFERED {
-                    // A full or broken disk must not eat the server's memory
-                    self.lost += self.buffered as u64;
-                    self.blocks.clear();
-                    self.nbt.clear();
-                    self.text.clear();
-                    self.buffered = 0;
-                }
+                self.failed(&e);
                 Err(e)
             }
         }
+    }
+
+    fn failed(&mut self, e: &io::Error) {
+        self.last_error = Some(e.to_string());
+        if self.buffered > MAX_BUFFERED {
+            // A full or broken disk must not eat the server's memory
+            self.lost += self.buffered as u64;
+            self.blocks.clear();
+            self.nbt.clear();
+            self.text.clear();
+            self.buffered = 0;
+        }
+    }
+
+    /// Everything that waits as one `.lote` in `fila`, in the order `flush` writes it (tables
+    /// first). Entry: `u16` path length, path inside the data folder, `u32` length, the bytes.
+    fn flush_to_queue(&mut self, fila: &Path) -> io::Result<()> {
+        let mut lote = Vec::new();
+        let mut entry = |path: &Path, bytes: &[u8]| {
+            if bytes.is_empty() {
+                return;
+            }
+            let rel = path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned();
+            lote.extend_from_slice(&(rel.len() as u16).to_le_bytes());
+            lote.extend_from_slice(rel.as_bytes());
+            lote.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            lote.extend_from_slice(bytes);
+        };
+        entry(&self.users.path, self.users.pending().as_bytes());
+        entry(&self.states.path, self.states.pending().as_bytes());
+        for (key, bytes) in &self.blocks {
+            entry(&self.block_path(key), bytes);
+        }
+        for (key, bytes) in &self.nbt {
+            entry(&self.nbt_path(key), bytes);
+        }
+        for (day, lines) in &self.text {
+            entry(&self.text_path(*day), lines.as_bytes());
+        }
+        if lote.is_empty() {
+            return Ok(());
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let name = format!("{nanos:020}-{:06}", self.lotes);
+        let tmp = fila.join(format!("{name}.tmp"));
+        fs::write(&tmp, &lote)?;
+        fs::rename(&tmp, fila.join(format!("{name}.lote")))?;
+        self.lotes += 1;
+        self.users.flushed = self.users.names.len();
+        self.states.flushed = self.states.names.len();
+        self.written_blocks += self.blocks.values().map(|b| (b.len() / REC) as u64).sum::<u64>();
+        self.written_text += self.text.values().map(|t| t.matches('\n').count() as u64).sum::<u64>();
+        self.blocks.clear();
+        self.nbt.clear();
+        self.text.clear();
+        self.buffered = 0;
+        Ok(())
     }
 
     /// World keys that have block files.
@@ -536,6 +607,45 @@ mod tests {
         assert_eq!(parse_region("r.0.c1"), None);
         assert_eq!(parse_region("x.0.0.c1"), None);
         assert_eq!(parse_region("r.0.0.c1.tmp"), None);
+    }
+
+    /// The queue gives the same files as writing the disk, once its `.lote`s are appended in
+    /// name order (as the server does).
+    #[test]
+    fn queue_writes_what_the_disk_would() {
+        let (direct, queued, fila) = (TestDir::new("q-direct"), TestDir::new("q-queued"), TestDir::new("q-fila"));
+        let mut a = Store::open(&direct.0);
+        let mut b = Store::open(&queued.0).with_queue(fila.0.clone());
+        for round in 0..2u32 {
+            for s in [&mut a, &mut b] {
+                s.log_block("overworld", T0 + round, "Alice", (5, 64, 600), Action::Break, "stone", "air");
+                s.log_nbt("overworld", T0 + round, (5, 64, 600), b"chest");
+                s.log_text(&TextRec { time: T0 + round, action: Action::Chat, user: "Alice".into(), world: "overworld".into(), x: 0, y: 0, z: 0, amount: 0, text: format!("oi {round}") });
+                s.flush().unwrap();
+            }
+        }
+        let mut lotes: Vec<_> = fs::read_dir(&fila.0).unwrap().map(|e| e.unwrap().path()).collect();
+        lotes.sort();
+        assert_eq!(lotes.len(), 2);
+        for lote in lotes {
+            let bytes = fs::read(lote).unwrap();
+            let mut at = 0;
+            while at < bytes.len() {
+                let n = u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize;
+                let rel = std::str::from_utf8(&bytes[at + 2..at + 2 + n]).unwrap();
+                let m = u32::from_le_bytes(bytes[at + 2 + n..at + 6 + n].try_into().unwrap()) as usize;
+                let path = queued.0.join(rel);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                OpenOptions::new().create(true).append(true).open(&path).unwrap().write_all(&bytes[at + 6 + n..at + 6 + n + m]).unwrap();
+                at += 6 + n + m;
+            }
+        }
+        let key = FileKey { world: "overworld".into(), day: day_of(T0), rx: 0, rz: 1 };
+        for path in ["users.tbl".into(), "states.tbl".into(), a.block_path(&key), a.nbt_path(&key), a.text_path(day_of(T0))] {
+            let rel = path.strip_prefix(&direct.0).unwrap_or(&path).to_path_buf();
+            assert_eq!(fs::read(direct.0.join(&rel)).unwrap(), fs::read(queued.0.join(&rel)).unwrap(), "{}", rel.display());
+        }
+        assert_eq!((b.buffered, b.written_blocks, b.written_text), (0, 2, 2));
     }
 
     #[test]

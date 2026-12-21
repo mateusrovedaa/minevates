@@ -6,7 +6,7 @@ login.wasm  b7f24373d9af45228ca431e8cf7890ce90913745a044272db6d213675e4370f7  mo
 perms.wasm  11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac  modificado (traduzido)
 skins.wasm  987ef39c9cce52cb014c00970de271435d86cdd25337982624293094eb5f3bee  modificado (traduzido)
 regions.wasm  6085403fcf4c76e8f9ab16c62d6c7d8c68feff8168e6cbaa3b20ead8473fa852  modificado (traduzido; explosão por mundo)
-blocklog.wasm  8ea2f5296251850404e7d407a8dcfd249ed4ae31afffbfc2a881226a5f30ba24  modificado (traduzido)
+blocklog.wasm  985cedb76f56957c33c26be8a3ba720b3a091989b59f3c88d9f8bc2cc06ef484  modificado (traduzido)
 claims.wasm  2bb29752aa4fc76aa2faf3e55579b2c1479463ec243ebdfc2df801ec61fababd  modificado (traduzido; explosão e pistão por mundo)
 scripts.wasm  d11b6fbdb65b8058a4efba43811547ab643129461fb6b98e6063ba1b59484960  oficial
 graves.wasm  1687af84ad9c8c395f298f950b8a5a43beec0f82b4555584754b36364d3f9e8d  modificado (traduzido)

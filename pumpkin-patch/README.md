@@ -305,6 +305,28 @@ Pumpkin sem o patch recebe `None` e faz como antes. Os plugins nativos leem `eve
 API v0.1 (a dos nossos plugins) responde; a v0.2 compila com o campo novo mas não responde.
 Teste: `tests/bots/explosao-mundo.sh`.
 
+0075 (issue #95) os dados dos plugins ficam em memória e uma thread do servidor os copia para o
+disco. Na partida, `plugins/data/<plugin>` é copiada para `/tmp/minevates-dados/<plugin>` (o
+`/tmp` do container é `tmpfs`, 100 MB no painel) e o plugin passa a ler e gravar lá. A cada 1 s e
+ao desligar, a thread `espelho` copia para o disco o que mudou na memória (arquivo temporário e
+depois renomeia) e para a memória o que mudou só no disco (o editor do painel continua valendo);
+mudou dos dois lados, vale a memória; apagar segue para o outro lado. Uma pasta acima de 16 MB
+(o blocklog) fica no disco, assim como as que passarem de 48 MB no total; esse plugin ganha uma
+segunda pasta, `fila`, em memória: grava ali arquivos `.lote` com o que acrescentar e a thread os
+acrescenta aos arquivos do disco, em ordem. Só a thread espera o disco, sem segurar a trava dos
+plugins. Desliga sem `tmpfs` em `/tmp`, fora do Linux ou com um arquivo `dados-no-disco` na pasta
+do servidor. Se o processo for morto à força, perde as gravações dos plugins do último segundo,
+ou todas desde o começo de uma travada do disco, se ela ainda durar; desligar normalmente espera
+a cópia final (que sai no console: `[espelho] copia final para o disco: 0 falha(s)`). O log avisa
+quando os dados passam de 30 s sem chegar ao disco (disco parado ou a thread morreu: outra thread
+vigia) e quando voltam, e quando a memória passa da metade. No laboratório, com o disco de logs, dados e mundo congelado 15 s
+(`dmsetup suspend`) e bots jogando: antes, o blocklog segurou a trava o congelamento inteiro, o
+chat parou 13 a 15 s e quem tentou entrar só entrou com o disco de volta; com o 0075, o chat
+parou no máximo 3 s, quem chegou entrou e se registrou durante o congelamento e nenhum plugin
+segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 250 ms). O
+mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
+(cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
+
 0074 (issue #95) a vigia registra na partida a memória, a troca e os sistemas de arquivos da
 máquina: `[vigia] maquina:` (MemTotal, MemAvailable, SwapTotal, SwapFree, limite de memória
 travada) e `[vigia] discos:` (o sistema de arquivos da pasta do servidor e cada `tmpfs` com o

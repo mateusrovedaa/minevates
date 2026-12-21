@@ -2474,6 +2474,8 @@ impl Plugin for BlockLog {
         let cfg = load_config();
         let log = cfg.log;
         let store = Store::open(&c::data_path(""));
+        // MINEVATES PATCH: our Pumpkin hands a plugin whose data stays on disk a queue in memory (issue #95)
+        let store = if std::path::Path::new("fila").is_dir() { store.with_queue("fila".into()) } else { store };
         *LIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Live {
             tick: 0,
             log: cfg.log,

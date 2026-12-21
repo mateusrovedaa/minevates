@@ -135,6 +135,14 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   O `/clan c` vira `/cc` antes de rodar. Só o `[G]` vai para o Discord; o blocklog guarda os outros como `[perto]` e `[clan TAG]`.
   `livres`, da arena, libera os canais durante a guerra. (`/s` é do `/tphere`.)
   Teste: `tests/bots/canais-chat.sh`.
+- `blocklog`: com o nosso Pumpkin (patch 0075), grava pela pasta `fila`, em memória, que o
+  servidor oferece a um plugin cujos dados ficam no disco: cada gravação vira um arquivo
+  `.lote` lá, e o servidor o acrescenta aos arquivos de `plugins/data/blocklog` em cerca de 1 s.
+  Assim o disco parado (o backup da hospedagem, a cada 4 horas) não segura o blocklog nem a
+  trava que todos os plugins dividem (issue #95). Uma consulta só vê o que o servidor já
+  gravou, então o que aconteceu no último segundo (ou enquanto o disco está parado) aparece um
+  pouco depois. Sem a pasta `fila` (Pumpkin sem o 0075), grava direto no disco como antes, agora
+  sem esperar o `fsync` da tabela de nomes.
 - `basics` e `clans`: se o `basics` não consegue gravar o saldo (disco cheio, sem permissão),
   recusa o `withdraw` de outros plugins com `"error": "could not save"` e volta o saldo em
   memória, e a falha aparece no log (issue #74). `deposit` e `set` continuam valendo em memória
@@ -206,7 +214,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `basics-0.10.1-minevates.wasm`
   sha256 `db2947d156adb214d11c008f54d812533781781a7c4e79e0a3b35d8b3142b057`
 - `blocklog-0.10.1-minevates.wasm`
-  sha256 `8ea2f5296251850404e7d407a8dcfd249ed4ae31afffbfc2a881226a5f30ba24`
+  sha256 `985cedb76f56957c33c26be8a3ba720b3a091989b59f3c88d9f8bc2cc06ef484`
 - `claims-0.10.1-minevates.wasm`
   sha256 `2bb29752aa4fc76aa2faf3e55579b2c1479463ec243ebdfc2df801ec61fababd`
 - `clans-0.10.1-minevates.wasm`
