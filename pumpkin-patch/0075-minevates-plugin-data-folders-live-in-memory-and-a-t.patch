@@ -1,4 +1,4 @@
-From 709f22a3069222f631120fc68d92a113ddb5a59d Mon Sep 17 00:00:00 2001
+From cd09af636ae8be5fe858cbfc7766b59d5b0655ee Mon Sep 17 00:00:00 2001
 From: Mateus Roveda <mateus@roveeb.com>
 Date: Mon, 21 Dec 2026 07:26:07 -0300
 Subject: [PATCH] minevates: plugin data folders live in memory and a thread
@@ -15,10 +15,10 @@ The log says when data has not reached the disk for over 30 s (a stalled disk, o
 Off without tmpfs at /tmp, outside Linux, or with a file named `dados-no-disco` in the server folder. A process killed hard loses the plugin writes of the last second, or all since a disk stall began if one is on.
 ---
  crates/pumpkin-core/src/plugin/api/context.rs |   3 +-
- crates/pumpkin-core/src/plugin/espelho.rs     | 527 ++++++++++++++++++
+ crates/pumpkin-core/src/plugin/espelho.rs     | 609 ++++++++++++++++++
  crates/pumpkin-core/src/plugin/mod.rs         |   3 +
  crates/pumpkin-wasm-host/src/runtime.rs       |   7 +
- 4 files changed, 539 insertions(+), 1 deletion(-)
+ 4 files changed, 621 insertions(+), 1 deletion(-)
  create mode 100644 crates/pumpkin-core/src/plugin/espelho.rs
 
 diff --git a/crates/pumpkin-core/src/plugin/api/context.rs b/crates/pumpkin-core/src/plugin/api/context.rs
@@ -37,10 +37,10 @@ index fd1c9e1de..0d87ef8bd 100644
      /// Asynchronously retrieves a player by their name.
 diff --git a/crates/pumpkin-core/src/plugin/espelho.rs b/crates/pumpkin-core/src/plugin/espelho.rs
 new file mode 100644
-index 000000000..b26648abe
+index 000000000..b68cedae7
 --- /dev/null
 +++ b/crates/pumpkin-core/src/plugin/espelho.rs
-@@ -0,0 +1,527 @@
+@@ -0,0 +1,609 @@
 +//! MINEVATES PATCH (issue #95): plugin data folders live in memory and a thread copies them to
 +//! disk.
 +//!
@@ -51,8 +51,9 @@ index 000000000..b26648abe
 +//! - At startup each folder is copied from disk to `/tmp/minevates-dados/<plugin>`. The disk is
 +//!   the truth there: what a killed process left in memory is dropped.
 +//! - Every second, and at exit, each file changed in memory is copied to disk (temporary file, then
-+//!   rename). A file changed only on disk (the panel's editor) is copied to memory. Changed on
-+//!   both sides: memory wins. A file deleted on one side is deleted on the other.
++//!   rename). A file changed only on disk (the panel's editor) is copied to memory, unless the
++//!   plugin writes it during the copy. Changed on both sides: memory wins. A file deleted on one
++//!   side is deleted on the other.
 +//! - A folder over 16 MB (blocklog) stays on disk, as do the folders past 48 MB in all. Such a
 +//!   plugin also gets a `fila` folder in memory: it drops batches of appends there (`.lote`
 +//!   files) and the thread appends them to its disk folder, oldest first, so it never writes the
@@ -123,7 +124,7 @@ index 000000000..b26648abe
 +            .lock()
 +            .unwrap_or_else(std::sync::PoisonError::into_inner);
 +        if !filas.iter().any(|f| f.0 == nome) && fs::create_dir_all(&fila).is_ok() {
-+            aplicar(&disco, &fila); // what a process that died left behind
++            recuperar(&disco, &fila);
 +            filas.push((nome.to_owned(), disco.clone(), fila));
 +        }
 +        tracing::info!(
@@ -160,6 +161,16 @@ index 000000000..b26648abe
 +        campos.get(1) == Some(&"/tmp") && campos.get(2) == Some(&"tmpfs")
 +    });
 +    if Path::new("dados-no-disco").exists() || !tmpfs {
++        // A queue a run with the mirror on left behind (/tmp kept, process killed) still goes
++        // to disk: the plugin reads its tables from there
++        for entrada in fs::read_dir(RAIZ).into_iter().flatten().flatten() {
++            let caminho = entrada.path();
++            if caminho.extension().is_some_and(|ext| ext == "fila")
++                && let Some(nome) = caminho.file_stem()
++            {
++                recuperar(&Path::new("plugins").join("data").join(nome), &caminho);
++            }
++        }
 +        tracing::info!("[espelho] desligado: os plugins gravam direto no disco");
 +        return false;
 +    }
@@ -262,6 +273,25 @@ index 000000000..b26648abe
 +    falhas + filas.iter().map(|f| aplicar(&f.1, &f.2)).sum::<usize>()
 +}
 +
++/// Applies what a process that died left in `fila` before its plugin loads (it reads its tables
++/// from disk). What cannot be applied is set aside (`.ruim`), never applied later: the plugin will
++/// have reused its ids by then.
++fn recuperar(disco: &Path, fila: &Path) {
++    if aplicar(disco, fila) == 0 {
++        return;
++    }
++    for entrada in fs::read_dir(fila).into_iter().flatten().flatten() {
++        let lote = entrada.path();
++        if lote.extension().is_some_and(|ext| ext == "lote") {
++            let _ = fs::rename(&lote, lote.with_extension("ruim"));
++        }
++    }
++    tracing::error!(
++        "[espelho] gravacoes pendentes em {} nao chegaram ao disco e ficaram de lado (.ruim)",
++        fila.display()
++    );
++}
++
 +/// Appends the `.lote` files of `fila` to `disco`, oldest (smallest name) first, and deletes them.
 +/// A lote is a row of entries: `u16` path length, the path (relative, inside the plugin's folder),
 +/// `u32` data length, the data; little endian. Returns 1 when the disk refused a write: what was
@@ -308,11 +338,15 @@ index 000000000..b26648abe
 +    if let Some(pai) = caminho.parent() {
 +        fs::create_dir_all(pai)?;
 +    }
-+    fs::OpenOptions::new()
++    let mut arquivo = fs::OpenOptions::new()
 +        .create(true)
 +        .append(true)
-+        .open(caminho)?
-+        .write_all(dados)
++        .open(caminho)?;
++    let tamanho = arquivo.metadata()?.len();
++    // Half an entry would shift every record after it: cut back what this one wrote
++    arquivo.write_all(dados).inspect_err(|_| {
++        let _ = arquivo.set_len(tamanho);
++    })
 +}
 +
 +/// The entries of a lote; `None` when it is cut short or names a path outside the folder.
@@ -363,9 +397,12 @@ index 000000000..b26648abe
 +                None => remover(&de).map(|()| None),
 +            }
 +        } else if d != antes.map(|a| a.0) {
++            // The plugin may write between the listing and here: then its write stays, and the
++            // next pass copies it to disk
 +            match d {
-+                Some(d) => copiar(&de, &para).map(|m| Some((d, m))),
-+                None => remover(&para).map(|()| None),
++                Some(d) => trazer(&de, &para, m).map(|m| Some((d, m))),
++                None if marca(&para).ok() == m => remover(&para).map(|()| None),
++                None => Err(io::ErrorKind::Interrupted.into()),
 +            }
 +        } else {
 +            continue;
@@ -393,6 +430,23 @@ index 000000000..b26648abe
 +    let mut temporario = para.as_os_str().to_owned();
 +    temporario.push(".espelho");
 +    fs::copy(de, &temporario)?;
++    fs::rename(&temporario, para)?;
++    marca(para)
++}
++
++/// `copiar` from disk to memory, given up when the memory file no longer has the mark `antes`
++/// (the plugin wrote it during the copy).
++fn trazer(de: &Path, para: &Path, antes: Option<Marca>) -> io::Result<Marca> {
++    if let Some(pai) = para.parent() {
++        fs::create_dir_all(pai)?;
++    }
++    let mut temporario = para.as_os_str().to_owned();
++    temporario.push(".espelho");
++    fs::copy(de, &temporario)?;
++    if marca(para).ok() != antes {
++        let _ = fs::remove_file(&temporario);
++        return Err(io::ErrorKind::Interrupted.into());
++    }
 +    fs::rename(&temporario, para)?;
 +    marca(para)
 +}
@@ -474,10 +528,38 @@ index 000000000..b26648abe
 +
 +#[cfg(test)]
 +mod tests {
-+    use super::{Par, aplicar, ler_lote, lote_de, sincronizar};
++    use super::{Par, aplicar, ler_lote, lote_de, marca, recuperar, sincronizar, trazer};
 +    use std::collections::HashMap;
 +    use std::fs;
 +    use std::path::PathBuf;
++
++    #[test]
++    fn a_plugin_write_during_the_copy_from_disk_stays() {
++        let dir = tempfile::tempdir().unwrap();
++        let (disco, memoria) = (dir.path().join("d"), dir.path().join("m"));
++        fs::write(&disco, "painel").unwrap();
++        fs::write(&memoria, "antigo").unwrap();
++        let antes = marca(&memoria).ok();
++        fs::write(&memoria, "do plugin").unwrap();
++        assert!(trazer(&disco, &memoria, antes).is_err());
++        assert_eq!(fs::read_to_string(&memoria).unwrap(), "do plugin");
++        assert!(trazer(&disco, &memoria, marca(&memoria).ok()).is_ok());
++        assert_eq!(fs::read_to_string(&memoria).unwrap(), "painel");
++    }
++
++    #[test]
++    fn leftovers_that_cannot_be_applied_are_set_aside() {
++        let disco = tempfile::tempdir().unwrap();
++        let fila = tempfile::tempdir().unwrap();
++        fs::create_dir(disco.path().join("users.tbl")).unwrap(); // cannot be appended to
++        fs::write(
++            fila.path().join("1.lote"),
++            lote_de(&[(PathBuf::from("users.tbl"), b"a\n".as_slice())]),
++        )
++        .unwrap();
++        recuperar(disco.path(), fila.path());
++        assert!(!fila.path().join("1.lote").exists() && fila.path().join("1.ruim").exists());
++    }
 +
 +    #[test]
 +    fn queue_appends_in_order_and_refuses_paths_outside() {

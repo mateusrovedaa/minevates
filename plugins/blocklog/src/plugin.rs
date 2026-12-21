@@ -2169,13 +2169,23 @@ fn status(st: &State) -> Vec<String> {
     out.push(if th { format!("&7บันทึก: &f{}", on.join(" ")) } else { format!("&7registrando: &f{}", on.join(" ")) });
     out.push(if th {
         format!(
-            "&7รอบนี้: &f{} บล็อก {} เหตุการณ์ &7ลงดิสก์แล้ว, รอเขียน &f{}&7, เสีย &f{}&7, ข้ามเพราะมากเกิน &f{}",
-            st.store.written_blocks, st.store.written_text, st.store.buffered, st.store.lost, dropped
+            "&7รอบนี้: &f{} บล็อก {} เหตุการณ์ &7{}, รอเขียน &f{}&7, เสีย &f{}&7, ข้ามเพราะมากเกิน &f{}",
+            st.store.written_blocks,
+            st.store.written_text,
+            if st.store.queued() { "ส่งให้เซิร์ฟเวอร์เขียนแล้ว" } else { "ลงดิสก์แล้ว" },
+            st.store.buffered,
+            st.store.lost,
+            dropped
         )
     } else {
         format!(
-            "&7desde o inicio: &f{} registros de blocos e {} outros &7no disco, &f{} &7aguardando, &f{} &7perdidos, &f{} &7descartados por excesso",
-            st.store.written_blocks, st.store.written_text, st.store.buffered, st.store.lost, dropped
+            "&7desde o inicio: &f{} registros de blocos e {} outros &7{}, &f{} &7aguardando aqui, &f{} &7perdidos, &f{} &7descartados por excesso",
+            st.store.written_blocks,
+            st.store.written_text,
+            if st.store.queued() { "entregues ao servidor para gravar" } else { "no disco" },
+            st.store.buffered,
+            st.store.lost,
+            dropped
         )
     });
     for world in st.store.worlds() {

@@ -309,8 +309,13 @@ Teste: `tests/bots/explosao-mundo.sh`.
 disco. Na partida, `plugins/data/<plugin>` é copiada para `/tmp/minevates-dados/<plugin>` (o
 `/tmp` do container é `tmpfs`, 100 MB no painel) e o plugin passa a ler e gravar lá. A cada 1 s e
 ao desligar, a thread `espelho` copia para o disco o que mudou na memória (arquivo temporário e
-depois renomeia) e para a memória o que mudou só no disco (o editor do painel continua valendo);
-mudou dos dois lados, vale a memória; apagar segue para o outro lado. Uma pasta acima de 16 MB
+depois renomeia) e para a memória o que mudou só no disco (o editor do painel continua valendo),
+a não ser que o plugin grave o arquivo durante a cópia; mudou dos dois lados, vale a memória;
+apagar segue para o outro lado. Mesmo assim, editar pelo painel um arquivo que o plugin também
+grava (saldos, claims, contas) pode perder uma das duas mudanças: edite esses com o servidor
+desligado. Um plugin que confirma algo só depois de gravar (o `withdraw` do Basics, #74) passa a
+confirmar com a gravação em memória: se o processo for morto antes da cópia, a confirmação vale e
+a gravação some. Uma pasta acima de 16 MB
 (o blocklog) fica no disco, assim como as que passarem de 48 MB no total; esse plugin ganha uma
 segunda pasta, `fila`, em memória: grava ali arquivos `.lote` com o que acrescentar e a thread os
 acrescenta aos arquivos do disco, em ordem. Só a thread espera o disco, sem segurar a trava dos

@@ -214,7 +214,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `basics-0.10.1-minevates.wasm`
   sha256 `db2947d156adb214d11c008f54d812533781781a7c4e79e0a3b35d8b3142b057`
 - `blocklog-0.10.1-minevates.wasm`
-  sha256 `985cedb76f56957c33c26be8a3ba720b3a091989b59f3c88d9f8bc2cc06ef484`
+  sha256 `c440d66b8ca3e48708858e8edf218554cd8628d84cd85ac2f10977293624b793`
 - `claims-0.10.1-minevates.wasm`
   sha256 `2bb29752aa4fc76aa2faf3e55579b2c1479463ec243ebdfc2df801ec61fababd`
 - `clans-0.10.1-minevates.wasm`
