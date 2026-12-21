@@ -367,4 +367,26 @@ mod natal_testes {
         assert_eq!(e.placar(5), vec![("Bia".into(), 2), ("Ana".into(), 1)]);
         assert_eq!(sem_estado(FOLHA), "minecraft:spruce_leaves");
     }
+
+    #[test]
+    fn pisca_a_cada_dois_blocos_e_pares_da_mesma_cor() {
+        let v = pisca_posicoes(&[[-4, 73, -31, 4, 73, -31], [4, 73, -31, 4, 73, -27]]);
+        // 5 no primeiro trecho; o canto (4,-31) nao repete
+        assert_eq!(v, vec![[-4, 73, -31], [-2, 73, -31], [0, 73, -31], [2, 73, -31], [4, 73, -31], [4, 73, -29], [4, 73, -27]]);
+        assert_eq!(vela(0), "minecraft:red_candle[candles=4,lit=true]");
+        assert_eq!(vela(1), "minecraft:red_candle[candles=4,lit=false]");
+        assert_eq!(vela(2), "minecraft:lime_candle[candles=4,lit=true]");
+    }
+
+    #[test]
+    fn sete_ondas_so_nos_primeiros_minutos_de_1_de_janeiro() {
+        // 1/1/2027 00:00 em Brasilia (UTC-3) = 03:00 UTC
+        let virada = (DIA_21_12 + 11) as u64 * 86_400 + 3 * 3600;
+        assert_eq!(janela_ondas(virada, -3.0, 10), Some(format!("ondas-{}", DIA_21_12 + 11)));
+        assert!(janela_ondas(virada + 599, -3.0, 10).is_some());
+        assert!(janela_ondas(virada + 600, -3.0, 10).is_none());
+        assert!(janela_ondas(virada - 1, -3.0, 10).is_none());
+        // Natal nao tem ondas
+        assert!(janela_ondas(virada - 7 * 86_400, -3.0, 10).is_none());
+    }
 }

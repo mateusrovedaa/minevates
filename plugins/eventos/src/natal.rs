@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Pedido;
+use crate::{Pedido, Pergunta};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "kebab-case")]
@@ -30,6 +30,19 @@ pub struct NatalCfg {
     pub fogos: [i32; 3],
     /// Um destes sai em cada presente; `nome` vira o nome do item.
     pub presente_itens: Vec<Pedido>,
+    /// Pisca-pisca: trechos retos de X1 Y1 Z1 a X2 Y2 Z2 (o Y e o de cima do muro); uma vela a
+    /// cada 2 blocos, onde ha ar e algo firme embaixo.
+    pub pisca: Vec<[i32; 6]>,
+    /// Onde fica o Papai Noel (um aldeao parado): um item de `presente-itens` por dia por jogador.
+    pub noel: Option<[i32; 3]>,
+    /// Para onde ele olha (graus: 0 sul, 90 oeste, 180 norte, 270 leste).
+    pub noel_olha: f32,
+    /// A corrida do chat usa estas palavras e perguntas na temporada (contas continuam).
+    pub palavras: Vec<String>,
+    pub perguntas: Vec<Pergunta>,
+    /// Sete ondas: nos primeiros minutos de 1/1, quem entrar na agua 7 vezes ganha `sorte`.
+    pub ondas_min: u32,
+    pub sorte: Pedido,
 }
 
 impl Default for NatalCfg {
@@ -56,9 +69,30 @@ impl Default for NatalCfg {
             golem_nome: "Turista do Polo Norte".into(),
             fogos: [0, 64, 0],
             presente_itens: itens.iter().map(|(i, q, n)| Pedido { item: (*i).into(), quantidade: *q, nome: (*n).into() }).collect(),
+            pisca: vec![],
+            noel: None,
+            noel_olha: 0.0,
+            palavras: PALAVRAS.iter().map(|s| (*s).into()).collect(),
+            perguntas: PERGUNTAS.iter().map(|(p, r)| Pergunta { pergunta: (*p).into(), respostas: r.iter().map(|s| (*s).into()).collect() }).collect(),
+            ondas_min: 10,
+            sorte: Pedido { item: "rabbit_foot".into(), quantidade: 1, nome: "Pe de coelho da sorte".into() },
         }
     }
 }
+
+const PALAVRAS: [&str; 12] = ["panetone", "rabanada", "presepio", "guirlanda", "reveillon", "lentilha", "chester", "pinheiro", "presente", "estrela", "champanhe", "rena"];
+
+const PERGUNTAS: [(&str, &[&str]); 9] = [
+    ("Quantas ondas se pula na virada para ter sorte?", &["7", "sete"]),
+    ("Que cor de roupa se usa no Reveillon para ter paz?", &["branco", "branca"]),
+    ("Como se chama o pao doce de Natal com frutas cristalizadas?", &["panetone", "panettone"]),
+    ("Como se chama a brincadeira de sortear para quem dar presente?", &["amigo secreto", "amigo oculto"]),
+    ("Quantas uvas se come na virada, uma para cada mes?", &["12", "doze"]),
+    ("Qual semente se guarda na carteira na virada para ter dinheiro?", &["roma", "romã", "semente de roma", "semente de romã"]),
+    ("Com 2 blocos de neve e uma abobora se cria que mob?", &["golem de neve", "boneco de neve", "snow golem"]),
+    ("Quantas renas puxam o treno do Papai Noel, sem contar o Rudolph?", &["8", "oito"]),
+    ("Em que dia de dezembro e o Natal?", &["25", "vinte e cinco"]),
+];
 
 /// Dia local (desde 1970) -> (mes, dia). Algoritmo de Howard Hinnant (civil_from_days).
 pub fn mes_dia(dia: i64) -> (u32, u32) {
@@ -107,6 +141,37 @@ pub fn virada(agora: u64, fuso_horas: f64) -> Option<Virada> {
         (1, 1) if seg < 60 => Some(Virada::Fogos { chave: format!("ano-{dia}"), texto: "&6&lFeliz Ano Novo! &7Que venha mais um ano de Minevates!" }),
         _ => None,
     }
+}
+
+/// Sete ondas: chave do dia ("ondas-<dia>") enquanto dura a janela de 1/1.
+pub fn janela_ondas(agora: u64, fuso_horas: f64, minutos: u32) -> Option<String> {
+    let local = agora as i64 + (fuso_horas * 3600.0) as i64;
+    let dia = local.div_euclid(86_400);
+    (mes_dia(dia) == (1, 1) && local.rem_euclid(86_400) < i64::from(minutos) * 60).then(|| format!("ondas-{dia}"))
+}
+
+pub const ONDAS: u8 = 7;
+
+const VELAS: [&str; 4] = ["minecraft:red_candle", "minecraft:lime_candle", "minecraft:yellow_candle", "minecraft:light_blue_candle"];
+
+/// Onde vao as velas do pisca-pisca (a cada 2 blocos de cada trecho).
+pub fn pisca_posicoes(trechos: &[[i32; 6]]) -> Vec<[i32; 3]> {
+    let mut v = vec![];
+    for [x1, y1, z1, x2, y2, z2] in trechos {
+        let n = (x2 - x1).abs().max((y2 - y1).abs()).max((z2 - z1).abs());
+        for i in (0..=n).step_by(2) {
+            let p = [x1 + (x2 - x1).signum() * i, y1 + (y2 - y1).signum() * i, z1 + (z2 - z1).signum() * i];
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
+    }
+    v
+}
+
+/// A vela `i`: pares da mesma cor, uma acesa e a outra apagada (o pisca troca as duas).
+pub fn vela(i: usize) -> String {
+    format!("{}[candles=4,lit={}]", VELAS[(i / 2) % VELAS.len()], i % 2 == 0)
 }
 
 pub const FOLHA: &str = "minecraft:spruce_leaves[persistent=true]";
@@ -170,11 +235,17 @@ pub struct NatalEstado {
     pub anunciados: BTreeSet<String>,
     /// Quem ja recebeu a saudacao, por dia: "dia nome".
     pub saudados: BTreeSet<String>,
+    /// Onde o Papai Noel foi invocado (sai no fim da temporada).
+    pub noel: Option<[i32; 3]>,
+    /// Quem ja ganhou o presente do Papai Noel, por dia: "dia nome".
+    pub noel_dados: BTreeSet<String>,
+    /// Quem ja ganhou a sorte do ano: "ondas-<dia> nome".
+    pub sorte: BTreeSet<String>,
 }
 
 impl NatalEstado {
     pub fn montado(&self) -> bool {
-        !self.colocados.is_empty() || !self.golems.is_empty()
+        !self.colocados.is_empty() || !self.golems.is_empty() || self.noel.is_some()
     }
 
     /// Marca o presente como aberto por `nome`. Falso se ja tinha aberto.

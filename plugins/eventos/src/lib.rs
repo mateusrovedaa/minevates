@@ -24,6 +24,10 @@ pub enum Tipo {
     EstrelaCadente,
 }
 
+/// Temporada de Natal: o "Bau perdido" se chama "Presente perdido" e e uma caixa vermelha
+/// (o plugin atualiza a cada segundo).
+pub static PRESENTE_PERDIDO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Tipo {
     pub const TODOS: [Tipo; 8] = [Tipo::CorridaChat, Tipo::FebreMinerio, Tipo::DropDuplo, Tipo::Pescaria, Tipo::PrimeiroAChegar, Tipo::Encomenda, Tipo::BauPerdido, Tipo::EstrelaCadente];
 
@@ -48,6 +52,7 @@ impl Tipo {
             Tipo::Pescaria => "Pescaria relampago",
             Tipo::PrimeiroAChegar => "Primeiro a chegar",
             Tipo::Encomenda => "Encomenda",
+            Tipo::BauPerdido if PRESENTE_PERDIDO.load(std::sync::atomic::Ordering::Relaxed) => "Presente perdido",
             Tipo::BauPerdido => "Bau perdido",
             Tipo::EstrelaCadente => "Estrela cadente",
         }
