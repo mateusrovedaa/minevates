@@ -343,8 +343,9 @@ salvamento seguinte. Desligar e `/save-all` esperam a thread terminar. O log avi
 arquivo leva 1 s ou mais: `[poi] writing ... took N ms`. O 0077 está reservado para o PR #122.
 Testes de unidade em `poi/mod.rs` (a gravação em segundo plano chega ao disco; a que falha é
 refeita) e `tests/bots/poi-salvamento.sh`: o portal aceso continua conhecido depois de um
-`kill -9`, e com o arquivo da região trocado por um FIFO sem leitor (um disco que não responde)
-o tempo do jogo continua andando no salvamento automático; sem o 0078, o tick para.
+`kill -9`; e, com o arquivo da região e o temporário trocados por FIFOs sem leitor (um disco que
+não responde), o tempo do jogo continua andando no salvamento automático enquanto a gravação fica
+presa (o teste lê os FIFOs no fim para provar que ela estava presa); sem o 0078, o tick para.
 
 0076 (issue #116) o TAB mostra todos os jogadores do servidor, em qualquer mundo, como no jogo
 oficial. Ao trocar de mundo (portal, `/tp` para outra dimensão, renascer em outra dimensão), o
