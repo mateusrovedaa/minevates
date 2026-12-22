@@ -332,6 +332,20 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0078 (issue #95) os arquivos de POI (portais, camas e postos de trabalho dos aldeões) são gravados
+por uma thread própria, `poi-escrita`, e não mais pelo tick. O 0012 gravava esses arquivos no tick
+a cada salvamento automático; quando o disco do host para (o backup da hospedagem, de 4 em 4
+horas), o tick parava junto: 9,5 s em 21/12 às 20:01 e 5,6 s em 22/12 às 00:01, os dois no
+segundo do salvamento automático. Agora o tick só monta os arquivos em memória e os entrega à
+thread, que grava um de cada vez, na ordem, por arquivo temporário e troca de nome (um servidor
+morto no meio deixa o arquivo antigo inteiro). Uma gravação que falha é mandada de novo no
+salvamento seguinte. Desligar e `/save-all` esperam a thread terminar. O log avisa quando um
+arquivo leva 1 s ou mais: `[poi] writing ... took N ms`. O 0077 está reservado para o PR #122.
+Testes de unidade em `poi/mod.rs` (a gravação em segundo plano chega ao disco; a que falha é
+refeita) e `tests/bots/poi-salvamento.sh`: o portal aceso continua conhecido depois de um
+`kill -9`, e com o arquivo da região trocado por um FIFO sem leitor (um disco que não responde)
+o tempo do jogo continua andando no salvamento automático; sem o 0078, o tick para.
+
 0076 (issue #116) o TAB mostra todos os jogadores do servidor, em qualquer mundo, como no jogo
 oficial. Ao trocar de mundo (portal, `/tp` para outra dimensão, renascer em outra dimensão), o
 Pumpkin tirava o jogador do TAB de quem ficou no mundo de origem, e quem entrava no servidor só

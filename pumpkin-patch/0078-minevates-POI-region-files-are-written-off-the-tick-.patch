@@ -1,0 +1,298 @@
+From c481aad5f07a7baa6d839a704f87e01dcec903f5 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Tue, 22 Dec 2026 11:06:12 -0300
+Subject: [PATCH] minevates: POI region files are written off the tick thread
+
+The autosave wrote the POI regions on the tick thread; when the host's disk stalls (its backup, every 4 h) the tick stopped with it (9.5 s on 21/12 20:01, 5.6 s on 22/12 00:01). The regions are built in memory on the tick and one writer thread writes them, through a temporary file and a rename; a failed write is sent again by the next save; save_all (shutdown, /save-all) waits for the writer.
+---
+ crates/pumpkin-core/src/world/mod.rs |   5 +-
+ crates/pumpkin-world/src/poi/mod.rs  | 195 ++++++++++++++++++++++++---
+ 2 files changed, 178 insertions(+), 22 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index fd3524b00..23418b269 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -2775,9 +2775,10 @@ impl World {
+                     // MINEVATES PATCH: the autosave wrote chunks but not the portal POIs, so a
+                     // portal lit since the last save-all was forgotten if the server was killed;
+                     // the next trip searched the POIs only, missed it and built a second one.
+-                    // ponytail: writes dirty POI regions on the tick thread, small files
++                    // MINEVATES PATCH: the files are built here and written by the POI writer
++                    // thread: on the tick thread a stalled host disk stopped the tick (#95)
+                     if let Ok(mut poi) = self.portal_poi.try_lock()
+-                        && let Err(e) = poi.save_all()
++                        && let Err(e) = poi.save_all_background()
+                     {
+                         error!("Failed to save POI: {e}");
+                     }
+diff --git a/crates/pumpkin-world/src/poi/mod.rs b/crates/pumpkin-world/src/poi/mod.rs
+index 8320d6e85..bccfff38f 100644
+--- a/crates/pumpkin-world/src/poi/mod.rs
++++ b/crates/pumpkin-world/src/poi/mod.rs
+@@ -287,15 +287,19 @@ impl PoiRegion {
+         if !self.dirty {
+             return Ok(());
+         }
++        // MINEVATES PATCH: the bytes are built apart from the write, so the autosave can hand
++        // the write to a thread of its own (`PoiStorage::save_all_background`)
++        write_region_file(path, self.to_file_bytes()?.as_deref())?;
++        self.dirty = false;
++        self.dirty_chunks.clear();
++        Ok(())
++    }
+ 
++    /// MINEVATES PATCH: the region file, built in memory; `None` when the region is empty
++    /// and its file goes.
++    fn to_file_bytes(&self) -> std::io::Result<Option<Vec<u8>>> {
+         if self.sections.values().all(FxHashMap::is_empty) {
+-            // Don't save empty regions, delete the file if it exists
+-            if path.exists() {
+-                std::fs::remove_file(path)?;
+-            }
+-            self.dirty = false;
+-            self.dirty_chunks.clear();
+-            return Ok(());
++            return Ok(None);
+         }
+ 
+         // Build all chunk data
+@@ -351,12 +355,8 @@ impl PoiRegion {
+             }
+         }
+ 
+-        // Write file
+-        if let Some(parent) = path.parent() {
+-            std::fs::create_dir_all(parent)?;
+-        }
+-
+-        let mut file = std::fs::File::create(path)?;
++        let mut file =
++            Vec::with_capacity(SECTOR_SIZE * 2 + sector_data.iter().map(Vec::len).sum::<usize>());
+ 
+         // Write location table
+         for loc in &location_table {
+@@ -373,9 +373,7 @@ impl PoiRegion {
+             file.write_all(data)?;
+         }
+ 
+-        self.dirty = false;
+-        self.dirty_chunks.clear();
+-        Ok(())
++        Ok(Some(file))
+     }
+ 
+     pub fn load(path: &Path) -> std::io::Result<Self> {
+@@ -523,11 +521,89 @@ fn sections_at_distance(section: SectionPos, distance: i32) -> Vec<SectionPos> {
+ }
+ 
+ /// Region-based POI storage using MCA format
++/// MINEVATES PATCH: writes a region file through a temporary file and a rename, so a server
++/// killed in the middle leaves the old file whole; `None` removes the file.
++fn write_region_file(path: &Path, bytes: Option<&[u8]>) -> std::io::Result<()> {
++    let Some(bytes) = bytes else {
++        return match std::fs::remove_file(path) {
++            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
++            _ => Ok(()),
++        };
++    };
++    if let Some(parent) = path.parent() {
++        std::fs::create_dir_all(parent)?;
++    }
++    let tmp = path.with_extension("mca.tmp");
++    std::fs::write(&tmp, bytes)?;
++    std::fs::rename(&tmp, path)
++}
++
++/// MINEVATES PATCH: work for the POI writer thread, done in the order it was sent.
++enum PoiWrite {
++    Region((i32, i32), PathBuf, Option<Vec<u8>>),
++    /// Answered once everything sent before it is on disk.
++    Flush(std::sync::mpsc::SyncSender<()>),
++}
++
++/// MINEVATES PATCH: the POI region files are written by a thread of their own. The autosave
++/// wrote them on the tick thread, and when the host's disk stalls (its backup, every 4 h) the
++/// tick stopped with it: 9.5 s on 21/12 20:01, 5.6 s on 22/12 00:01. One thread, so a newer
++/// copy of a region never lands before an older one.
++struct PoiWriter {
++    send: std::sync::mpsc::Sender<PoiWrite>,
++    /// Regions whose write failed: the next save sends them again.
++    failed: std::sync::Arc<std::sync::Mutex<rustc_hash::FxHashSet<(i32, i32)>>>,
++}
++
++impl PoiWriter {
++    fn start() -> Self {
++        let (send, recv) = std::sync::mpsc::channel::<PoiWrite>();
++        let failed = std::sync::Arc::new(std::sync::Mutex::new(rustc_hash::FxHashSet::default()));
++        let failed_by_thread = failed.clone();
++        std::thread::Builder::new()
++            .name("poi-escrita".into())
++            .spawn(move || {
++                for work in recv {
++                    match work {
++                        PoiWrite::Region(key, path, bytes) => {
++                            let started = std::time::Instant::now();
++                            let result = write_region_file(&path, bytes.as_deref());
++                            let mut failed = failed_by_thread
++                                .lock()
++                                .unwrap_or_else(std::sync::PoisonError::into_inner);
++                            if let Err(e) = result {
++                                warn!("Failed to save POI region {}: {e}", path.display());
++                                failed.insert(key);
++                            } else {
++                                failed.remove(&key);
++                            }
++                            let took = started.elapsed();
++                            if took.as_millis() >= 1000 {
++                                warn!(
++                                    "[poi] writing {} took {} ms",
++                                    path.display(),
++                                    took.as_millis()
++                                );
++                            }
++                        }
++                        PoiWrite::Flush(done) => {
++                            let _ = done.send(());
++                        }
++                    }
++                }
++            })
++            .expect("spawn the POI writer thread");
++        Self { send, failed }
++    }
++}
++
+ pub struct PoiStorage {
+     /// Path to the poi folder
+     folder: PathBuf,
+     /// Loaded regions, keyed by (`region_x`, `region_z`)
+     regions: FxHashMap<(i32, i32), PoiRegion>,
++    /// MINEVATES PATCH: started on the first save
++    writer: Option<PoiWriter>,
+ }
+ 
+ impl PoiStorage {
+@@ -536,6 +612,7 @@ impl PoiStorage {
+         Self {
+             folder: poi_folder,
+             regions: FxHashMap::default(),
++            writer: None,
+         }
+     }
+ 
+@@ -984,14 +1061,49 @@ impl PoiStorage {
+         best.map(|(pos, poi_type, _)| (pos, poi_type))
+     }
+ 
++    /// Writes every changed region and waits until it is on disk (shutdown, `/save-all`).
+     pub fn save_all(&mut self) -> std::io::Result<()> {
+-        std::fs::create_dir_all(&self.folder)?;
++        self.save_all_background()?;
++        // MINEVATES PATCH: wait for this save and any autosave still on its way
++        if let Some(writer) = &self.writer {
++            let (done, wait) = std::sync::mpsc::sync_channel(1);
++            if writer.send.send(PoiWrite::Flush(done)).is_ok() {
++                let _ = wait.recv();
++            }
++        }
++        Ok(())
++    }
++
++    /// MINEVATES PATCH: builds the changed regions in memory and hands the writing to the POI
++    /// writer thread, without waiting for the disk. For the autosave, on the tick thread.
++    pub fn save_all_background(&mut self) -> std::io::Result<()> {
++        let writer = self.writer.get_or_insert_with(PoiWriter::start);
++        let failed: Vec<(i32, i32)> = writer
++            .failed
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .drain()
++            .collect();
++        for key in failed {
++            if let Some(region) = self.regions.get_mut(&key) {
++                region.dirty = true;
++            }
++        }
+ 
+         let mut saved = 0;
+-        for ((rx, rz), region) in &mut self.regions {
++        for (&(rx, rz), region) in &mut self.regions {
+             if region.is_dirty() {
++                let bytes = region.to_file_bytes()?;
+                 let path = self.folder.join(format!("r.{rx}.{rz}.mca"));
+-                region.save(&path)?;
++                if writer
++                    .send
++                    .send(PoiWrite::Region((rx, rz), path, bytes))
++                    .is_err()
++                {
++                    return Err(std::io::Error::other("the POI writer thread stopped"));
++                }
++                region.dirty = false;
++                region.dirty_chunks.clear();
+                 saved += 1;
+             }
+         }
+@@ -1041,6 +1153,46 @@ mod tests {
+         assert_eq!(region.get_all().len(), 1);
+     }
+ 
++    // MINEVATES PATCH: the autosave hands the files to the writer thread; `save_all` waits for them
++    #[test]
++    fn poi_background_save_reaches_disk() {
++        let dir =
++            std::env::temp_dir().join(format!("pumpkin_poi_background_{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        let mut storage = PoiStorage::new(dir.clone());
++        storage.add_portal(BlockPos(Vector3::new(100, 64, 100)));
++        storage.save_all_background().unwrap();
++        storage.add_portal(BlockPos(Vector3::new(120, 64, 100)));
++        storage.save_all().unwrap();
++        assert!(!dir.join("r.0.0.mca.tmp").exists());
++
++        let mut loaded = PoiStorage::new(dir.clone());
++        let center = BlockPos(Vector3::new(118, 64, 100));
++        let (pos, _) = loaded
++            .find_closest_matching(center, 64, |t| t == POI_TYPE_NETHER_PORTAL)
++            .unwrap();
++        assert_eq!(pos, BlockPos(Vector3::new(120, 64, 100)));
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    // MINEVATES PATCH: a write that failed is sent again by the next save
++    #[test]
++    fn poi_failed_write_is_retried() {
++        let dir = std::env::temp_dir().join(format!("pumpkin_poi_retry_{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        // A file where the folder should be: the write fails
++        std::fs::write(&dir, b"").unwrap();
++        let mut storage = PoiStorage::new(dir.clone());
++        storage.add_portal(BlockPos(Vector3::new(100, 64, 100)));
++        storage.save_all().unwrap();
++        assert!(!storage.regions[&(0, 0)].is_dirty());
++
++        std::fs::remove_file(&dir).unwrap();
++        storage.save_all().unwrap();
++        assert!(dir.join("r.0.0.mca").exists());
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
+     #[test]
+     fn poi_find_closest_matching() {
+         let mut storage = PoiStorage::new(std::env::temp_dir().join("pumpkin_poi_closest_test"));
+@@ -1247,7 +1399,10 @@ mod tests {
+             for sz in (-40..=40).step_by(3) {
+                 for sy in [-1, 0, 4, 5, 9] {
+                     let section = SectionPos::new(sx, sy, sz);
+-                    assert_eq!(storage.sections_to_village(section), shell(&mut storage, section));
++                    assert_eq!(
++                        storage.sections_to_village(section),
++                        shell(&mut storage, section)
++                    );
+                 }
+             }
+         }
+-- 
+2.55.0
+
