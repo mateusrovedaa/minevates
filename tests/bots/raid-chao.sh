@@ -18,11 +18,37 @@ c "effect give Raid minecraft:bad_omen 600 0"
 # omen da raid (30 s) + espera da primeira onda (15 s)
 saqueador() { for _ in $(seq 90); do tem "execute if entity @e[type=minecraft:pillager]" "Count" && return; sleep 1; done; return 1; }
 confere "a raid comecou e a primeira onda nasceu" saqueador
-P=$(q "data get entity @e[type=minecraft:pillager,limit=1] Pos" | grep -oE '\[[^]]*\]' | tail -1)
+# resposta "x y z" <bloco>: "Test passed" ou "Test failed"; vazio se a consulta deu erro (chunk
+# descarregada, bloco invalido), e ai nenhuma checagem abaixo passa.
+resposta() { q "execute if block $1 $2" | grep -oE "Test (passed|failed)" | tail -1; }
+e() { [ "$(resposta "$1" "$2")" = "Test passed" ]; }
+nao_e() { [ "$(resposta "$1" "$2")" = "Test failed" ]; }
+# o saqueador anda e pula: espera uma leitura com ele no chao (OnGround 1b) e usa a posicao dela
+no_chao() {
+  for _ in $(seq 20); do
+    D=$(q "data get entity @e[type=minecraft:pillager,limit=1]")
+    echo "$D" | grep -qE 'OnGround: ?1b' && P=$(echo "$D" | grep -oE 'Pos: ?\[[^]]*\]' | tail -1) && [ -n "$P" ] && return
+  done
+  return 1
+}
+confere "um saqueador parado no chao" no_chao
 echo "  posicao de um saqueador: $P"
-read -r x y z <<< "$(echo "$P" | tr -d '[]d,' | awk '{printf "%d %d %d", ($1<0?$1-1:$1), $2, ($3<0?$3-1:$3)}')"
+read -r x y z <<< "$(echo "$P" | sed 's/Pos://' | tr -d '[]d,' | awk 'function f(v){return v<int(v)?int(v)-1:int(v)} {print f($1), f($2), f($3)}')"
 confere "nasceu na superficie, nao na altura do centro (y $y > 30)" test "${y:-0}" -gt 30
-confere "os pes nao estao dentro d'agua" nao bloco "$x $y $z" minecraft:water
-confere "embaixo dos pes nao e ar" nao bloco "$x $((y - 1)) $z" minecraft:air
-confere "embaixo dos pes nao e agua" nao bloco "$x $((y - 1)) $z" minecraft:water
+# pes e cabeca livres: ar, planta baixa ou camada de neve (#replaceable), mas nao liquido
+for dy in 0 1; do
+  confere "o bloco em y+$dy da para atravessar" e "$x $((y + dy)) $z" "#minecraft:replaceable"
+  confere "o bloco em y+$dy nao e agua" nao_e "$x $((y + dy)) $z" minecraft:water
+  confere "o bloco em y+$dy nao e lava" nao_e "$x $((y + dy)) $z" minecraft:lava
+done
+# embaixo, um bloco cheio de superficie (grama, terra, areia, pedra, cascalho, neve, terracota, argila).
+# A grama vai a parte: no Pumpkin a tag #minecraft:dirt nao a inclui.
+solido() {
+  for b in minecraft:grass_block "#minecraft:dirt" "#minecraft:sand" "#minecraft:base_stone_overworld" minecraft:gravel \
+    minecraft:snow_block "#minecraft:terracotta" minecraft:clay; do
+    e "$1" "$b" && return
+  done
+  return 1
+}
+confere "embaixo dos pes ha chao solido" solido "$x $((y - 1)) $z"
 fim
