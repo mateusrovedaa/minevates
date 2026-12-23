@@ -95,6 +95,16 @@ pub fn name(item: &str) -> &str {
     item.split('|').next().unwrap_or(item).trim_start_matches("minecraft:")
 }
 
+/// Portuguese names for the configured price ranges; other identifiers remain readable.
+pub fn display_name(item: &str) -> String {
+    match name(item) {
+        "diamond" => "Diamante".into(), "gold_ingot" => "Lingote de ouro".into(),
+        "iron_ingot" => "Lingote de ferro".into(), "coal" => "Carvao".into(),
+        "lapis_lazuli" => "Lapis-lazuli".into(), "redstone" => "Redstone".into(),
+        other => { let text = other.replace('_', " "); let mut chars = text.chars(); match chars.next() { Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()), None => text } }
+    }
+}
+
 /// `1.234 pilas`, `12,50 pilas`.
 pub fn money(n: f64) -> String {
     let n = round2(n);
@@ -131,6 +141,16 @@ pub struct Listing {
 impl Listing {
     pub fn may_buy(&self, buyer: &str) -> bool { self.seller != buyer }
 
+    /// A partial split is only valid when the old record has an exact whole-cent unit price.
+    pub fn quote(&self, expected: &Listing, quantity: u8, now: u64) -> Option<(f64, f64)> {
+        if self != expected || self.ends <= now || quantity == 0 || quantity > self.count { return None; }
+        if quantity == self.count { return Some((self.price, 0.0)); }
+        let cents = (self.price * 100.0).round() as u64;
+        if cents % u64::from(self.count) != 0 { return None; }
+        let unit = cents / u64::from(self.count);
+        Some(((unit * u64::from(quantity)) as f64 / 100.0, (unit * u64::from(self.count - quantity)) as f64 / 100.0))
+    }
+
     pub fn unit(&self) -> f64 {
         self.price / f64::from(self.count.max(1))
     }
@@ -162,6 +182,8 @@ pub struct Book {
     pub sales: u64,
     /// By player key.
     pub licenses: BTreeMap<String, License>,
+    /// Sale notices for sellers who were offline.
+    pub notices: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -361,6 +383,27 @@ mod tests {
         book.owe("k", "Al", 1.25);
         book.owe("k", "Al", 2.0);
         assert_eq!(book.owed["k"], ("Al".to_owned(), 3.25));
+    }
+
+    #[test]
+    fn partial_quotes_and_stale_records() {
+        let cfg = Config::default();
+        let mut book = Book::default();
+        book.add(&cfg, "a", "A", "diamond".into(), 3, 1.23, 0);
+        let old = book.listings[0].clone();
+        assert_eq!(old.quote(&old, 1, 1), Some((1.23, 2.46)));
+        assert_eq!(old.quote(&old, 3, 1), Some((3.69, 0.0)));
+        assert_eq!(old.quote(&old, 0, 1), None);
+        let mut changed = old.clone(); changed.count = 2; changed.price = 2.46;
+        assert_eq!(changed.quote(&old, 1, 1), None);
+        assert_eq!(old.quote(&old, 1, old.ends), None);
+        let mut legacy = old.clone(); legacy.price = 1.0;
+        assert_eq!(legacy.quote(&legacy, 1, 1), None);
+        assert_eq!(legacy.quote(&legacy, 3, 1), Some((1.0, 0.0)));
+        let mut last = old.clone(); last.count = 1; last.price = 1.23;
+        assert_eq!(last.quote(&last, 1, 1), Some((1.23, 0.0)));
+        let old_book: Book = serde_json::from_str("{}").unwrap();
+        assert!(old_book.notices.is_empty());
     }
 
     #[test]

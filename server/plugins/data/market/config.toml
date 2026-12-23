@@ -5,7 +5,7 @@
 free-listings = 2
 # Quanto tempo um anuncio fica no ar; o que nao vende volta para /market caixa.
 listing-hours = 168
-# Licencas: vendidas no /shop (Vantagens), que roda "market licenca {player} <anuncios>".
+# Licencas: vendidas na tela de licencas do mercado.
 # A mesma de novo soma os dias; outra troca a atual a partir da compra.
 license-days = 30
 licenses = [

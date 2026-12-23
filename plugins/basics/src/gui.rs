@@ -354,7 +354,9 @@ fn draw_shop(st: &mut State, p: &Player) {
                 let title = if cdef.title.trim().is_empty() { format!("&e{name}") } else { cdef.title.clone() };
                 let icon = if cdef.icon.trim().is_empty() { "minecraft:chest" } else { cdef.icon.as_str() };
                 let icon = store::parse_item(icon).map_or_else(|| "minecraft:chest".to_owned(), |(id, _)| id);
-                inv.set_item(slot as u32, Some(named(&icon, &title, &[line("shop_cat_lore", &[("count", count.to_string())])])));
+                // MINEVATES PATCH: direct category shortcuts have no item count.
+                let lore = if cdef.command.as_ref().is_some_and(|cmd| !cmd.trim().is_empty()) { "&eClique para abrir".to_owned() } else { line("shop_cat_lore", &[("count", count.to_string())]) };
+                inv.set_item(slot as u32, Some(named(&icon, &title, &[lore])));
             }
         }
         Some(cat) => {
@@ -576,6 +578,13 @@ fn shop_click(st: &mut State, p: &Player, slot: u32, click: &ClickType) {
     match cat {
         None => {
             if let Some((_, name)) = st.shop.menu().into_iter().find(|(s, _)| *s as u32 == slot) {
+                // MINEVATES PATCH: category shortcuts run after the shop click completes.
+                if let Some(cmd) = st.shop.categories.get(&name).and_then(|cat| cat.command.as_ref()).filter(|cmd| !cmd.trim().is_empty()) {
+                    if matches!(click, ClickType::Left) {
+                        crate::plus::after(crate::plus::After::Console(cmd.replace("{player}", &p.get_name())));
+                    }
+                    return;
+                }
                 goto(st, Some(name), 0);
             } else {
                 return;

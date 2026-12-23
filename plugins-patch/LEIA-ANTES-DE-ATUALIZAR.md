@@ -54,7 +54,7 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   se o clan não escolheu). O `chat-format` em `plugins/data/basics/config.toml`
   usa a variável `{clan}`, que vira `[TAG] ` para quem está em um clan e fica
   vazia para quem não está.
-- `basics`: botões de comando sem preço são aceitos no `/shop`; o console pode abrir `shop <jogador>` para retornar do mercado.
+- `basics`: categorias do `/shop` podem executar um comando de console em vez de abrir uma página; botões de comando sem preço também são aceitos; o console pode abrir `shop <jogador>` para retornar do mercado.
 - `basics`: limite diário de venda por item no `/sell`. A seção `[limits]` do
   `plugins/data/basics/worth.toml` diz quanto cada jogador vende por dia
   (hoje: 16 lingotes de ouro). O dia vira à meia-noite de Brasília. O
@@ -215,14 +215,18 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
 
 - `market` (mercado entre jogadores, issue #16; entra no servidor agora): em português, sem imposto
   nem taxa (quem vende recebe tudo). As pilas saem pelas licenças: sem licença, 2 anúncios no ar ao
-  mesmo tempo; licenças de 5, 10 e 15 por 30 dias, vendidas no `/shop` (categoria Mercado), que roda
-  `market licenca {player} <n>` pelo console (clique mostra o preço, shift+clique compra; a mesma
-  de novo soma 30 dias, outra troca a atual). O preço é por unidade, com faixa por item no
+  mesmo tempo; licenças de 5, 10 e 15 por 30 dias, vendidas na tela de licenças do mercado
+  (a mesma de novo soma 30 dias, outra troca a atual). O preço é por unidade, com faixa por item no
   `config.toml` (`[prices]`) para ir regulando. A primeira tela lista os itens à venda com o menor
   preço por unidade; um clique mostra os anúncios daquele item do mais barato ao mais caro.
-  O botão gratuito da categoria Mercado abre o mercado; as telas voltam à loja e à tela anterior,
+  A categoria Mercado abre o mercado diretamente; as telas voltam à loja e à tela anterior,
   e a tela de licenças mostra preços e pede confirmação. Anúncios próprios aparecem em cinza e
-  não podem ser comprados. A lista soma as unidades e mostra a quantidade de ofertas; operações
+  não podem ser comprados e permitem confirmar o cancelamento. Compras parciais escolhem a
+  quantidade; preços novos por unidade aceitam até dois decimais e anúncios antigos cujo preço
+  unitário não fecha em centavos só podem ser comprados inteiros. Vendas com vendedor offline
+  geram avisos no próximo login; ao voltar para uma versão anterior, entregue os avisos pendentes
+  do campo `notices` de `market.json` antes de reiniciar com a versão antiga. A lista soma as
+  unidades e mostra a quantidade de ofertas; operações
   geram logs com id, jogadores, item, quantidade e preço para recuperação manual. Inventário,
   saldo e anúncios não são transacionais em uma interrupção do processo.
   `market abrir <jogador>` (botão do `/shop`) abre a tela no tick seguinte. Precisa de
@@ -251,7 +255,7 @@ não tem cor de tag.
 
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
-- `basics-0.10.1-minevates.wasm` — SHA-256 `016ee450b653b89b10ef675b6dcd1b641826e0faba2abe3e27d39e29682e4362`
+- `basics-0.10.1-minevates.wasm` — SHA-256 `7032c507dae2524defee2036ad51be443eaf58ba274c9531dee47f67ae254a2b`
   sha256 `db2947d156adb214d11c008f54d812533781781a7c4e79e0a3b35d8b3142b057`
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `c440d66b8ca3e48708858e8edf218554cd8628d84cd85ac2f10977293624b793`
@@ -269,7 +273,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
   sha256 `35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a`
 - `perms-0.10.1-minevates.wasm`
   sha256 `11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac`
-- `market-0.10.1-minevates.wasm` — SHA-256 `10935045e101af6b6eec7667112cb6bcf4e880cadd41e36c67bb66b15fdcbcc7`
+- `market-0.10.1-minevates.wasm` — SHA-256 `a972c8f7ac78a0e82891907c6aec901b974e51d85ccfda0fc98132af9eed864c`
   sha256 `12d8e6f799f293bc047ee40908cd716d09707153f638bd72ab8c989cab4814c9`
 - `regions-0.10.1-minevates.wasm`
   sha256 `baeef8120f8d9aa969565dd49adbe075689a6105f0bdac52f261cc95ea41ab99`

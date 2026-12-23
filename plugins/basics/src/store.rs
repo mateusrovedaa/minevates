@@ -733,6 +733,9 @@ pub struct ShopCategory {
     pub title: String,
     /// Item shown in the menu.
     pub icon: String,
+    /// MINEVATES PATCH: optional console command for a direct category shortcut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     /// Slot in the menu (0..=44); missing = the next free one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<u32>,
@@ -788,7 +791,7 @@ fn shop_price(p: f64) -> Option<f64> {
 impl Shop {
     /// The file written on first use.
     pub fn sample(th: bool) -> Shop {
-        let cat = |title: &str, icon: &str| ShopCategory { title: title.into(), icon: icon.into(), slot: None };
+        let cat = |title: &str, icon: &str| ShopCategory { title: title.into(), icon: icon.into(), slot: None, command: None };
         let mut categories = BTreeMap::new();
         categories.insert("blocks".to_owned(), cat(if th { "&aบล็อก" } else { "&aBlocks" }, "minecraft:stone"));
         categories.insert("food".to_owned(), cat(if th { "&6อาหาร" } else { "&6Food" }, "minecraft:bread"));
@@ -1408,6 +1411,14 @@ mod tests {
         // A hand-written file with only some keys loads
         let hand: Shop = toml::from_str("[categories.x]\nicon = \"stone\"\n[[items]]\nitem = \"stone\"\ncategory = \"x\"\nbuy = 3\n").unwrap();
         assert_eq!((hand.items[0].buy, hand.items[0].sell, hand.items[0].slot), (3.0, 0.0, None));
+    }
+
+    #[test]
+    fn shop_category_command_survives_configuration() {
+        let shop: Shop = toml::from_str("[categories.mercado]\ntitle = 'Mercado'\ncommand = 'market abrir {player}'\n").unwrap();
+        assert_eq!(shop.categories["mercado"].command.as_deref(), Some("market abrir {player}"));
+        let old: Shop = toml::from_str("[categories.blocks]\nicon = 'stone'\n").unwrap();
+        assert_eq!(old.categories["blocks"].command, None);
     }
 
     #[test]
