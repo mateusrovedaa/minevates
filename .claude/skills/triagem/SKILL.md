@@ -92,7 +92,7 @@ no relatório que a staff precisa aprovar a execução.
 
 ### 3. Código
 
-O CodeRabbit (`.coderabbit.yaml`) revisa o código linha a linha quando o PR é aberto (depois, só com `@coderabbitai review`): correção,
+O CodeRabbit (`.coderabbit.yaml`) revisa o código linha a linha quando o PR é aberto ou sai de rascunho (depois, só com `@coderabbitai review`): correção,
 segurança do jogo, desempenho, economia, reversibilidade, marca `MINEVATES PATCH`,
 documentação e dados sensíveis. **Não refaça essa revisão.** Leia o que ele comentou:
 
