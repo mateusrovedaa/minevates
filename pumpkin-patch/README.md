@@ -332,6 +332,13 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0080 (issue #153) o carrinho é sólido para as outras entidades, como o barco e como no jogo
+oficial. O Pumpkin não declarava `is_collidable` no `AbstractMinecart`, e o padrão é `false`: a
+colisão de movimento (`get_entity_collisions`) ignorava o carrinho, e um carrinho que caía sobre
+outro (trilho quebrado embaixo, ou fora do trilho) ficava dentro dele. Teste com bots
+`tests/bots/carrinho-empilha.sh` (sem o 0080, os dois ficam na mesma altura); os carrinhos
+continuam se empurrando no trilho e fora dele (`tests/bots/carrinho-colisao.sh`).
+
 0079 (issue #146) a cama que explode no Nether e no End some também para o cliente. O Pumpkin
 apagava as duas metades sem avisar ninguém (só `SKIP_DROPS`, sem `NOTIFY_ALL`): o pé ainda chegava
 ao cliente, porque apagar a cabeça quebra o pé por `on_state_replaced` com `NOTIFY_ALL`, mas a cabeça

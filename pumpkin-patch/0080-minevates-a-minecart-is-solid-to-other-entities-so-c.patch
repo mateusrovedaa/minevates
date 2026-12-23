@@ -1,0 +1,31 @@
+From 5777bb5fa9246d2261b62a44c7429aab5c6b9f40 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Wed, 23 Dec 2026 14:42:46 -0300
+Subject: [PATCH] minevates: a minecart is solid to other entities, so carts
+ stack (#153)
+
+AbstractMinecart did not override is_collidable, so it kept the default false and movement collision ignored it: a cart falling onto another ended up inside it. Boats already return true.
+---
+ crates/pumpkin-core/src/entity/vehicle/minecart.rs | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart.rs b/crates/pumpkin-core/src/entity/vehicle/minecart.rs
+index 05fd3e2e3..b615aaa4d 100644
+--- a/crates/pumpkin-core/src/entity/vehicle/minecart.rs
++++ b/crates/pumpkin-core/src/entity/vehicle/minecart.rs
+@@ -731,6 +731,12 @@ impl EntityBase for AbstractMinecart {
+         !self.vehicle.entity.is_removed()
+     }
+ 
++    // MINEVATES PATCH: a minecart is solid to other entities, like the boat. Without it a cart
++    // falling onto another (rail broken, or placed off rail) ends up inside it instead of on top.
++    fn is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {
++        true
++    }
++
+     fn damage_with_context(
+         &self,
+         _caller: &dyn EntityBase,
+-- 
+2.55.0
+
