@@ -129,6 +129,8 @@ pub struct Listing {
 }
 
 impl Listing {
+    pub fn may_buy(&self, buyer: &str) -> bool { self.seller != buyer }
+
     pub fn unit(&self) -> f64 {
         self.price / f64::from(self.count.max(1))
     }
@@ -178,6 +180,7 @@ pub struct Kind {
     pub name: String,
     pub cheapest: f64,
     pub listings: usize,
+    pub quantity: u64,
 }
 
 /// Can this be listed? `unit` is the price per unit.
@@ -248,9 +251,10 @@ impl Book {
         let mut by: BTreeMap<&str, Kind> = BTreeMap::new();
         for l in &self.listings {
             let n = name(&l.item);
-            let k = by.entry(n).or_insert_with(|| Kind { name: n.to_owned(), cheapest: f64::INFINITY, listings: 0 });
+            let k = by.entry(n).or_insert_with(|| Kind { name: n.to_owned(), cheapest: f64::INFINITY, listings: 0, quantity: 0 });
             k.cheapest = k.cheapest.min(l.unit());
             k.listings += 1;
+            k.quantity += u64::from(l.count);
         }
         by.into_values().collect()
     }
@@ -330,6 +334,9 @@ mod tests {
         // 15 per unit twice (the older first), then 20
         assert_eq!(order, vec![4, 2, 1]);
         assert_eq!(book.listings[1].price, 150.0);
+        assert_eq!(kinds[0].quantity, 13);
+        assert!(!book.listings[0].may_buy("a"));
+        assert!(book.listings[0].may_buy("b"));
     }
 
     #[test]

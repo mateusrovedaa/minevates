@@ -54,6 +54,7 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   se o clan não escolheu). O `chat-format` em `plugins/data/basics/config.toml`
   usa a variável `{clan}`, que vira `[TAG] ` para quem está em um clan e fica
   vazia para quem não está.
+- `basics`: botões de comando sem preço são aceitos no `/shop`; o console pode abrir `shop <jogador>` para retornar do mercado.
 - `basics`: limite diário de venda por item no `/sell`. A seção `[limits]` do
   `plugins/data/basics/worth.toml` diz quanto cada jogador vende por dia
   (hoje: 16 lingotes de ouro). O dia vira à meia-noite de Brasília. O
@@ -219,6 +220,11 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   de novo soma 30 dias, outra troca a atual). O preço é por unidade, com faixa por item no
   `config.toml` (`[prices]`) para ir regulando. A primeira tela lista os itens à venda com o menor
   preço por unidade; um clique mostra os anúncios daquele item do mais barato ao mais caro.
+  O botão gratuito da categoria Mercado abre o mercado; as telas voltam à loja e à tela anterior,
+  e a tela de licenças mostra preços e pede confirmação. Anúncios próprios aparecem em cinza e
+  não podem ser comprados. A lista soma as unidades e mostra a quantidade de ofertas; operações
+  geram logs com id, jogadores, item, quantidade e preço para recuperação manual. Inventário,
+  saldo e anúncios não são transacionais em uma interrupção do processo.
   `market abrir <jogador>` (botão do `/shop`) abre a tela no tick seguinte. Precisa de
   `[plugins.overrides.market]` no `pumpkin.toml` (sem ela o Pumpkin não carrega o plugin) e do
   `config.toml` em `plugins/data/market/`: o deploy automático só troca os `.wasm`, então os dois e
@@ -245,7 +251,7 @@ não tem cor de tag.
 
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
-- `basics-0.10.1-minevates.wasm`
+- `basics-0.10.1-minevates.wasm` — SHA-256 `016ee450b653b89b10ef675b6dcd1b641826e0faba2abe3e27d39e29682e4362`
   sha256 `db2947d156adb214d11c008f54d812533781781a7c4e79e0a3b35d8b3142b057`
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `c440d66b8ca3e48708858e8edf218554cd8628d84cd85ac2f10977293624b793`
@@ -263,7 +269,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
   sha256 `35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a`
 - `perms-0.10.1-minevates.wasm`
   sha256 `11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac`
-- `market-0.10.1-minevates.wasm`
+- `market-0.10.1-minevates.wasm` — SHA-256 `10935045e101af6b6eec7667112cb6bcf4e880cadd41e36c67bb66b15fdcbcc7`
   sha256 `12d8e6f799f293bc047ee40908cd716d09707153f638bd72ab8c989cab4814c9`
 - `regions-0.10.1-minevates.wasm`
   sha256 `baeef8120f8d9aa969565dd49adbe075689a6105f0bdac52f261cc95ea41ab99`

@@ -23,6 +23,7 @@ use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA};
 use pumpkin_plugin_api::player::Player;
 use pumpkin_plugin_api::scheduler::SchedulerExt;
 use pumpkin_plugin_api::screens_wit::Screen;
+use pumpkin_plugin_api::wit::pumpkin::plugin::server::CommandSender as ServerSender;
 use pumpkin_plugin_api::{Context, ItemStack, Plugin, PluginMetadata, Server, register_plugin};
 
 use crate::defs::{self, Book, Boxed, Config, MAX_ITEM, NS, Refusal, money};
@@ -32,6 +33,8 @@ const P: &str = "&8[&aMercado&8]&r ";
 const FILE: &str = "market.json";
 const PER_PAGE: usize = 45;
 const SLOT_PREV: u32 = 45;
+const SLOT_BACK: u32 = 46;
+const SLOT_SHOP: u32 = 47;
 const SLOT_MINE: u32 = 48;
 const SLOT_BOX: u32 = 49;
 const SLOT_LICENSE: u32 = 50;
@@ -45,8 +48,10 @@ enum View {
     Kinds { page: usize, names: Vec<String> },
     Offers { name: String, page: usize, ids: Vec<u64> },
     Confirm { id: u64, name: String, page: usize },
-    Mine { ids: Vec<u64> },
-    Box,
+    Mine { ids: Vec<u64>, back: Box<View> },
+    Box { back: Box<View> },
+    Licenses { back: Box<View> },
+    LicenseConfirm { tier: u32, back: Box<View> },
 }
 
 struct Win {
@@ -90,10 +95,10 @@ fn msg(text: &str) -> String {
     format!("{P}{text}")
 }
 
-fn save(st: &State) {
-    if !c::save_json(FILE, &st.book) {
-        c::log_info("could not write market.json");
-    }
+fn save(st: &State) -> bool {
+    let ok = c::save_json(FILE, &st.book);
+    if !ok { c::log_info("could not write market.json"); }
+    ok
 }
 
 fn stack_of(item: &str, count: u8) -> Option<ItemStack> {
@@ -109,7 +114,7 @@ fn license_line(st: &State, me: &str) -> String {
     let now = c::now_secs();
     match st.book.licenses.get(me).filter(|l| l.until > now) {
         Some(l) => format!("&7Licenca de &f{} &7anuncios, vale mais &f{}", l.listings, left(l.until - now)),
-        None => format!("&7Sem licenca: &f{} &7anuncios. Mais no &f/shop &7(Vantagens)", st.cfg.free_listings),
+        None => format!("&7Sem licenca: &f{} &7anuncios", st.cfg.free_listings),
     }
 }
 
@@ -131,6 +136,8 @@ fn bottom(st: &State, inv: &Inventory, me: &str, page: usize, pages: usize) {
     if page + 1 < pages {
         inv.set_item(SLOT_NEXT, Some(c::game::button("minecraft:arrow", "&eProxima pagina", &[])));
     }
+    inv.set_item(SLOT_SHOP, Some(c::game::button("minecraft:emerald", "&aVoltar a loja", &[])));
+    inv.set_item(SLOT_BACK, Some(c::game::button("minecraft:arrow", "&eVoltar", &[])));
     let mine = st.book.listings.iter().filter(|l| l.seller == me).count();
     let limit = st.book.limit(&st.cfg, me, c::now_secs());
     inv.set_item(SLOT_MINE, Some(c::game::button("minecraft:writable_book", &format!("&fMeus anuncios &7({mine}/{limit})"), &["&7Para vender: segure o item e use".into(), "&f/market vender <preco por unidade> [quantidade]".into()])));
@@ -148,7 +155,7 @@ fn kinds(st: &mut State, p: &Player, page: usize) {
     for (slot, k) in kinds.iter().skip(page * PER_PAGE).take(PER_PAGE).enumerate() {
         let Some(stack) = stack_of(&k.name, 1) else { continue };
         stack.add_lore(c::game::upright(&format!("&fA partir de &a{} &7a unidade", money(k.cheapest))));
-        stack.add_lore(c::game::upright(&format!("&7{} anuncio(s)", k.listings)));
+        stack.add_lore(c::game::upright(&format!("&7{} anuncio(s), {} unidade(s)", k.listings, k.quantity)));
         stack.add_lore(c::game::upright("&eClique para ver, do mais barato"));
         inv.set_item(slot as u32, Some(stack));
         names.push(k.name.clone());
@@ -169,14 +176,16 @@ fn offers(st: &mut State, p: &Player, name: &str, page: usize) {
     let page = page.min(pages - 1);
     let (gui, inv) = open_window(&format!("&8Mercado: {name} &7{}/{}", page + 1, pages), true);
     let mut ids = Vec::new();
+    let me = c::game::key(p);
     for (slot, l) in all.iter().skip(page * PER_PAGE).take(PER_PAGE).enumerate() {
-        let Some(stack) = stack_of(&l.item, l.count) else { continue };
+        let own = !l.may_buy(&me);
+        let Some(stack) = (if own { stack_of("gray_stained_glass_pane", 1) } else { stack_of(&l.item, l.count) }) else { continue };
         stack.add_lore(c::game::upright("&8----------"));
         stack.add_lore(c::game::upright(&format!("&a{} &7a unidade", money(l.unit()))));
         stack.add_lore(c::game::upright(&format!("&f{} por {}", money(l.price), l.count)));
         stack.add_lore(c::game::upright(&format!("&7Vendedor: {}", l.seller_name)));
         stack.add_lore(c::game::upright(&format!("&7Termina em {}", left(l.ends.saturating_sub(now)))));
-        stack.add_lore(c::game::upright("&eClique para comprar"));
+        stack.add_lore(c::game::upright(if own { "&7Seu anuncio: voce nao pode comprar" } else { "&eClique para comprar" }));
         inv.set_item(slot as u32, Some(stack));
         ids.push(l.id);
     }
@@ -198,11 +207,13 @@ fn confirm(st: &mut State, p: &Player, id: u64, name: &str, page: usize) {
     }
     inv.set_item(SLOT_YES, Some(c::game::button("minecraft:lime_concrete", &format!("&aComprar por {}", money(l.price)), &[format!("&7{} unidade(s) de {}", l.count, l.seller_name)])));
     inv.set_item(SLOT_NO, Some(c::game::button("minecraft:red_concrete", "&cCancelar", &[])));
+    inv.set_item(18, Some(c::game::button("minecraft:arrow", "&eVoltar", &[])));
+    inv.set_item(26, Some(c::game::button("minecraft:emerald", "&aVoltar a loja", &[])));
     st.wins.insert(c::game::key(p), Win { view: View::Confirm { id, name: name.to_owned(), page }, inv });
     p.open_gui(gui);
 }
 
-fn mine(st: &mut State, p: &Player) {
+fn mine(st: &mut State, p: &Player, back: View) {
     let me = c::game::key(p);
     let now = c::now_secs();
     let (gui, inv) = open_window("&8Meus anuncios", true);
@@ -216,12 +227,13 @@ fn mine(st: &mut State, p: &Player) {
         ids.push(l.id);
     }
     inv.set_item(SLOT_PREV, Some(c::game::button("minecraft:arrow", "&eVoltar", &[])));
+    inv.set_item(SLOT_SHOP, Some(c::game::button("minecraft:emerald", "&aVoltar a loja", &[])));
     inv.set_item(SLOT_LICENSE, Some(c::game::button("minecraft:name_tag", "&fLicenca", &[license_line(st, &me)])));
-    st.wins.insert(me, Win { view: View::Mine { ids }, inv });
+    st.wins.insert(me, Win { view: View::Mine { ids, back: Box::new(back) }, inv });
     p.open_gui(gui);
 }
 
-fn boxed(st: &mut State, p: &Player) {
+fn boxed(st: &mut State, p: &Player, back: View) {
     let me = c::game::key(p);
     let (gui, inv) = open_window("&8Devolvidos", true);
     for (slot, b) in st.book.boxes.get(&me).map(Vec::as_slice).unwrap_or_default().iter().take(PER_PAGE).enumerate() {
@@ -231,8 +243,43 @@ fn boxed(st: &mut State, p: &Player) {
         }
     }
     inv.set_item(SLOT_PREV, Some(c::game::button("minecraft:arrow", "&eVoltar", &[])));
-    st.wins.insert(me, Win { view: View::Box, inv });
+    inv.set_item(SLOT_SHOP, Some(c::game::button("minecraft:emerald", "&aVoltar a loja", &[])));
+    st.wins.insert(me, Win { view: View::Box { back: Box::new(back) }, inv });
     p.open_gui(gui);
+}
+
+fn licenses(st: &mut State, p: &Player, back: View) {
+    let me = c::game::key(p);
+    let (gui, inv) = open_window("&8Licencas do mercado", true);
+    for (slot, tier) in st.cfg.licenses.iter().take(3).enumerate() {
+        inv.set_item((10 + slot * 2) as u32, Some(c::game::button("minecraft:paper", &format!("&f{} anuncios", tier.listings), &[format!("&a{} por {} dias", money(tier.price), st.cfg.license_days), license_line(st, &me), "&eClique para confirmar".into()])));
+    }
+    inv.set_item(SLOT_PREV, Some(c::game::button("minecraft:arrow", "&eVoltar", &[])));
+    inv.set_item(SLOT_SHOP, Some(c::game::button("minecraft:emerald", "&aVoltar a loja", &[])));
+    st.wins.insert(me, Win { view: View::Licenses { back: Box::new(back) }, inv });
+    p.open_gui(gui);
+}
+
+fn license_confirm(st: &mut State, p: &Player, tier: u32, back: View) {
+    let Some(t) = st.cfg.tier(tier) else { return licenses(st, p, back) };
+    let (gui, inv) = open_window("&8Confirmar licenca", false);
+    inv.set_item(SLOT_YES, Some(c::game::button("minecraft:lime_concrete", &format!("&aConfirmar: {}", money(t.price)), &[format!("&f{} anuncios por {} dias", tier, st.cfg.license_days)])));
+    inv.set_item(18, Some(c::game::button("minecraft:arrow", "&eVoltar", &[])));
+    inv.set_item(26, Some(c::game::button("minecraft:emerald", "&aVoltar a loja", &[])));
+    st.wins.insert(c::game::key(p), Win { view: View::LicenseConfirm { tier, back: Box::new(back) }, inv });
+    p.open_gui(gui);
+}
+
+fn restore(st: &mut State, p: &Player, view: View) {
+    match view {
+        View::Kinds { page, .. } => kinds(st, p, page),
+        View::Offers { name, page, .. } => offers(st, p, &name, page),
+        View::Confirm { id, name, page } => confirm(st, p, id, &name, page),
+        View::Mine { back, .. } => mine(st, p, *back),
+        View::Box { back } => boxed(st, p, *back),
+        View::Licenses { back } => licenses(st, p, *back),
+        View::LicenseConfirm { tier, back } => license_confirm(st, p, tier, *back),
+    }
 }
 
 // ---- deals ---------------------------------------------------------------------------
@@ -243,7 +290,11 @@ fn buy(st: &mut State, server: &Server, p: &Player, id: u64) {
         c::tell(p, &msg("&cAlguem ja comprou esse"));
         return;
     };
-    if l.seller == me {
+    if l.ends <= c::now_secs() {
+        c::tell(p, &msg("&cEsse anuncio ja venceu"));
+        return;
+    }
+    if !l.may_buy(&me) {
         c::tell(p, &msg("&cEsse anuncio e seu (cancele em Meus anuncios)"));
         return;
     }
@@ -267,10 +318,26 @@ fn buy(st: &mut State, server: &Server, p: &Player, id: u64) {
         }
     }
     st.book.take(id);
-    if !c::game::give_stack(p, stack) {
-        // Checked above; never lose what was paid for
-        st.book.boxes.entry(me.clone()).or_default().push(Boxed { item: l.item.clone(), count: l.count });
+    if !save(st) {
+        st.book.listings.push(l.clone());
+        if c::game::money::deposit(&p.get_name(), l.price).is_none() {
+            st.book.owe(&me, &p.get_name(), l.price);
+        }
+        c::log_info(&format!("market reembolso pendente comprador={} id={} preco={}", p.get_name(), id, l.price));
+        c::tell(p, &msg("&cCompra cancelada: erro ao salvar. Avise a staff se o saldo nao voltar"));
+        return;
     }
+    if !c::game::give_stack(p, stack) {
+        st.book.listings.push(l.clone());
+        save(st);
+        if c::game::money::deposit(&p.get_name(), l.price).is_none() {
+            st.book.owe(&me, &p.get_name(), l.price);
+            save(st);
+        }
+        c::tell(p, &msg("&cInventario cheio: compra cancelada e valor devolvido"));
+        return;
+    }
+    c::log_info(&format!("market compra id={} vendedor={} comprador={} item={} quantidade={} preco={}", l.id, l.seller_name, p.get_name(), defs::name(&l.item), l.count, l.price));
     if c::game::money::deposit(&l.seller_name, l.price).is_none() {
         st.book.owe(&l.seller, &l.seller_name, l.price);
     }
@@ -296,21 +363,31 @@ fn click(st: &mut State, server: &Server, p: &Player, slot: i16) {
     let me = c::game::key(p);
     let Some(view) = st.wins.get(&me).map(|w| w.view.clone()) else { return };
     let slot = u32::try_from(slot).unwrap_or(u32::MAX);
+    let small = matches!(view, View::Confirm { .. } | View::LicenseConfirm { .. });
+    if slot == (if small { 26 } else { SLOT_SHOP }) || (slot == SLOT_BACK && matches!(view, View::Kinds { .. })) {
+        st.wins.remove(&me);
+        server.execute_command(&format!("shop {}", p.get_name()), ServerSender::Console);
+        return;
+    }
+    let previous = view.clone();
     match view {
         View::Kinds { page, names } => match slot {
             SLOT_PREV if page > 0 => kinds(st, p, page - 1),
             SLOT_NEXT => kinds(st, p, page + 1),
-            SLOT_MINE => mine(st, p),
-            SLOT_BOX => boxed(st, p),
+            SLOT_MINE => mine(st, p, previous),
+            SLOT_BOX => boxed(st, p, previous),
+            SLOT_LICENSE => licenses(st, p, previous),
             s if (s as usize) < names.len() => offers(st, p, &names[s as usize], 0),
             _ => {}
         },
         View::Offers { name, page, ids } => match slot {
-            SLOT_PREV if page == 0 => kinds(st, p, 0),
+            SLOT_PREV if page == 0 => { let parent = st.book.kinds().iter().position(|k| k.name == name).unwrap_or(0) / PER_PAGE; kinds(st, p, parent) },
             SLOT_PREV => offers(st, p, &name, page - 1),
             SLOT_NEXT => offers(st, p, &name, page + 1),
-            SLOT_MINE => mine(st, p),
-            SLOT_BOX => boxed(st, p),
+            SLOT_MINE => mine(st, p, previous),
+            SLOT_BOX => boxed(st, p, previous),
+            SLOT_LICENSE => licenses(st, p, previous),
+            SLOT_BACK => { let parent = st.book.kinds().iter().position(|k| k.name == name).unwrap_or(0) / PER_PAGE; kinds(st, p, parent) },
             s if (s as usize) < ids.len() => confirm(st, p, ids[s as usize], &name, page),
             _ => {}
         },
@@ -319,38 +396,74 @@ fn click(st: &mut State, server: &Server, p: &Player, slot: i16) {
                 buy(st, server, p, id);
                 offers(st, p, &name, page);
             }
-            SLOT_NO => offers(st, p, &name, page),
+            SLOT_NO | 18 => offers(st, p, &name, page),
             _ => {}
         },
-        View::Mine { ids } => match slot {
-            SLOT_PREV => kinds(st, p, 0),
+        View::Mine { ids, back } => match slot {
+            SLOT_PREV => restore(st, p, *back),
+            SLOT_LICENSE => licenses(st, p, previous),
             s if (s as usize) < ids.len() => {
-                if let Some(l) = st.book.listings.iter().find(|l| l.id == ids[s as usize] && l.seller == me).cloned()
-                    && take_back(p, &l.item, l.count)
-                {
-                    st.book.take(l.id);
-                    save(st);
+                if let Some(l) = st.book.listings.iter().find(|l| l.id == ids[s as usize] && l.seller == me).cloned() {
+                    if c::game::empty_slots(p) == 0 {
+                        c::tell(p, &msg("&cInventario cheio: abra espaco antes"));
+                    } else {
+                        st.book.take(l.id);
+                        if !save(st) {
+                            st.book.listings.push(l.clone());
+                            c::tell(p, &msg("&cNao foi possivel salvar; tente de novo"));
+                            return;
+                        }
+                        if !take_back(p, &l.item, l.count) {
+                            st.book.boxes.entry(me.clone()).or_default().push(Boxed { item: l.item.clone(), count: l.count });
+                            save(st);
+                        }
+                        c::log_info(&format!("market cancelamento id={} vendedor={} item={} quantidade={} preco={}", l.id, l.seller_name, defs::name(&l.item), l.count, l.price));
+                    }
                 }
-                mine(st, p);
+                mine(st, p, *back);
             }
             _ => {}
         },
-        View::Box => match slot {
-            SLOT_PREV => kinds(st, p, 0),
+        View::Box { back } => match slot {
+            SLOT_PREV => restore(st, p, *back),
             s if (s as usize) < PER_PAGE => {
-                if let Some(b) = st.book.boxes.get(&me).and_then(|v| v.get(s as usize)).cloned()
-                    && take_back(p, &b.item, b.count)
-                {
+                if let Some(b) = st.book.boxes.get(&me).and_then(|v| v.get(s as usize)).cloned() {
+                    if c::game::empty_slots(p) == 0 {
+                        c::tell(p, &msg("&cInventario cheio: abra espaco antes"));
+                        return;
+                    }
                     if let Some(v) = st.book.boxes.get_mut(&me) {
                         v.remove(s as usize);
                         if v.is_empty() {
                             st.book.boxes.remove(&me);
                         }
                     }
-                    save(st);
+                    if !save(st) {
+                        st.book.boxes.entry(me.clone()).or_default().insert(s as usize, b);
+                        c::tell(p, &msg("&cNao foi possivel salvar; tente de novo"));
+                        return;
+                    }
+                    if !take_back(p, &b.item, b.count) {
+                        st.book.boxes.entry(me.clone()).or_default().push(b);
+                        save(st);
+                    }
                 }
-                boxed(st, p);
+                boxed(st, p, *back);
             }
+            _ => {}
+        },
+        View::Licenses { back } => match slot {
+            SLOT_PREV => restore(st, p, *back),
+            10 | 12 | 14 => {
+                if let Some(t) = st.cfg.licenses.get(((slot - 10) / 2) as usize).copied() {
+                    license_confirm(st, p, t.listings, *back);
+                }
+            }
+            _ => {}
+        },
+        View::LicenseConfirm { tier, back } => match slot {
+            18 => licenses(st, p, *back),
+            SLOT_YES => { license(st, server, &p.get_name(), Some(tier), true); licenses(st, p, *back); }
             _ => {}
         },
     }
@@ -377,8 +490,9 @@ fn sell(st: &mut State, p: &Player, unit: f64, count: Option<u8>) -> String {
         stack.set_count(have - n);
         inv.set_item_in_hand(Hand::Right, Some(stack));
     }
-    let id = st.book.add(&st.cfg, &me, &p.get_name(), text, n, unit, c::now_secs());
+    let id = st.book.add(&st.cfg, &me, &p.get_name(), text.clone(), n, unit, c::now_secs());
     save(st);
+    c::log_info(&format!("market venda id={} vendedor={} item={} quantidade={} preco={}", id, p.get_name(), defs::name(&text), n, unit * f64::from(n)));
     let total = st.book.listings.iter().find(|l| l.id == id).map_or(0.0, |l| l.price);
     msg(&format!("&aAnunciado (#{id}): {n} por {} ({} a unidade). Sem taxa: voce recebe tudo", money(total), money(unit)))
 }
@@ -415,7 +529,18 @@ fn license(st: &mut State, server: &Server, name: &str, listings: Option<u32>, b
         }
     }
     let Some(lic) = st.book.grant(&st.cfg, &me, tier.listings, now) else { return Vec::new() };
-    save(st);
+    if !save(st) {
+        match current {
+            Some(old) => { st.book.licenses.insert(me.clone(), old); }
+            None => { st.book.licenses.remove(&me); }
+        }
+        if c::game::money::deposit(&p.get_name(), tier.price).is_none() {
+            st.book.owe(&me, &p.get_name(), tier.price);
+        }
+        c::log_info(&format!("market licenca erro ao salvar jogador={} anuncios={} preco={}", p.get_name(), tier.listings, tier.price));
+        c::tell(&p, &msg("&cLicenca cancelada: erro ao salvar. Avise a staff se o saldo nao voltar"));
+        return Vec::new();
+    }
     c::tell(&p, &msg(&format!("&aComprado: {what}. Vale ate daqui a {}", left(lic.until - now))));
     c::log_info(&format!("license {} for {} until {}", tier.listings, p.get_name(), lic.until));
     Vec::new()
@@ -471,7 +596,9 @@ impl EventHandler<InventoryClickEvent> for OnClick {
             if st.wins.contains_key(&me) {
                 e.cancelled = true;
                 // Next tick: opening the next window from inside the click would close it again
-                st.acts.push(Act::Click { player: me, slot: e.raw_slot });
+                if !st.acts.iter().any(|a| a.player() == me) {
+                    st.acts.push(Act::Click { player: me, slot: e.raw_slot });
+                }
             }
         }
         e
@@ -524,12 +651,12 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, w: &[String]) ->
         }
         Some("meus" | "mine") => {
             let Some(p) = me else { return in_game() };
-            mine(st, &p);
+            mine(st, &p, View::Kinds { page: 0, names: Vec::new() });
             Vec::new()
         }
         Some("caixa" | "box") => {
             let Some(p) = me else { return in_game() };
-            boxed(st, &p);
+            boxed(st, &p, View::Kinds { page: 0, names: Vec::new() });
             Vec::new()
         }
         Some("info") => {

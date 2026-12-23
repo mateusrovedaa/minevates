@@ -845,7 +845,8 @@ impl Shop {
                 notes.push(format!("item {}: sell {} is above buy {}, lowered", i.item, i.sell, i.buy));
                 i.sell = i.buy;
             }
-            if i.buy <= 0.0 && i.sell <= 0.0 {
+            // MINEVATES PATCH: free command buttons open screens.
+            if i.buy <= 0.0 && i.sell <= 0.0 && i.command.as_ref().is_none_or(|cmd| cmd.trim().is_empty()) {
                 notes.push(format!("item {}: no usable price", i.item));
                 return false;
             }
@@ -1396,6 +1397,10 @@ mod tests {
         let d = s.items.last().unwrap();
         assert_eq!((d.item.as_str(), d.buy, d.sell), ("minecraft:diamond", 10.0, 10.0));
         assert!(!s.categories.contains_key("a b"));
+        // MINEVATES PATCH: zero-price command buttons remain usable, unlike unpriced trades.
+        s.items.push(ShopItem { item: "minecraft:chest".into(), category: "ores".into(), buy: 0.0, sell: 0.0, slot: None, command: Some("market abrir {player}".into()), name: None, lore: Vec::new() });
+        assert!(s.clean().is_empty());
+        assert!(s.items.iter().any(|item| item.command.is_some()));
         // The sample survives a round trip through TOML
         let text = toml::to_string_pretty(&Shop::sample(false)).unwrap();
         let back: Shop = toml::from_str(&text).unwrap();

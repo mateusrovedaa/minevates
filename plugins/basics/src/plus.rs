@@ -137,6 +137,11 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             Some(Vec::new())
         }
         "shop" => {
+            // MINEVATES PATCH: console can return a market visitor to the shop.
+            if me.is_none() {
+                let Some(p) = arg(0).and_then(|name| server.get_player_by_name(name)) else { return Some(Vec::new()) };
+                return Some(crate::gui::open_shop(st, server, &p, None));
+            }
             let p = need_player!();
             Some(crate::gui::open_shop(st, server, &p, arg(0)))
         }
