@@ -1,0 +1,110 @@
+From 40e7f4044745dac47c3b9c9aa5a02e14fdf15ef9 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Wed, 23 Dec 2026 17:03:38 -0300
+Subject: [PATCH] minevates: a raid wave spawns on the ground of the chosen
+ column (#157)
+
+find_random_spawn_pos used the village centre's height for every column and
+returned the first candidate, so raiders spawned in water, in the air or inside
+stone. Take the surface height of the column, accept only ground a pillager can
+spawn on (or a snow layer), in a loaded chunk, and skip bad columns; with no
+valid ground the wave waits for the next tick instead of spawning at the centre.
+---
+ crates/pumpkin-core/src/world/raid.rs | 38 ++++++++++++++++++++-------
+ 1 file changed, 28 insertions(+), 10 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/world/raid.rs b/crates/pumpkin-core/src/world/raid.rs
+index c6e75b499..2a0b9a98c 100644
+--- a/crates/pumpkin-core/src/world/raid.rs
++++ b/crates/pumpkin-core/src/world/raid.rs
+@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
+ use std::sync::Arc;
+ use uuid::Uuid;
+ 
++use pumpkin_data::Block;
+ use pumpkin_data::data_component_impl::EquipmentSlot;
+ use pumpkin_data::effect::StatusEffect;
+ use pumpkin_data::entity::EntityType;
+@@ -12,6 +13,7 @@ use pumpkin_util::difficulty::Difficulty;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::math::vector3::Vector3;
+ use pumpkin_util::text::TextComponent;
++use pumpkin_world::chunk::ChunkHeightmapType;
+ use pumpkin_world::world_info::data_files::{RaidSaveEntry, RaidsData};
+ 
+ use crate::entity::EntityBase;
+@@ -20,6 +22,7 @@ use crate::entity::player::Player;
+ use crate::entity::r#type::from_type;
+ use crate::world::World;
+ use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
++use crate::world::natural_spawner::is_spawn_position_ok;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum RaidStatus {
+@@ -556,7 +559,11 @@ impl Raid {
+     }
+ 
+     #[must_use]
+-    pub fn find_random_spawn_pos(&self, max_tries: usize) -> Option<BlockPos> {
++    // MINEVATES PATCH: the wave stands on the surface of the chosen column, on ground a pillager
++    // could spawn on (not in water, not in the air, not inside blocks), in a loaded chunk; a bad
++    // column is skipped. It used the village centre's height for every column and took the first.
++    // The returned position is the block under the feet: `spawn_group` adds 1.
++    pub fn find_random_spawn_pos(&self, world: &Arc<World>, max_tries: usize) -> Option<BlockPos> {
+         let seconds_remaining = self.raid_cooldown_ticks / 20;
+         let how_far = 0.22 * (seconds_remaining as f32) - 0.24;
+         let start_angle = rand::random::<f32>() * std::f32::consts::PI * 2.0;
+@@ -569,11 +576,18 @@ impl Raid {
+             let spawn_z = self.center.0.z
+                 + ((angle.sin() * 32.0 * how_far) as i32)
+                 + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
+-            let spawn_y = self.center.0.y;
+-
+-            if (spawn_y - self.center.0.y).abs() <= 96 {
+-                let spawn_pos = BlockPos(Vector3::new(spawn_x, spawn_y, spawn_z));
+-                return Some(spawn_pos);
++            if !world.is_loaded(&BlockPos::new(spawn_x, self.center.0.y, spawn_z)) {
++                continue;
++            }
++            let spawn_y =
++                world.get_heightmap_height(ChunkHeightmapType::WorldSurface, spawn_x, spawn_z);
++            let feet = BlockPos::new(spawn_x, spawn_y, spawn_z);
++            let on_ground = is_spawn_position_ok(world, &feet, &EntityType::PILLAGER)
++                || (world.get_block(&feet.down()) == &Block::SNOW
++                    && world.get_block_state(&feet).is_air());
++
++            if (spawn_y - self.center.0.y).abs() <= 96 && on_ground {
++                return Some(feet.down());
+             }
+         }
+         None
+@@ -778,7 +792,7 @@ impl Raid {
+                     }
+                 } else {
+                     if self.wave_spawn_pos.is_none() && self.raid_cooldown_ticks % 5 == 0 {
+-                        self.wave_spawn_pos = self.find_random_spawn_pos(8);
++                        self.wave_spawn_pos = self.find_random_spawn_pos(world, 8);
+                     }
+ 
+                     if self.raid_cooldown_ticks == 300 || self.raid_cooldown_ticks % 20 == 0 {
+@@ -807,10 +821,14 @@ impl Raid {
+             }
+ 
+             while self.should_spawn_group() {
+-                let spawn_pos = self
++                // MINEVATES PATCH: no valid ground nearby: the wave waits and the next tick tries
++                // again (it fell back to the village centre, which may be in the water too).
++                let Some(spawn_pos) = self
+                     .wave_spawn_pos
+-                    .or_else(|| self.find_random_spawn_pos(20))
+-                    .unwrap_or(self.center);
++                    .or_else(|| self.find_random_spawn_pos(world, 20))
++                else {
++                    break;
++                };
+ 
+                 self.started = true;
+                 self.spawn_group(world, spawn_pos);
+-- 
+2.55.0
+

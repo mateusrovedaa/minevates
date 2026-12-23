@@ -332,6 +332,16 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0081 (issue #157) a onda da raid nasce no chão. O `find_random_spawn_pos` do `Raid` usava a
+altura do centro da vila em toda coluna sorteada e aceitava a primeira: os mobs nasciam onde
+caísse, na água, no ar ou dentro da pedra, e as farms de raid sobre a água não funcionavam. Agora,
+como no jogo oficial, a coluna sorteada dá a altura da superfície (heightmap `WorldSurface`), só
+vale chão onde um saqueador poderia nascer (`is_spawn_position_ok`, `OnGround`: bloco sólido
+embaixo, espaço livre e sem líquido) ou uma camada de neve, e só em chunk carregada; uma coluna
+ruim é pulada. Sem nenhum lugar válido, a onda espera e tenta de novo no tick seguinte (antes
+nascia no centro da vila). Teste com bots `tests/bots/raid-chao.sh`: a vila fica numa sala em
+y 0 dentro da pedra; sem o 0081 a onda nasce em y 2, dentro da pedra.
+
 0080 (issue #153) o carrinho é sólido para as outras entidades, como o barco e como no jogo
 oficial. O Pumpkin não declarava `is_collidable` no `AbstractMinecart`, e o padrão é `false`: a
 colisão de movimento (`get_entity_collisions`) ignorava o carrinho, e um carrinho que caía sobre
