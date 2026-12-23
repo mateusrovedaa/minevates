@@ -430,10 +430,7 @@ details.log li b{color:var(--ink)}
     <h4>Correções</h4>
     <ul>
       <li>Mapas de tesouro e de exploração encontrados em baús (naufrágios, ruínas oceânicas e acampamentos abandonados) e mapas vendidos por cartógrafos agora mostram a prévia de água e costa, o marcador do destino e o nome traduzido (<a href="https://github.com/mateusrovedaa/minevates/issues/4">#4</a>, corrigido pelo Lucas).</li>
-    </ul>
-    <h4>Desempenho</h4>
-    <ul>
-      <li>De 4 em 4 horas o disco da hospedagem fica lento, e o salvamento automático do mundo esperava por ele: o jogo chegava a parar por 5 a 10 segundos. A parte que ainda segurava o jogo, a lista de portais e de camas e postos de trabalho dos aldeões, agora vai para o disco em segundo plano (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
+      <li>A cama que explode no Nether e no End deixava o lado do travesseiro como bloco fantasma: não quebrava, trocava de lugar com o bloco colocado e expulsava por voar quem pisava nela. Agora ela some por inteiro (<a href="https://github.com/mateusrovedaa/minevates/issues/146">#146</a>, achado pelo Arthur).</li>
     </ul>
   </div></details>
 
@@ -446,6 +443,7 @@ details.log li b{color:var(--ink)}
     <h4>Desempenho</h4>
     <ul>
       <li>De 4 em 4 horas o disco da hospedagem fica lento por alguns minutos, e os plugins esperavam por ele: o chat, os comandos e a entrada no servidor chegavam a parar por segundos. Agora os dados dos plugins ficam na memória e vão para o disco em segundo plano, então essa lentidão não segura mais o jogo (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
+      <li>De 4 em 4 horas o disco da hospedagem fica lento, e o salvamento automático do mundo esperava por ele: o jogo chegava a parar por 5 a 10 segundos. A parte que ainda segurava o jogo, a lista de portais e de camas e postos de trabalho dos aldeões, agora vai para o disco em segundo plano (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
       <li>O servidor passa a registrar o que faltou à máquina (processador, disco ou memória) a cada travada, para acharmos de onde vêm as que sobraram (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
     </ul>
     <h4>Eventos</h4>
