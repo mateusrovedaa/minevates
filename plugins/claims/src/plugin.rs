@@ -118,6 +118,7 @@ fn problem(th: bool, p: &Problem) -> String {
         Problem::TooBig => tr(th, "&cที่ดินใหญ่เกินไป", "&cEsse Terreno e grande demais").to_owned(),
         Problem::Overlaps(who) => format!("&c{} {who}", tr(th, "ทับที่ดินของ", "Isso invade o Terreno de")),
         Problem::NeedBlocks(n) => format!("&c{} {n} {}", tr(th, "บล็อกจองไม่พอ ขาดอีก", "Blocos de Terreno insuficientes, faltam"), tr(th, "บล็อก", "blocos")),
+        Problem::Protected(id) => format!("&c{} &f{id}", tr(th, "ทับพื้นที่ของเซิร์ฟเวอร์:", "Isso invade uma area protegida do servidor:")),
         Problem::TooMany(n) => format!("&c{} {n} {}", tr(th, "จองได้ไม่เกิน", "No maximo"), tr(th, "ที่", "Terrenos por jogador")),
     }
 }
@@ -226,6 +227,18 @@ fn same_clan(st: &mut State, a: &str, b: &str) -> bool {
     ta.is_some() && ta == tag(b)
 }
 
+/// MINEVATES PATCH: no claim on a region of the server where building is refused (a /claim had made one inside the
+/// spawn: it blocked a Christmas present and the spawn's doors and buttons for everybody). Asked of the regions plugin.
+/// ponytail: no answer (regions not installed, or busy that instant) lets the claim through; refuse then if it matters.
+fn regions_allow(k: &str, dim: &str, a: (i32, i32), b: (i32, i32)) -> Result<(), Problem> {
+    let ask = serde_json::json!({ "kind": "area", "flag": "build", "world": dim, "x1": a.0, "z1": a.1, "x2": b.0, "z2": b.1, "player": k });
+    let answer = c::ipc("regions", &ask);
+    match answer.as_ref().and_then(|a| a.get("regions")?.as_array()?.first()) {
+        Some(id) => Err(Problem::Protected(id.as_str().unwrap_or_default().to_owned())),
+        None => Ok(()),
+    }
+}
+
 /// A right click with the claim tool.
 fn tool_click(st: &mut State, p: &Player, x: i32, z: i32) {
     let th = st.cfg.thai();
@@ -235,7 +248,7 @@ fn tool_click(st: &mut State, p: &Player, x: i32, z: i32) {
     let left = free(st, &k);
     let session = st.sessions.entry(k.clone()).or_default();
     let line = if let Some((id, fixed)) = session.resize.take() {
-        match st.book.resize(&st.cfg, id, fixed, (x, z), left) {
+        match regions_allow(&k, &dim, fixed, (x, z)).and_then(|()| st.book.resize(&st.cfg, id, fixed, (x, z), left)) {
             Ok(()) => {
                 st.dirty = true;
                 if let Some(cl) = st.book.claims.iter().find(|cl| cl.id == id).cloned() {
@@ -247,7 +260,7 @@ fn tool_click(st: &mut State, p: &Player, x: i32, z: i32) {
         }
     } else if let Some((first_dim, fx, fz)) = session.first.take().filter(|f| f.0 == dim) {
         debug_assert_eq!(first_dim, dim);
-        match st.book.create(&st.cfg, &k, &name, &dim, (fx, fz), (x, z), left, c::now_secs()) {
+        match regions_allow(&k, &dim, (fx, fz), (x, z)).and_then(|()| st.book.create(&st.cfg, &k, &name, &dim, (fx, fz), (x, z), left, c::now_secs())) {
             Ok(id) => {
                 st.dirty = true;
                 st.ledgers.entry(k.clone()).or_default().name = name;
@@ -311,7 +324,7 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, verb: &str, w: &
             let (Some(p), Some((k, dim, x, z))) = (&player, &spot) else { return ingame() };
             let r = arg.parse::<i32>().unwrap_or(st.cfg.claim_radius).clamp(1, land::MAX_SIDE / 2 - 1);
             let left = free(st, k);
-            match st.book.create(&st.cfg, k, &p.get_name(), dim, (x - r, z - r), (x + r, z + r), left, c::now_secs()) {
+            match regions_allow(k, dim, (x - r, z - r), (x + r, z + r)).and_then(|()| st.book.create(&st.cfg, k, &p.get_name(), dim, (x - r, z - r), (x + r, z + r), left, c::now_secs())) {
                 Ok(id) => {
                     st.dirty = true;
                     st.ledgers.entry(k.clone()).or_default().name = p.get_name();

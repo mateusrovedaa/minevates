@@ -151,6 +151,19 @@ impl Map {
         self.regions.iter_mut().find(|r| r.id == id && (r.world == world || !r.global()))
     }
 
+    /// MINEVATES PATCH: the non-global regions of `world` that touch the columns from (x1, z1) to (x2, z2) and refuse
+    /// `flag` to `player` (claims asks before making or growing a claim: a /claim had made one inside the spawn).
+    /// ponytail: a region with `allow` inside a `deny` one does not open a hole here; add when a region needs it.
+    pub fn denied_area(&self, flag: &str, world: &str, (x1, z1): (i32, i32), (x2, z2): (i32, i32), player: Option<&str>) -> Vec<String> {
+        let (ax, bx, az, bz) = (x1.min(x2), x1.max(x2), z1.min(z2), z1.max(z2));
+        self.regions
+            .iter()
+            .filter(|r| !r.global() && r.world == world && r.min[0] <= bx && r.max[0] >= ax && r.min[2] <= bz && r.max[2] >= az)
+            .filter(|r| r.flags.get(flag).is_some_and(|v| v == "deny") && !player.is_some_and(|p| r.knows(p)))
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
     /// The non-global regions a block is in, as their ids (to see when a player walks in).
     pub fn ids_at(&self, world: &str, x: i32, y: i32, z: i32) -> Vec<String> {
         self.regions.iter().filter(|r| !r.global() && r.contains(world, x, y, z)).map(|r| r.id.clone()).collect()
@@ -236,6 +249,17 @@ mod tests {
         // Members do not pass pvp
         assert_eq!(m.say("pvp", "w", -5, 50, -5, Some("m")), Say::Deny);
         assert_eq!(m.ids_at("w", 2, 50, 2), vec!["spawn".to_owned(), "arena".to_owned()]);
+    }
+
+    #[test]
+    fn area_touching_a_region_that_refuses_building() {
+        let m = map();
+        assert_eq!(m.denied_area("build", "w", (-20, -20), (-10, -10), Some("x")), vec!["spawn".to_owned()]);
+        assert_eq!(m.denied_area("build", "w", (-10, -10), (-20, -20), Some("x")), vec!["spawn".to_owned()]);
+        // Members, another world, or outside it
+        assert!(m.denied_area("build", "w", (-20, -20), (-10, -10), Some("m")).is_empty());
+        assert!(m.denied_area("build", "other", (-20, -20), (-10, -10), Some("x")).is_empty());
+        assert!(m.denied_area("build", "w", (-200, -200), (-150, -150), Some("x")).is_empty());
     }
 
     #[test]

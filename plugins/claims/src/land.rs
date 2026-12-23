@@ -178,6 +178,8 @@ pub enum Problem {
     Overlaps(String),
     NeedBlocks(i64),
     TooMany(u32),
+    /// MINEVATES PATCH: touches a region of the server (spawn, arena) where building is refused
+    Protected(String),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

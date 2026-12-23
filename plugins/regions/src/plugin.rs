@@ -507,12 +507,19 @@ impl Plugin for Regions {
         let v: serde_json::Value = serde_json::from_slice(&message).map_err(|e| e.to_string())?;
         let guard = try_lock().ok_or("busy")?;
         let st = guard.as_ref().ok_or("not loaded")?;
-        if v.get("kind").and_then(serde_json::Value::as_str) != Some("flag") {
-            return Err("unknown kind".into());
-        }
         let num = |k: &str| v.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0).floor() as i32;
         let text = |k: &str| v.get(k).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
         let player = v.get("player").and_then(serde_json::Value::as_str).map(|p| p.replace('-', "").to_ascii_lowercase());
+        match v.get("kind").and_then(serde_json::Value::as_str) {
+            Some("flag") => {}
+            // MINEVATES PATCH: `{"kind":"area","flag","world","x1","z1","x2","z2","player"?}` answers
+            // `{"ok":true,"regions":[ids]}`: the regions there that refuse the flag to the player
+            Some("area") => {
+                let ids = st.map.denied_area(&text("flag"), &text("world"), (num("x1"), num("z1")), (num("x2"), num("z2")), player.as_deref());
+                return serde_json::to_vec(&serde_json::json!({ "ok": true, "regions": ids })).map_err(|e| e.to_string());
+            }
+            _ => return Err("unknown kind".into()),
+        }
         let say = st.map.say(&text("flag"), &text("world"), num("x"), num("y"), num("z"), player.as_deref());
         let word = match say {
             Say::Allow => "allow",
