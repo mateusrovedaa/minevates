@@ -132,6 +132,8 @@ Random ticks, block entities e entidades caem quase na mesma proporção (o spaw
 
 **Efeito no jogo.** Mobs longe reagem mais devagar (demoram a decidir para onde ir, a fugir, a procurar trabalho). Perto do jogador, nada muda.
 
+**No Minevates.** Patch 0085 (`[world.dab]`, desligado por padrão): pula os dois `GoalSelector` e o `tick_brain` do mob longe, com exceções para luta, pânico, ferido, corda, montaria, raid, domesticado e chefes. Medição e chaves no `pumpkin-patch/README.md`.
+
 **Como trazer.** Combina bem com a seção 4. No Pumpkin a IA passou por um rework (PR #4092, `entity/ai/brain` e `goal_selector`); o tick de cérebro e de goals é chamado dentro do tick do mob (`entity/mob/mod.rs`). O patch: guardar no mob um "próximo tick de IA" calculado pela distância ao jogador mais próximo e pular `goal_selector.tick` / `brain.tick` até lá. Movimento e física continuam todo tick. Dificuldade média.
 
 ---

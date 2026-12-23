@@ -62,6 +62,17 @@ type = "pump"
 unaudited_reach = 16.0
 knockback_reach = 4.0
 
+# MINEVATES (patch 0085, #95): DAB. Ligado, o mob longe de todos os jogadores escolhe o que fazer
+# só a cada distância²/2^activation_dist_mod ticks (no máximo max_tick_freq); andar, cair e o
+# caminho já escolhido seguem a cada tick. Perto (start_distance) e em luta, pânico, corda,
+# montaria, raid, domesticado e chefes, nada muda. false = como no jogo oficial.
+[world.dab]
+enabled = false
+start_distance = 12
+max_tick_freq = 20
+activation_dist_mod = 8
+blacklisted_entities = []
+
 [networking.query]
 enabled = false
 address = "0.0.0.0:26568"
