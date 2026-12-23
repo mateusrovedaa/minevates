@@ -215,15 +215,17 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
 
 - `market` (mercado entre jogadores, issue #16; entra no servidor agora): em português, sem imposto
   nem taxa (quem vende recebe tudo). As pilas saem pelas licenças: sem licença, 2 anúncios no ar ao
-  mesmo tempo; licenças de 5, 10 e 15 por 30 dias, vendidas na tela de licenças do mercado
+  mesmo tempo; licenças por 30 dias acrescentam 5, 10 ou 15 vagas (total 7, 12 ou 17), vendidas na tela de licenças do mercado
   (a mesma de novo soma 30 dias, outra troca a atual). O preço é por unidade, com faixa por item no
   `config.toml` (`[prices]`) para ir regulando. A primeira tela lista os itens à venda com o menor
   preço por unidade; um clique mostra os anúncios daquele item do mais barato ao mais caro.
   A categoria Mercado abre o mercado diretamente; as telas voltam à loja e à tela anterior,
   e a tela de licenças mostra preços e pede confirmação. Anúncios próprios aparecem em cinza e
   não podem ser comprados e permitem confirmar o cancelamento. Compras parciais escolhem a
-  quantidade; preços novos por unidade aceitam até dois decimais e anúncios antigos cujo preço
-  unitário não fecha em centavos só podem ser comprados inteiros. Vendas com vendedor offline
+  quantidade; preços por unidade aceitam até dois decimais. A venda pela interface agrupa pilhas
+  com os mesmos componentes e limita cada anúncio ao máximo de uma pilha do item. A API não expõe
+  componentes padrão explicitamente removidos, que podem não ser preservados no anúncio.
+  Vendas com vendedor offline
   geram avisos no próximo login; ao voltar para uma versão anterior, entregue os avisos pendentes
   do campo `notices` de `market.json` antes de reiniciar com a versão antiga. A lista soma as
   unidades e mostra a quantidade de ofertas; operações
@@ -273,7 +275,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
   sha256 `35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a`
 - `perms-0.10.1-minevates.wasm`
   sha256 `11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac`
-- `market-0.10.1-minevates.wasm` — SHA-256 `a972c8f7ac78a0e82891907c6aec901b974e51d85ccfda0fc98132af9eed864c`
+- `market-0.10.1-minevates.wasm` — SHA-256 `51e96ac5583039763e1dce4a753eabc6c3896ccb421b23dd1e62b84b46c1c248`
   sha256 `12d8e6f799f293bc047ee40908cd716d09707153f638bd72ab8c989cab4814c9`
 - `regions-0.10.1-minevates.wasm`
   sha256 `baeef8120f8d9aa969565dd49adbe075689a6105f0bdac52f261cc95ea41ab99`

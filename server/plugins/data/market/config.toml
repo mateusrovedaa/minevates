@@ -5,7 +5,7 @@
 free-listings = 2
 # Quanto tempo um anuncio fica no ar; o que nao vende volta para /market caixa.
 listing-hours = 168
-# Licencas: vendidas na tela de licencas do mercado.
+# Licencas somam vagas as gratuitas: +5, +10 ou +15 (total 7, 12 ou 17 com 2 gratis).
 # A mesma de novo soma os dias; outra troca a atual a partir da compra.
 license-days = 30
 licenses = [

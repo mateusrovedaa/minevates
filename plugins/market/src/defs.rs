@@ -141,14 +141,11 @@ pub struct Listing {
 impl Listing {
     pub fn may_buy(&self, buyer: &str) -> bool { self.seller != buyer }
 
-    /// A partial split is only valid when the old record has an exact whole-cent unit price.
     pub fn quote(&self, expected: &Listing, quantity: u8, now: u64) -> Option<(f64, f64)> {
         if self != expected || self.ends <= now || quantity == 0 || quantity > self.count { return None; }
         if quantity == self.count { return Some((self.price, 0.0)); }
-        let cents = (self.price * 100.0).round() as u64;
-        if cents % u64::from(self.count) != 0 { return None; }
-        let unit = cents / u64::from(self.count);
-        Some(((unit * u64::from(quantity)) as f64 / 100.0, (unit * u64::from(self.count - quantity)) as f64 / 100.0))
+        let price = round2(self.unit() * f64::from(quantity));
+        Some((price, round2(self.price - price)))
     }
 
     pub fn unit(&self) -> f64 {
@@ -251,7 +248,7 @@ impl Book {
     /// Listings a player may have up at once.
     pub fn limit(&self, cfg: &Config, key: &str, now: u64) -> u32 {
         let licensed = self.licenses.get(key).filter(|l| l.until > now).map_or(0, |l| l.listings);
-        licensed.max(cfg.free_listings)
+        cfg.free_listings.saturating_add(licensed)
     }
 
     /// A license bought: the same one again adds its days to what is left, another one replaces
@@ -326,14 +323,16 @@ mod tests {
         let mut book = Book::default();
         assert_eq!(book.limit(&cfg, "a", 0), 2);
         assert_eq!(book.grant(&cfg, "a", 7, 0), None);
+        book.grant(&cfg, "b", 5, 100);
+        assert_eq!(book.limit(&cfg, "b", 100), 7);
         let lic = book.grant(&cfg, "a", 10, 100).unwrap();
         assert_eq!(lic.until, 100 + 30 * DAY);
-        assert_eq!(book.limit(&cfg, "a", 100 + 30 * DAY - 1), 10);
+        assert_eq!(book.limit(&cfg, "a", 100 + 30 * DAY - 1), 12);
         assert_eq!(book.limit(&cfg, "a", 100 + 30 * DAY), 2);
         // The same again adds 30 days; another one starts over from now
         assert_eq!(book.grant(&cfg, "a", 10, 200).unwrap().until, 100 + 60 * DAY);
         assert_eq!(book.grant(&cfg, "a", 15, 300).unwrap().until, 300 + 30 * DAY);
-        assert_eq!(book.limit(&cfg, "a", 300), 15);
+        assert_eq!(book.limit(&cfg, "a", 300), 17);
         // Once it ran out, buying it again counts from the day of buying
         assert_eq!(book.grant(&cfg, "a", 15, 300 + 40 * DAY).unwrap().until, 300 + 70 * DAY);
         // A limit of 2 with no license, listings up already stay
@@ -397,9 +396,6 @@ mod tests {
         let mut changed = old.clone(); changed.count = 2; changed.price = 2.46;
         assert_eq!(changed.quote(&old, 1, 1), None);
         assert_eq!(old.quote(&old, 1, old.ends), None);
-        let mut legacy = old.clone(); legacy.price = 1.0;
-        assert_eq!(legacy.quote(&legacy, 1, 1), None);
-        assert_eq!(legacy.quote(&legacy, 3, 1), Some((1.0, 0.0)));
         let mut last = old.clone(); last.count = 1; last.price = 1.23;
         assert_eq!(last.quote(&last, 1, 1), Some((1.23, 0.0)));
         let old_book: Book = serde_json::from_str("{}").unwrap();
