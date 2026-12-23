@@ -332,6 +332,39 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0082 (issue #95) as entidades voltam a rodar em ilhas paralelas. Em 23/12, com 6 jogadores e
+1.407 entidades, o `/perfil` mostrou 0% dos ticks de entidade em paralelo e 47 ms por tick só de
+entidades. Duas causas, as duas corrigidas aqui:
+
+O papagaio era sempre "alcance global" (`ParrotEntity::has_global_tick_reach`, do PR #4486 do
+Pumpkin): bastava um papagaio no mundo, selvagem que fosse, para o planejamento desistir e rodar
+todas as entidades uma de cada vez (`% serie: entidade global` era 48 em 28 h). O que ele faz longe
+de si: imitar o som de um mob num raio de 20 blocos e pousar no ombro do dono encostado nele, os
+dois dentro do raio conservador (margem 16 + alcance de seguir). O único alcance longo de verdade é
+o teleporte até o dono a mais de 12 blocos (`FollowOwnerGoal`), então agora só conta como global o
+papagaio domesticado, sem ordem de sentar, com o dono no mesmo mundo a mais de 16 blocos.
+
+Nos outros ticks o plano estourava o orçamento de trabalho. Um mob sem tick auditado (aldeão,
+zumbi, esqueleto) alcança uma caixa de uns 100 blocos; numa fazenda densa todas se sobrepõem e cada
+célula de 16 blocos guarda centenas delas. `Grid::union_overlapping` percorria todos os membros de
+cada célula coberta só em parte, quadrático no tamanho da fazenda: 600 mobs em duas fazendas
+gastavam 8,6 milhões de passos contra um orçamento de 262.144. Agora a célula cujos membros já estão
+num conjunto só custa um passo (e para no primeiro que encosta, se o mob ainda não está nele), e o
+orçamento (`MAX_PLANNING_WORK`) é 8 vezes maior. Três testes do Pumpkin que conferem o estouro do
+orçamento usam caixas maiores. Teste de unidade `dense_clusters_of_conservative_reaches_fit_the_budget`
+(falha com qualquer uma das duas mudanças sozinha).
+
+O `/perfil` mostra o tempo do plano (`entidades: plano de ilhas`, já incluído em `entidades`), em
+que passo ele desistiu (`plano falhou em resolve`, `prune_block_writes`, `partition`), a ilha
+dominante e a fatia da maior ilha. Testes com bots: `tests/bots/papagaio-paralelo.sh` (com papagaios
+selvagens, `% serie: entidade global` vai de 100 para 0 e o domesticado continua pousando no ombro)
+e `tests/bots/ilhas-paralelo.sh` (`N=350`: quatro fazendas, cerca de 1.450 entidades; sem o 0082 o
+plano desiste em `resolve` ou `prune_block_writes` em todo tick; com o 0082, 100% dos ticks em
+paralelo, 26 ilhas, a maior com 25%). Num Mac de 10 núcleos dividido com outros testes, as entidades
+levaram 16,8 ms sem o 0082 e 10,7 ms com ele (3,1 ms de plano) com a máquina pouco carregada, e 25,4
+contra 17,2 ms (4,7 ms de plano) com carga média de 4 a 34. O servidor tem 4 vCPUs e um processador
+mais lento: conferir `entidades: plano de ilhas` no `/perfil` depois da atualização.
+
 0081 (issue #157) a onda da raid nasce no chão. O `find_random_spawn_pos` do `Raid` usava a
 altura do centro da vila em toda coluna sorteada e aceitava a primeira: os mobs nasciam onde
 caísse, na água, no ar ou dentro da pedra, e as farms de raid sobre a água não funcionavam. Agora,

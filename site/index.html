@@ -435,6 +435,10 @@ details.log li b{color:var(--ink)}
       <li>Carrinho que caía sobre outro (com o trilho de baixo quebrado, ou fora do trilho) ficava dentro dele. Agora um carrinho fica em cima do outro, como no jogo original (<a href="https://github.com/mateusrovedaa/minevates/issues/153">#153</a>, achado pelo Vitinzada).</li>
       <li>Os mobs da raid nasciam em qualquer altura: dentro d'água, no ar ou até dentro da pedra, e as farms de raid não funcionavam. Agora eles nascem no chão, em cima de bloco sólido e fora d'água, como no jogo original (<a href="https://github.com/mateusrovedaa/minevates/issues/157">#157</a>).</li>
     </ul>
+    <h4>Desempenho</h4>
+    <ul>
+      <li>Menos lag com muitos jogadores online: o servidor processava todos os mobs um de cada vez, sem usar os outros núcleos da máquina. Bastava um papagaio no mundo, mesmo selvagem, ou uma fazenda grande de aldeões ou de ferro. Agora cada região com jogadores roda em paralelo (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
+    </ul>
     <h4>Economia</h4>
     <ul>
       <li><b>Mercado dos jogadores!</b> Abra o <b>/market</b> e escolha <b>Vender um item</b>, ou segure um item e use <b>/market vender &lt;preço por unidade&gt; [quantidade]</b>. Quem quer comprar abre <b>/market</b> (ou o <b>/shop</b>, categoria Mercado), escolhe o item e vê os anúncios do mais barato ao mais caro. Não tem taxa: quem vende recebe tudo. Todo mundo pode ter 2 anúncios no ar ao mesmo tempo; licenças de 30 dias acrescentam 5, 10 ou 15 vagas, para um total de 7, 12 ou 17 anúncios. Anúncio que não vende em 7 dias volta para <b>/market caixa</b> (<a href="https://github.com/mateusrovedaa/minevates/issues/16">#16</a>).</li>
