@@ -1,0 +1,38 @@
+From fe1d4f6986656e574261d94c9f095663c3ccc0ba Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Wed, 23 Dec 2026 09:48:21 -0300
+Subject: [PATCH] minevates: an exploding bed tells the client both halves are
+ gone (#146)
+
+---
+ crates/pumpkin-core/src/block/blocks/bed.rs | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/bed.rs b/crates/pumpkin-core/src/block/blocks/bed.rs
+index 6cf00ccb0..71bb3d90f 100644
+--- a/crates/pumpkin-core/src/block/blocks/bed.rs
++++ b/crates/pumpkin-core/src/block/blocks/bed.rs
+@@ -223,8 +223,18 @@ impl BedBlock {
+ 
+         // BedRule.destroyOnUse: BedBlock explodes
+         if world.dimension.bed_rule.destroy_on_use {
+-            world.break_block(&bed_head_pos, None, BlockFlags::SKIP_DROPS);
+-            world.break_block(&bed_foot_pos, None, BlockFlags::SKIP_DROPS);
++            // MINEVATES PATCH: like Level.removeBlock, the halves go with NOTIFY_ALL: without it the client was never told the
++            // head was gone and kept it as a ghost block (#146)
++            world.break_block(
++                &bed_head_pos,
++                None,
++                BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
++            );
++            world.break_block(
++                &bed_foot_pos,
++                None,
++                BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
++            );
+ 
+             let explosion = Explosion::new(
+                 5.0,
+-- 
+2.55.0
+

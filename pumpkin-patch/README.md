@@ -332,6 +332,16 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0079 (issue #146) a cama que explode no Nether e no End some também para o cliente. O Pumpkin
+apagava as duas metades sem avisar ninguém (só `SKIP_DROPS`, sem `NOTIFY_ALL`): o pé ainda chegava
+ao cliente, porque apagar a cabeça quebra o pé por `on_state_replaced` com `NOTIFY_ALL`, mas a cabeça
+ficava como bloco fantasma, que não quebra, troca de lugar com o bloco que o jogador coloca e
+expulsa por voar quem pisa nela. Agora as duas metades saem com `NOTIFY_ALL`, como o
+`removeBlock` do jogo oficial. Teste com bots `tests/bots/cama-explode.sh`: o bot clica numa
+cama no Nether e confere que recebeu o ar nas duas posições (o `mcbot` agora imprime também os
+blocos do pacote de vários blocos de uma seção, que é como o Pumpkin manda mudanças do mesmo
+tick); sem o 0079, a cabeça não chega.
+
 0078 (issue #95) os arquivos de POI (portais, camas e postos de trabalho dos aldeões) são gravados
 por uma thread própria, `poi-escrita`, e não mais pelo tick. O 0012 gravava esses arquivos no tick
 a cada salvamento automático; quando o disco do host para (o backup da hospedagem, de 4 em 4

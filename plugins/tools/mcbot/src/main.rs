@@ -623,6 +623,24 @@ fn main() {
                         let (x, y, z) = unpack_pos(i64::from_be_bytes(raw.try_into().unwrap_or([0; 8])));
                         println!("BLOCK {x} {y} {z} {}", r.varint().unwrap_or(-1));
                     }
+                } else if id == cb::play::SECTION_BLOCKS_UPDATE.0 {
+                    // Several blocks of one section in a tick: printed one by one, like BLOCK_UPDATE
+                    if let Some(raw) = r.take(8) {
+                        let s = i64::from_be_bytes(raw.try_into().unwrap_or([0; 8]));
+                        let (sx, sy, sz) = ((s >> 42) as i32, (s << 44 >> 44) as i32, (s << 22 >> 42) as i32);
+                        for _ in 0..r.varint().unwrap_or(0) {
+                            let mut v = 0i64;
+                            for i in 0..10 {
+                                let Some(b) = r.take(1).map(|b| b[0]) else { break };
+                                v |= i64::from(b & 0x7f) << (7 * i);
+                                if b & 0x80 == 0 {
+                                    break;
+                                }
+                            }
+                            let (x, z, y) = (sx * 16 + (v >> 8 & 15) as i32, sz * 16 + (v >> 4 & 15) as i32, sy * 16 + (v & 15) as i32);
+                            println!("BLOCK {x} {y} {z} {}", v >> 12);
+                        }
+                    }
                 } else if id == cb::play::OPEN_SCREEN.0 {
                     let (wid, kind) = (r.varint().unwrap_or(0), r.varint().unwrap_or(0));
                     *window.lock().unwrap() = (wid, 0);
