@@ -332,6 +332,22 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0084 (issue #95) os mobs procuram só os vizinhos de que precisam. Três buscas por tick de cada
+mob copiavam todas as entidades da caixa em volta e descartavam quase todas; numa farm de
+aldeões essa caixa tem dezenas de aldeões. Pegar itens do chão e o sensor de itens dos aldeões
+pedem ao índice só itens; a colisão do movimento pede só os tipos que podem ser sólidos
+(`may_be_collidable`: barcos e jangadas, carrinhos, shulker, happy ghast e almofada; jogador
+nunca é); e o sensor de vizinhos dos aldeões calcula cada distância uma vez antes de ordenar,
+em vez de ler as duas posições a cada comparação (mesma ordem). Um tipo novo que sobrescreva
+`is_collidable` precisa entrar em `may_be_collidable`. Medição numa cópia da farm de ferro e da
+base do servidor (184 aldeões, `HORA=14000`), as duas versões ligadas ao mesmo tempo para a carga
+da máquina ser a mesma: o tick de um aldeão foi de 21,8 para 18,1 µs e, trocando as portas, de
+15,0 para 12,5 µs (17% a menos; os aldeões juntos, de 3,9 para 3,2 ms por tick). Busca de
+caminho ficou de fora: é só 5% do tick do aldeão nessa farm. Teste de unidade de
+`may_be_collidable` e `tests/bots/aldeao-vizinhos.sh` (o aldeão pega o pão da célula e vai até a
+cenoura que vê, e o que cai em cima de shulker, barco e carrinho fica em cima, e em cima de
+aldeão atravessa), que passa igual antes e depois. O número 0083 não foi usado.
+
 0082 (issue #95) as entidades voltam a rodar em ilhas paralelas. Em 23/12, com 6 jogadores e
 1.407 entidades, o `/perfil` mostrou 0% dos ticks de entidade em paralelo e 47 ms por tick só de
 entidades. Duas causas, as duas corrigidas aqui:
