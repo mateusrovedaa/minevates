@@ -34,8 +34,9 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
-    # Continua revisando cada push, sem pausar depois de 5.
-    auto_pause_after_reviewed_commits: 0
+    # Revisa sozinho só quando o PR é aberto (ou sai de rascunho). Depois de um
+    # push novo, revisa quando alguém comenta `@coderabbitai review`.
+    auto_incremental_review: false
 
   path_filters:
     # Diff de diff do Pumpkin: a triagem lê com a série aplicada.
