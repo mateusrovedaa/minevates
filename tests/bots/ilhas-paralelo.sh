@@ -14,9 +14,29 @@ for b in 0 1 2 3; do   # cada bot primeiro, para os chunks da fazenda carregarem
   c "gamemode creative B$b"
   c "tp B$b $x.5 110 $z.5"
 done
-sleep 10
+# espera (no maximo 60 s) os quatro cantos da fazenda carregarem; sem isso o fill responde "not loaded"
+carregou() {
+  local x=$1 z=$2 dx dz
+  for _ in $(seq 30); do
+    for dx in -13 13; do for dz in -13 13; do
+      tem "execute if loaded $((x + dx)) 100 $((z + dz))" "Test passed" || continue 3
+    done; done
+    return 0
+  done
+  return 1
+}
+# cada fill conferido num ponto dele: piso (centro e cantos), as quatro paredes e o ar de dentro
+recinto() {
+  local x=$1 z=$2 p
+  for p in "$x 99 $z" "$((x - 12)) 99 $((z - 12))" "$((x + 12)) 99 $((z + 12))" \
+    "$x 101 $((z - 13))" "$x 101 $((z + 13))" "$((x - 13)) 101 $z" "$((x + 13)) 101 $z"; do
+    bloco "$p" minecraft:stone || return 1
+  done
+  bloco "$((x + 12)) 104 $((z - 12))" minecraft:air
+}
 for b in 0 1 2 3; do
   read -r x z <<< "${G[$b]}"
+  confere "area da fazenda $b carregada" carregou "$x" "$z"
   c "fill $((x - 12)) 99 $((z - 12)) $((x + 12)) 99 $((z + 12)) minecraft:stone"
   c "fill $((x - 12)) 100 $((z - 12)) $((x + 12)) 104 $((z + 12)) minecraft:air"
   c "fill $((x - 13)) 100 $((z - 13)) $((x + 13)) 101 $((z - 13)) minecraft:stone"
@@ -24,7 +44,7 @@ for b in 0 1 2 3; do
   c "fill $((x - 13)) 100 $((z - 13)) $((x - 13)) 101 $((z + 13)) minecraft:stone"
   c "fill $((x + 13)) 100 $((z - 13)) $((x + 13)) 101 $((z + 13)) minecraft:stone"
   c "tp B$b $x.5 103 $z.5"
-  confere "piso da fazenda $b" bloco "$x 99 $z" minecraft:stone
+  confere "piso, paredes e ar da fazenda $b" recinto "$x" "$z"
 done
 TIPOS=(villager zombie skeleton villager)
 for b in 0 1 2 3; do
