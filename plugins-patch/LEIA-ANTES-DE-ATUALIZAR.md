@@ -212,6 +212,18 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   `saidas` (o `clans` oficial ignora o campo). A administração libera antes
   com `/clan liberar <jogador>` (também no console).
 
+- `market` (mercado entre jogadores, issue #16; entra no servidor agora): em português, sem imposto
+  nem taxa (quem vende recebe tudo). As pilas saem pelas licenças: sem licença, 2 anúncios no ar ao
+  mesmo tempo; licenças de 5, 10 e 15 por 30 dias, vendidas no `/shop` (categoria Mercado), que roda
+  `market licenca {player} <n>` pelo console (clique mostra o preço, shift+clique compra; a mesma
+  de novo soma 30 dias, outra troca a atual). O preço é por unidade, com faixa por item no
+  `config.toml` (`[prices]`) para ir regulando. A primeira tela lista os itens à venda com o menor
+  preço por unidade; um clique mostra os anúncios daquele item do mais barato ao mais caro.
+  `market abrir <jogador>` (botão do `/shop`) abre a tela no tick seguinte. Precisa de
+  `[plugins.overrides.market]` no `pumpkin.toml` (sem ela o Pumpkin não carrega o plugin) e do
+  `config.toml` em `plugins/data/market/`: o deploy automático só troca os `.wasm`, então os dois e
+  a categoria nova do `shop.toml` sobem à mão. Teste: `tests/bots/mercado.sh`.
+
 - `regions` e `claims`: o claims pergunta ao regions antes de criar ou aumentar um Terreno (pelo
   `/claim`, pela pá de ouro ou ao redimensionar) e recusa se ele encosta numa região onde construir
   é proibido para o jogador ("Isso invade uma area protegida do servidor: spawn"). O `/claim`
@@ -251,6 +263,8 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
   sha256 `35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a`
 - `perms-0.10.1-minevates.wasm`
   sha256 `11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac`
+- `market-0.10.1-minevates.wasm`
+  sha256 `12d8e6f799f293bc047ee40908cd716d09707153f638bd72ab8c989cab4814c9`
 - `regions-0.10.1-minevates.wasm`
   sha256 `baeef8120f8d9aa969565dd49adbe075689a6105f0bdac52f261cc95ea41ab99`
 - `rewards-0.10.1-minevates.wasm`

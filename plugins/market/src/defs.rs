@@ -1,9 +1,12 @@
-//! The market's rules and records: listings, the boxes items go back to, fees and taxes. No
-//! server needed here.
+//! The market's rules and records: listings, licenses, price ranges and the boxes items go back
+//! to. No server needed here.
 //!
-//! A player lists what they hold for a price; others buy it with money of the Basics plugin. A
-//! listing that is not sold in time goes to its seller's box. Items are kept as the text of
-//! `mcsv_common::items` (every part of the item), so they come back exactly as they went in.
+//! A player lists what they hold at a price per unit; others buy the whole listing with money of
+//! the Basics plugin. MINEVATES PATCH (issue #16): no tax and no fee: money leaves the economy by
+//! licenses, which raise how many listings a player may have up at once for 30 days. Listings
+//! are shown by item, cheapest per unit first. A listing that is not sold in time goes to its
+//! seller's box. Items are kept as the text of `mcsv_common::items` (every part of the item), so
+//! they come back exactly as they went in.
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -11,70 +14,100 @@ use serde::{Deserialize, Serialize};
 pub const NS: &str = "market";
 /// Longest item text the market keeps; longer items (a full shulker box, say) cannot be sold.
 pub const MAX_ITEM: usize = 30_000;
+const DAY: u64 = 86_400;
+
+/// Lowest and highest price per unit of one item.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Range {
+    pub min: f64,
+    pub max: f64,
+}
+
+/// A license on sale: how many listings at once, and what it costs.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tier {
+    pub listings: u32,
+    pub price: f64,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Config {
-    pub language: String,
-    /// Listings one player may have at once.
-    pub max_listings: u32,
+    /// Listings anybody may have up at once without a license.
+    pub free_listings: u32,
+    /// The licenses on sale (sold through `/market licenca`, which the `/shop` runs).
+    pub licenses: Vec<Tier>,
+    pub license_days: u32,
     /// Hours a listing stays up.
     pub listing_hours: f64,
-    /// Part of the price paid when listing (0.02 = 2 %), not given back.
-    pub listing_fee: f64,
-    /// Part of the price kept from the seller when it sells.
-    pub sales_tax: f64,
+    /// Price per unit for items with no range of their own.
     pub min_price: f64,
     pub max_price: f64,
-    pub currency_symbol: String,
+    /// Ranges per item, by its name without `minecraft:` (`diamond = { min = 5, max = 80 }`).
+    pub prices: BTreeMap<String, Range>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { language: "th".into(), max_listings: 10, listing_hours: 48.0, listing_fee: 0.0, sales_tax: 0.05, min_price: 1.0, max_price: 1e9, currency_symbol: "$".into() }
+        Config {
+            free_listings: 2,
+            licenses: vec![Tier { listings: 5, price: 800.0 }, Tier { listings: 10, price: 1800.0 }, Tier { listings: 15, price: 3000.0 }],
+            license_days: 30,
+            listing_hours: 168.0,
+            min_price: 0.1,
+            max_price: 100_000.0,
+            prices: BTreeMap::new(),
+        }
     }
 }
 
 impl Config {
     pub fn cleaned(mut self) -> Config {
         let d = Config::default();
-        self.language = if self.language.eq_ignore_ascii_case("en") { "en".into() } else { "th".into() };
-        self.max_listings = self.max_listings.clamp(1, 200);
         let fix = |v: f64, lo: f64, hi: f64, def: f64| if v.is_finite() { v.clamp(lo, hi) } else { def };
+        self.free_listings = self.free_listings.min(200);
+        self.licenses.retain(|t| t.listings > 0 && t.price.is_finite() && t.price >= 0.0);
+        self.licenses.iter_mut().for_each(|t| t.listings = t.listings.min(200));
+        self.license_days = self.license_days.clamp(1, 365);
         self.listing_hours = fix(self.listing_hours, 0.1, 24.0 * 60.0, d.listing_hours);
-        self.listing_fee = fix(self.listing_fee, 0.0, 0.5, d.listing_fee);
-        self.sales_tax = fix(self.sales_tax, 0.0, 0.5, d.sales_tax);
         self.min_price = fix(self.min_price, 0.01, 1e12, d.min_price);
         self.max_price = fix(self.max_price, self.min_price, 1e13, d.max_price);
-        self.currency_symbol = self.currency_symbol.chars().take(4).collect();
+        self.prices = std::mem::take(&mut self.prices)
+            .into_iter()
+            .filter(|(_, r)| r.min.is_finite() && r.max.is_finite() && r.min > 0.0 && r.max >= r.min)
+            .map(|(k, r)| (k.trim_start_matches("minecraft:").to_owned(), r))
+            .collect();
         self
     }
 
-    pub fn thai(&self) -> bool {
-        self.language == "th"
+    /// The price range per unit of an item (its record text or its name).
+    pub fn range(&self, item: &str) -> Range {
+        self.prices.get(name(item)).copied().unwrap_or(Range { min: self.min_price, max: self.max_price })
     }
 
-    pub fn money(&self, n: f64) -> String {
-        let whole = n.trunc() as i64;
-        let cents = ((n - n.trunc()) * 100.0).round() as i64;
-        let mut digits = whole.abs().to_string();
-        let mut out = String::new();
-        while digits.len() > 3 {
-            let tail = digits.split_off(digits.len() - 3);
-            out = format!(",{tail}{out}");
-        }
-        out = format!("{}{digits}{out}", if whole < 0 { "-" } else { "" });
-        if cents != 0 { format!("{}{out}.{:02}", self.currency_symbol, cents.abs()) } else { format!("{}{out}", self.currency_symbol) }
+    pub fn tier(&self, listings: u32) -> Option<Tier> {
+        self.licenses.iter().copied().find(|t| t.listings == listings)
     }
+}
 
-    /// What listing costs, and what the seller gets when it sells.
-    pub fn fee(&self, price: f64) -> f64 {
-        round2(price * self.listing_fee)
-    }
+/// `diamond` of `diamond`, `minecraft:diamond` or `diamond_sword|<data>` (as `mcsv_common::items::name`).
+pub fn name(item: &str) -> &str {
+    item.split('|').next().unwrap_or(item).trim_start_matches("minecraft:")
+}
 
-    pub fn payout(&self, price: f64) -> f64 {
-        round2(price * (1.0 - self.sales_tax))
+/// `1.234 pilas`, `12,50 pilas`.
+pub fn money(n: f64) -> String {
+    let n = round2(n);
+    let whole = n.abs().trunc() as u64;
+    let cents = ((n.abs() - n.abs().trunc()) * 100.0).round() as u64;
+    let mut digits = whole.to_string();
+    let mut out = String::new();
+    while digits.len() > 3 {
+        let tail = digits.split_off(digits.len() - 3);
+        out = format!(".{tail}{out}");
     }
+    let sign = if n < 0.0 { "-" } else { "" };
+    if cents == 0 { format!("{sign}{digits}{out} pilas") } else { format!("{sign}{digits}{out},{cents:02} pilas") }
 }
 
 pub fn round2(n: f64) -> f64 {
@@ -88,16 +121,30 @@ pub struct Listing {
     pub seller_name: String,
     pub item: String,
     pub count: u8,
+    /// For the whole listing.
     pub price: f64,
     /// Epoch seconds.
     pub listed: u64,
     pub ends: u64,
 }
 
+impl Listing {
+    pub fn unit(&self) -> f64 {
+        self.price / f64::from(self.count.max(1))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Boxed {
     pub item: String,
     pub count: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct License {
+    pub listings: u32,
+    /// Epoch seconds.
+    pub until: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -111,36 +158,51 @@ pub struct Book {
     pub owed: BTreeMap<String, (String, f64)>,
     /// Sold in all.
     pub sales: u64,
+    /// By player key.
+    pub licenses: BTreeMap<String, License>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refusal {
-    Price,
-    TooMany,
+    /// The range per unit that was broken.
+    Price(Range),
+    /// How many listings the player may have.
+    TooMany(u32),
     NoItem,
     TooBig,
 }
 
-/// Can this be listed? `price` is for the whole stack.
-pub fn may_list(cfg: &Config, book: &Book, seller: &str, item: Option<&str>, price: f64) -> Result<(), Refusal> {
-    if !price.is_finite() || price < cfg.min_price || price > cfg.max_price {
-        return Err(Refusal::Price);
-    }
+/// One item on sale: its name, the cheapest price per unit, and how many listings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kind {
+    pub name: String,
+    pub cheapest: f64,
+    pub listings: usize,
+}
+
+/// Can this be listed? `unit` is the price per unit.
+pub fn may_list(cfg: &Config, book: &Book, seller: &str, item: Option<&str>, unit: f64, now: u64) -> Result<(), Refusal> {
     let Some(item) = item else { return Err(Refusal::NoItem) };
     if item.ends_with("|!") || item.len() > MAX_ITEM {
         return Err(Refusal::TooBig);
     }
-    if book.listings.iter().filter(|l| l.seller == seller).count() >= cfg.max_listings as usize {
-        return Err(Refusal::TooMany);
+    let range = cfg.range(item);
+    if !unit.is_finite() || unit < range.min || unit > range.max {
+        return Err(Refusal::Price(range));
+    }
+    let limit = book.limit(cfg, seller, now);
+    if book.listings.iter().filter(|l| l.seller == seller).count() >= limit as usize {
+        return Err(Refusal::TooMany(limit));
     }
     Ok(())
 }
 
 impl Book {
-    pub fn add(&mut self, cfg: &Config, seller: &str, seller_name: &str, item: String, count: u8, price: f64, now: u64) -> u64 {
+    pub fn add(&mut self, cfg: &Config, seller: &str, seller_name: &str, item: String, count: u8, unit: f64, now: u64) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
-        self.listings.push(Listing { id, seller: seller.to_owned(), seller_name: seller_name.to_owned(), item, count, price: round2(price), listed: now, ends: now + (cfg.listing_hours * 3600.0) as u64 });
+        let price = round2(unit * f64::from(count));
+        self.listings.push(Listing { id, seller: seller.to_owned(), seller_name: seller_name.to_owned(), item, count, price, listed: now, ends: now + (cfg.listing_hours * 3600.0) as u64 });
         id
     }
 
@@ -152,6 +214,7 @@ impl Book {
         for l in gone {
             self.boxes.entry(l.seller).or_default().push(Boxed { item: l.item, count: l.count });
         }
+        self.licenses.retain(|_, lic| lic.until > now);
         n
     }
 
@@ -160,11 +223,43 @@ impl Book {
         Some(self.listings.remove(at))
     }
 
-    /// Newest first.
-    pub fn page(&self, page: usize, per: usize) -> Vec<&Listing> {
-        let mut all: Vec<&Listing> = self.listings.iter().collect();
-        all.sort_by(|a, b| b.listed.cmp(&a.listed).then(b.id.cmp(&a.id)));
-        all.into_iter().skip(page * per).take(per).collect()
+    /// Listings a player may have up at once.
+    pub fn limit(&self, cfg: &Config, key: &str, now: u64) -> u32 {
+        let licensed = self.licenses.get(key).filter(|l| l.until > now).map_or(0, |l| l.listings);
+        licensed.max(cfg.free_listings)
+    }
+
+    /// A license bought: the same one again adds its days to what is left, another one replaces
+    /// it from now. `None` = no such license on sale.
+    pub fn grant(&mut self, cfg: &Config, key: &str, listings: u32, now: u64) -> Option<License> {
+        cfg.tier(listings)?;
+        let days = u64::from(cfg.license_days) * DAY;
+        let from = match self.licenses.get(key) {
+            Some(l) if l.listings == listings && l.until > now => l.until,
+            _ => now,
+        };
+        let lic = License { listings, until: from + days };
+        self.licenses.insert(key.to_owned(), lic);
+        Some(lic)
+    }
+
+    /// The items on sale, by name, each with its cheapest price per unit.
+    pub fn kinds(&self) -> Vec<Kind> {
+        let mut by: BTreeMap<&str, Kind> = BTreeMap::new();
+        for l in &self.listings {
+            let n = name(&l.item);
+            let k = by.entry(n).or_insert_with(|| Kind { name: n.to_owned(), cheapest: f64::INFINITY, listings: 0 });
+            k.cheapest = k.cheapest.min(l.unit());
+            k.listings += 1;
+        }
+        by.into_values().collect()
+    }
+
+    /// The listings of one item, cheapest per unit first (then the oldest).
+    pub fn of_kind(&self, item: &str) -> Vec<&Listing> {
+        let mut all: Vec<&Listing> = self.listings.iter().filter(|l| name(&l.item) == item).collect();
+        all.sort_by(|a, b| a.unit().total_cmp(&b.unit()).then(a.listed.cmp(&b.listed)).then(a.id.cmp(&b.id)));
+        all
     }
 
     pub fn owe(&mut self, key: &str, name: &str, amount: f64) {
@@ -179,16 +274,62 @@ mod tests {
 
     #[test]
     fn listing_rules() {
-        let cfg = Config { max_listings: 2, ..Config::default() };
+        let mut cfg = Config { free_listings: 2, ..Config::default() };
+        cfg.prices.insert("diamond".into(), Range { min: 5.0, max: 80.0 });
         let mut book = Book::default();
-        assert_eq!(may_list(&cfg, &book, "a", Some("diamond"), 0.5), Err(Refusal::Price));
-        assert_eq!(may_list(&cfg, &book, "a", Some("diamond"), f64::NAN), Err(Refusal::Price));
-        assert_eq!(may_list(&cfg, &book, "a", None, 10.0), Err(Refusal::NoItem));
-        assert_eq!(may_list(&cfg, &book, "a", Some("shulker_box|!"), 10.0), Err(Refusal::TooBig));
+        let r = Range { min: 5.0, max: 80.0 };
+        assert_eq!(may_list(&cfg, &book, "a", Some("diamond"), 4.99, 0), Err(Refusal::Price(r)));
+        assert_eq!(may_list(&cfg, &book, "a", Some("minecraft:diamond"), 81.0, 0), Err(Refusal::Price(r)));
+        assert_eq!(may_list(&cfg, &book, "a", Some("diamond"), f64::NAN, 0), Err(Refusal::Price(r)));
+        // No range of its own: the general one
+        assert_eq!(may_list(&cfg, &book, "a", Some("dirt"), 0.1, 0), Ok(()));
+        assert_eq!(may_list(&cfg, &book, "a", None, 10.0, 0), Err(Refusal::NoItem));
+        assert_eq!(may_list(&cfg, &book, "a", Some("shulker_box|!"), 10.0, 0), Err(Refusal::TooBig));
         book.add(&cfg, "a", "A", "diamond".into(), 1, 10.0, 0);
         book.add(&cfg, "a", "A", "diamond".into(), 1, 10.0, 0);
-        assert_eq!(may_list(&cfg, &book, "a", Some("diamond"), 10.0), Err(Refusal::TooMany));
-        assert_eq!(may_list(&cfg, &book, "b", Some("diamond"), 10.0), Ok(()));
+        assert_eq!(may_list(&cfg, &book, "a", Some("diamond"), 10.0, 0), Err(Refusal::TooMany(2)));
+        assert_eq!(may_list(&cfg, &book, "b", Some("diamond"), 10.0, 0), Ok(()));
+        // One sold or taken back: room for another
+        book.take(1);
+        assert_eq!(may_list(&cfg, &book, "a", Some("diamond"), 10.0, 0), Ok(()));
+    }
+
+    #[test]
+    fn licenses_raise_the_limit_for_their_days() {
+        let cfg = Config::default();
+        let mut book = Book::default();
+        assert_eq!(book.limit(&cfg, "a", 0), 2);
+        assert_eq!(book.grant(&cfg, "a", 7, 0), None);
+        let lic = book.grant(&cfg, "a", 10, 100).unwrap();
+        assert_eq!(lic.until, 100 + 30 * DAY);
+        assert_eq!(book.limit(&cfg, "a", 100 + 30 * DAY - 1), 10);
+        assert_eq!(book.limit(&cfg, "a", 100 + 30 * DAY), 2);
+        // The same again adds 30 days; another one starts over from now
+        assert_eq!(book.grant(&cfg, "a", 10, 200).unwrap().until, 100 + 60 * DAY);
+        assert_eq!(book.grant(&cfg, "a", 15, 300).unwrap().until, 300 + 30 * DAY);
+        assert_eq!(book.limit(&cfg, "a", 300), 15);
+        // Once it ran out, buying it again counts from the day of buying
+        assert_eq!(book.grant(&cfg, "a", 15, 300 + 40 * DAY).unwrap().until, 300 + 70 * DAY);
+        // A limit of 2 with no license, listings up already stay
+        book.add(&cfg, "a", "A", "dirt".into(), 1, 1.0, 0);
+        book.expire(300 + 71 * DAY);
+        assert!(book.licenses.is_empty());
+    }
+
+    #[test]
+    fn items_cheapest_per_unit_first() {
+        let cfg = Config::default();
+        let mut book = Book::default();
+        book.add(&cfg, "a", "A", "diamond".into(), 1, 20.0, 1);
+        book.add(&cfg, "b", "B", "minecraft:diamond".into(), 10, 15.0, 2);
+        book.add(&cfg, "c", "C", "dirt".into(), 64, 0.5, 3);
+        book.add(&cfg, "c", "C", "diamond|0010abcd".into(), 2, 15.0, 0);
+        let kinds = book.kinds();
+        assert_eq!(kinds.iter().map(|k| (k.name.as_str(), k.cheapest, k.listings)).collect::<Vec<_>>(), vec![("diamond", 15.0, 3), ("dirt", 0.5, 1)]);
+        let order: Vec<u64> = book.of_kind("diamond").iter().map(|l| l.id).collect();
+        // 15 per unit twice (the older first), then 20
+        assert_eq!(order, vec![4, 2, 1]);
+        assert_eq!(book.listings[1].price, 150.0);
     }
 
     #[test]
@@ -205,12 +346,10 @@ mod tests {
     }
 
     #[test]
-    fn money_and_cuts() {
-        let cfg = Config { listing_fee: 0.02, sales_tax: 0.05, ..Config::default() };
-        assert_eq!(cfg.fee(1000.0), 20.0);
-        assert_eq!(cfg.payout(1000.0), 950.0);
-        assert_eq!(cfg.money(1234567.5), "$1,234,567.50");
-        assert_eq!(cfg.money(12.0), "$12");
+    fn money_in_pilas() {
+        assert_eq!(money(1234567.5), "1.234.567,50 pilas");
+        assert_eq!(money(12.0), "12 pilas");
+        assert_eq!(money(0.1), "0,10 pilas");
         let mut book = Book::default();
         book.owe("k", "Al", 1.25);
         book.owe("k", "Al", 2.0);
@@ -218,14 +357,14 @@ mod tests {
     }
 
     #[test]
-    fn pages_are_newest_first() {
-        let cfg = Config::default();
-        let mut book = Book::default();
-        for t in 0..5 {
-            book.add(&cfg, "a", "A", format!("item{t}"), 1, 10.0, t);
-        }
-        let p0: Vec<&str> = book.page(0, 2).iter().map(|l| l.item.as_str()).collect();
-        assert_eq!(p0, vec!["item4", "item3"]);
-        assert_eq!(book.page(2, 2).len(), 1);
+    fn config_is_cleaned() {
+        let mut cfg = Config::default();
+        cfg.prices.insert("minecraft:iron_ingot".into(), Range { min: 1.0, max: 10.0 });
+        cfg.prices.insert("gold_ingot".into(), Range { min: 5.0, max: 1.0 });
+        cfg.licenses.push(Tier { listings: 0, price: 1.0 });
+        let cfg = cfg.cleaned();
+        assert_eq!(cfg.range("iron_ingot"), Range { min: 1.0, max: 10.0 });
+        assert_eq!(cfg.range("gold_ingot"), Range { min: cfg.min_price, max: cfg.max_price });
+        assert_eq!(cfg.licenses.len(), 3);
     }
 }

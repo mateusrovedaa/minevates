@@ -13,6 +13,10 @@ icon = "minecraft:bread"
 title = "&bMinerios"
 icon = "minecraft:diamond"
 
+[categories.mercado]
+title = "&aMercado dos jogadores"
+icon = "minecraft:emerald"
+
 [categories.vantagens]
 title = "&6Vantagens"
 icon = "minecraft:nether_star"
@@ -739,3 +743,40 @@ item = "minecraft:trident"
 category = "drops"
 buy = 0.0
 sell = 20.0
+
+# Mercado dos jogadores (plugin market, issue #16). Os comandos cobram; buy so aparece.
+[[items]]
+item = "minecraft:chest"
+category = "mercado"
+buy = 0.0
+sell = 0.0
+command = "market abrir {player}"
+name = "&aAbrir o mercado"
+lore = ["&7Itens que os jogadores vendem, do mais barato", "&7Vender: segure o item e use", "&f/market vender <preco por unidade> [quantidade]", "&7Sem taxa: quem vende recebe tudo", "&eClique para abrir"]
+
+[[items]]
+item = "minecraft:paper"
+category = "mercado"
+buy = 800.0
+sell = 0.0
+command = "market licenca {player} 5"
+name = "&fLicenca: 5 anuncios"
+lore = ["&75 anuncios no ar ao mesmo tempo, por 30 dias", "&7(sem licenca: 2)", "&a800 pilas", "&eClique: ver  &6Shift+clique: comprar"]
+
+[[items]]
+item = "minecraft:map"
+category = "mercado"
+buy = 1800.0
+sell = 0.0
+command = "market licenca {player} 10"
+name = "&fLicenca: 10 anuncios"
+lore = ["&710 anuncios no ar ao mesmo tempo, por 30 dias", "&a1800 pilas", "&eClique: ver  &6Shift+clique: comprar"]
+
+[[items]]
+item = "minecraft:book"
+category = "mercado"
+buy = 3000.0
+sell = 0.0
+command = "market licenca {player} 15"
+name = "&fLicenca: 15 anuncios"
+lore = ["&715 anuncios no ar ao mesmo tempo, por 30 dias", "&a3000 pilas", "&eClique: ver  &6Shift+clique: comprar"]

@@ -1,0 +1,30 @@
+# Mercado entre jogadores (/market, issue #16). Depois de mudar: /market recarregar
+# Sem imposto nem taxa: quem vende recebe tudo. As pilas saem da economia pelas licencas.
+
+# Anuncios no ar ao mesmo tempo sem licenca. Vendeu ou cancelou um, pode por outro.
+free-listings = 2
+# Quanto tempo um anuncio fica no ar; o que nao vende volta para /market caixa.
+listing-hours = 168
+# Licencas: vendidas no /shop (Vantagens), que roda "market licenca {player} <anuncios>".
+# A mesma de novo soma os dias; outra troca a atual a partir da compra.
+license-days = 30
+licenses = [
+  { listings = 5, price = 800 },
+  { listings = 10, price = 1800 },
+  { listings = 15, price = 3000 },
+]
+
+# Preco por unidade aceito para itens sem faixa propria.
+min-price = 0.1
+max-price = 100000
+
+# Faixa por item, preco por unidade, para ir regulando. Ponto de partida: o minimo e o que o
+# /shop paga pelo item (ninguem vende abaixo disso) e o maximo e o que o /shop cobra (ninguem
+# compraria acima).
+[prices]
+diamond = { min = 30, max = 150 }
+gold_ingot = { min = 10, max = 60 }
+iron_ingot = { min = 1, max = 40 }
+coal = { min = 1, max = 4 }
+lapis_lazuli = { min = 1.5, max = 8 }
+redstone = { min = 0.5, max = 3 }

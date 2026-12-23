@@ -267,6 +267,13 @@ blocked_permissions = []
 
 [plugins.overrides.skins.environment]
 
+[plugins.overrides.market]
+enabled = true
+allowed_permissions = ["fs.read.data", "fs.write.data"]
+blocked_permissions = []
+
+[plugins.overrides.market.environment]
+
 [plugins.overrides.basics]
 enabled = true
 allowed_permissions = ["fs.read.data", "fs.write.data"]

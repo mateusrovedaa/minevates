@@ -15,3 +15,4 @@ basics.wasm  db2947d156adb214d11c008f54d812533781781a7c4e79e0a3b35d8b3142b057  m
 clans.wasm  882a2745862c7af1d26d81f649355de65f9ecc7a58e54aae6a4a643738c14313  modificado
 oldpvp.wasm  35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a  nosso (minevates/plugins-patch)
 eventos.wasm  274a3c44f91482c404982641e5309f7a1716c0364272c7688bf2ff38205fa960  nosso (minevates/plugins-patch)
+market.wasm  12d8e6f799f293bc047ee40908cd716d09707153f638bd72ab8c989cab4814c9  modificado (traduzido; licenças em vez de imposto, lista por item do mais barato, #16)

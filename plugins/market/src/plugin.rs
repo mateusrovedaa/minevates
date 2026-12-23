@@ -1,9 +1,13 @@
-//! Pumpkin WASM glue for Market: selling from the hand, the windows, buying and paying.
+//! Pumpkin WASM glue for Market: selling from the hand, the windows, buying, paying and licenses.
 //!
 //! Everything is kept in `market.json`, written after every change. Money goes through the
 //! Basics plugin: the buyer pays first, then gets the item; the seller is paid at once (Basics
 //! knows offline players by name), or later when Basics did not answer. Windows are locked:
 //! clicks only choose; items move by this plugin alone.
+//!
+//! MINEVATES PATCH (issue #16): in Portuguese; the first window lists the items on sale, a click
+//! shows that item's listings cheapest per unit first; no tax: licenses (`/market licenca`, run by
+//! the `/shop` from the console) raise how many listings a player may have up at once.
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -21,15 +25,16 @@ use pumpkin_plugin_api::scheduler::SchedulerExt;
 use pumpkin_plugin_api::screens_wit::Screen;
 use pumpkin_plugin_api::{Context, ItemStack, Plugin, PluginMetadata, Server, register_plugin};
 
-use crate::defs::{self, Book, Boxed, Config, MAX_ITEM, NS, Refusal};
+use crate::defs::{self, Book, Boxed, Config, MAX_ITEM, NS, Refusal, money};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const P: &str = "&8[&aMarket&8]&r ";
+const P: &str = "&8[&aMercado&8]&r ";
 const FILE: &str = "market.json";
 const PER_PAGE: usize = 45;
 const SLOT_PREV: u32 = 45;
 const SLOT_MINE: u32 = 48;
 const SLOT_BOX: u32 = 49;
+const SLOT_LICENSE: u32 = 50;
 const SLOT_NEXT: u32 = 53;
 const SLOT_YES: u32 = 11;
 const SLOT_ITEM: u32 = 13;
@@ -37,8 +42,9 @@ const SLOT_NO: u32 = 15;
 
 #[derive(Clone)]
 enum View {
-    Browse { page: usize, ids: Vec<u64> },
-    Confirm { id: u64, back: usize },
+    Kinds { page: usize, names: Vec<String> },
+    Offers { name: String, page: usize, ids: Vec<u64> },
+    Confirm { id: u64, name: String, page: usize },
     Mine { ids: Vec<u64> },
     Box,
 }
@@ -50,6 +56,16 @@ struct Win {
 
 enum Act {
     Click { player: String, slot: i16 },
+    /// `/market abrir <jogador>` from the `/shop`: opened next tick, after the shop's window closed.
+    Open { player: String },
+}
+
+impl Act {
+    fn player(&self) -> &str {
+        match self {
+            Act::Click { player, .. } | Act::Open { player } => player,
+        }
+    }
 }
 
 struct State {
@@ -70,8 +86,8 @@ fn try_lock() -> Option<std::sync::MutexGuard<'static, Option<State>>> {
     }
 }
 
-fn msg(th: bool, thai: &str, english: &str) -> String {
-    format!("{P}{}", if th { thai } else { english })
+fn msg(text: &str) -> String {
+    format!("{P}{text}")
 }
 
 fn save(st: &State) {
@@ -84,9 +100,17 @@ fn stack_of(item: &str, count: u8) -> Option<ItemStack> {
     c::make_stack(&c::items::decode(item), count)
 }
 
-fn left(th: bool, secs: u64) -> String {
-    let (h, m) = (secs / 3600, secs / 60 % 60);
-    if th { format!("{h} ชม. {m} นาที") } else { format!("{h}h {m}m") }
+fn left(secs: u64) -> String {
+    let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
+    if d > 0 { format!("{d}d {h}h") } else { format!("{h}h {m}min") }
+}
+
+fn license_line(st: &State, me: &str) -> String {
+    let now = c::now_secs();
+    match st.book.licenses.get(me).filter(|l| l.until > now) {
+        Some(l) => format!("&7Licenca de &f{} &7anuncios, vale mais &f{}", l.listings, left(l.until - now)),
+        None => format!("&7Sem licenca: &f{} &7anuncios. Mais no &f/shop &7(Vantagens)", st.cfg.free_listings),
+    }
 }
 
 // ---- windows ------------------------------------------------------------------------
@@ -99,81 +123,114 @@ fn open_window(title: &str, rows6: bool) -> (Gui, Inventory) {
     (gui, inv)
 }
 
-fn browse(st: &mut State, p: &Player, page: usize) {
-    let th = st.cfg.thai();
-    let now = c::now_secs();
-    let total = st.book.listings.len().div_ceil(PER_PAGE).max(1);
-    let page = page.min(total - 1);
-    let (gui, inv) = open_window(&format!("{} &8{}/{}", if th { "&8ตลาด" } else { "&8Market" }, page + 1, total), true);
-    let mut ids = Vec::new();
-    for (slot, l) in st.book.page(page, PER_PAGE).into_iter().enumerate() {
-        let Some(stack) = stack_of(&l.item, l.count) else { continue };
-        stack.add_lore(c::game::upright("&8----------"));
-        stack.add_lore(c::game::upright(&format!("&f{} &a{}", if th { "ราคา" } else { "Price" }, st.cfg.money(l.price))));
-        stack.add_lore(c::game::upright(&format!("&7{} {}", if th { "ผู้ขาย" } else { "Seller" }, l.seller_name)));
-        stack.add_lore(c::game::upright(&format!("&7{} {}", if th { "เหลือเวลา" } else { "Ends in" }, left(th, l.ends.saturating_sub(now)))));
-        stack.add_lore(c::game::upright(if th { "&eคลิกเพื่อซื้อ" } else { "&eClick to buy" }));
-        inv.set_item(slot as u32, Some(stack));
-        ids.push(l.id);
-    }
+/// The bottom row every list shows: pages, my listings, my box, my license.
+fn bottom(st: &State, inv: &Inventory, me: &str, page: usize, pages: usize) {
     if page > 0 {
-        inv.set_item(SLOT_PREV, Some(c::game::button("minecraft:arrow", if th { "&eหน้าก่อน" } else { "&ePrevious page" }, &[])));
+        inv.set_item(SLOT_PREV, Some(c::game::button("minecraft:arrow", "&eVoltar", &[])));
     }
-    if page + 1 < total {
-        inv.set_item(SLOT_NEXT, Some(c::game::button("minecraft:arrow", if th { "&eหน้าถัดไป" } else { "&eNext page" }, &[])));
+    if page + 1 < pages {
+        inv.set_item(SLOT_NEXT, Some(c::game::button("minecraft:arrow", "&eProxima pagina", &[])));
+    }
+    let mine = st.book.listings.iter().filter(|l| l.seller == me).count();
+    let limit = st.book.limit(&st.cfg, me, c::now_secs());
+    inv.set_item(SLOT_MINE, Some(c::game::button("minecraft:writable_book", &format!("&fMeus anuncios &7({mine}/{limit})"), &["&7Para vender: segure o item e use".into(), "&f/market vender <preco por unidade> [quantidade]".into()])));
+    let boxed = st.book.boxes.get(me).map_or(0, Vec::len);
+    inv.set_item(SLOT_BOX, Some(c::game::button("minecraft:chest", &format!("&fDevolvidos &7({boxed})"), &["&7Anuncios que venceram sem vender".into()])));
+    inv.set_item(SLOT_LICENSE, Some(c::game::button("minecraft:name_tag", "&fLicenca", &[license_line(st, me)])));
+}
+
+fn kinds(st: &mut State, p: &Player, page: usize) {
+    let kinds = st.book.kinds();
+    let pages = kinds.len().div_ceil(PER_PAGE).max(1);
+    let page = page.min(pages - 1);
+    let (gui, inv) = open_window(&format!("&8Mercado &7{}/{}", page + 1, pages), true);
+    let mut names = Vec::new();
+    for (slot, k) in kinds.iter().skip(page * PER_PAGE).take(PER_PAGE).enumerate() {
+        let Some(stack) = stack_of(&k.name, 1) else { continue };
+        stack.add_lore(c::game::upright(&format!("&fA partir de &a{} &7a unidade", money(k.cheapest))));
+        stack.add_lore(c::game::upright(&format!("&7{} anuncio(s)", k.listings)));
+        stack.add_lore(c::game::upright("&eClique para ver, do mais barato"));
+        inv.set_item(slot as u32, Some(stack));
+        names.push(k.name.clone());
     }
     let me = c::game::key(p);
-    let mine = st.book.listings.iter().filter(|l| l.seller == me).count();
-    inv.set_item(SLOT_MINE, Some(c::game::button("minecraft:writable_book", &format!("{} &7({mine})", if th { "&fของที่ฉันลงขาย" } else { "&fMy listings" }), &[if th { "&7ลงขาย: ถือของแล้วพิมพ์ /market sell <ราคา>".into() } else { "&7To sell: hold it and type /market sell <price>".into() }])));
-    let boxed = st.book.boxes.get(&me).map_or(0, Vec::len);
-    inv.set_item(SLOT_BOX, Some(c::game::button("minecraft:chest", &format!("{} &7({boxed})", if th { "&fกล่องรับของคืน" } else { "&fReturned items" }), &[])));
-    st.wins.insert(me, Win { view: View::Browse { page, ids }, inv });
+    bottom(st, &inv, &me, page, pages);
+    st.wins.insert(me, Win { view: View::Kinds { page, names }, inv });
     p.open_gui(gui);
 }
 
-fn confirm(st: &mut State, p: &Player, id: u64, back: usize) {
-    let th = st.cfg.thai();
-    let Some(l) = st.book.listings.iter().find(|l| l.id == id).cloned() else { return browse(st, p, back) };
-    let (gui, inv) = open_window(if th { "&8ยืนยันการซื้อ" } else { "&8Confirm" }, false);
+fn offers(st: &mut State, p: &Player, name: &str, page: usize) {
+    let now = c::now_secs();
+    let all: Vec<defs::Listing> = st.book.of_kind(name).into_iter().cloned().collect();
+    if all.is_empty() {
+        return kinds(st, p, 0);
+    }
+    let pages = all.len().div_ceil(PER_PAGE).max(1);
+    let page = page.min(pages - 1);
+    let (gui, inv) = open_window(&format!("&8Mercado: {name} &7{}/{}", page + 1, pages), true);
+    let mut ids = Vec::new();
+    for (slot, l) in all.iter().skip(page * PER_PAGE).take(PER_PAGE).enumerate() {
+        let Some(stack) = stack_of(&l.item, l.count) else { continue };
+        stack.add_lore(c::game::upright("&8----------"));
+        stack.add_lore(c::game::upright(&format!("&a{} &7a unidade", money(l.unit()))));
+        stack.add_lore(c::game::upright(&format!("&f{} por {}", money(l.price), l.count)));
+        stack.add_lore(c::game::upright(&format!("&7Vendedor: {}", l.seller_name)));
+        stack.add_lore(c::game::upright(&format!("&7Termina em {}", left(l.ends.saturating_sub(now)))));
+        stack.add_lore(c::game::upright("&eClique para comprar"));
+        inv.set_item(slot as u32, Some(stack));
+        ids.push(l.id);
+    }
+    let me = c::game::key(p);
+    bottom(st, &inv, &me, page, pages);
+    // On the first page, "back" goes to the list of items
+    if page == 0 {
+        inv.set_item(SLOT_PREV, Some(c::game::button("minecraft:arrow", "&eVoltar aos itens", &[])));
+    }
+    st.wins.insert(me, Win { view: View::Offers { name: name.to_owned(), page, ids }, inv });
+    p.open_gui(gui);
+}
+
+fn confirm(st: &mut State, p: &Player, id: u64, name: &str, page: usize) {
+    let Some(l) = st.book.listings.iter().find(|l| l.id == id).cloned() else { return offers(st, p, name, page) };
+    let (gui, inv) = open_window("&8Confirmar a compra", false);
     if let Some(stack) = stack_of(&l.item, l.count) {
         inv.set_item(SLOT_ITEM, Some(stack));
     }
-    inv.set_item(SLOT_YES, Some(c::game::button("minecraft:lime_concrete", &format!("{} &a{}", if th { "&aซื้อในราคา" } else { "&aBuy for" }, st.cfg.money(l.price)), &[])));
-    inv.set_item(SLOT_NO, Some(c::game::button("minecraft:red_concrete", if th { "&cยกเลิก" } else { "&cCancel" }, &[])));
-    st.wins.insert(c::game::key(p), Win { view: View::Confirm { id, back }, inv });
+    inv.set_item(SLOT_YES, Some(c::game::button("minecraft:lime_concrete", &format!("&aComprar por {}", money(l.price)), &[format!("&7{} unidade(s) de {}", l.count, l.seller_name)])));
+    inv.set_item(SLOT_NO, Some(c::game::button("minecraft:red_concrete", "&cCancelar", &[])));
+    st.wins.insert(c::game::key(p), Win { view: View::Confirm { id, name: name.to_owned(), page }, inv });
     p.open_gui(gui);
 }
 
 fn mine(st: &mut State, p: &Player) {
-    let th = st.cfg.thai();
     let me = c::game::key(p);
     let now = c::now_secs();
-    let (gui, inv) = open_window(if th { "&8ของที่ฉันลงขาย" } else { "&8My listings" }, true);
+    let (gui, inv) = open_window("&8Meus anuncios", true);
     let mut ids = Vec::new();
     for (slot, l) in st.book.listings.iter().filter(|l| l.seller == me).take(PER_PAGE).enumerate() {
         let Some(stack) = stack_of(&l.item, l.count) else { continue };
-        stack.add_lore(c::game::upright(&format!("&f{} &a{}", if th { "ราคา" } else { "Price" }, st.cfg.money(l.price))));
-        stack.add_lore(c::game::upright(&format!("&7{} {}", if th { "เหลือเวลา" } else { "Ends in" }, left(th, l.ends.saturating_sub(now)))));
-        stack.add_lore(c::game::upright(if th { "&cคลิกเพื่อเอาคืน" } else { "&cClick to take it back" }));
+        stack.add_lore(c::game::upright(&format!("&a{} &7a unidade, &f{} &7por {}", money(l.unit()), money(l.price), l.count)));
+        stack.add_lore(c::game::upright(&format!("&7Termina em {}", left(l.ends.saturating_sub(now)))));
+        stack.add_lore(c::game::upright("&cClique para cancelar e pegar de volta"));
         inv.set_item(slot as u32, Some(stack));
         ids.push(l.id);
     }
-    inv.set_item(SLOT_PREV, Some(c::game::button("minecraft:arrow", if th { "&eกลับ" } else { "&eBack" }, &[])));
+    inv.set_item(SLOT_PREV, Some(c::game::button("minecraft:arrow", "&eVoltar", &[])));
+    inv.set_item(SLOT_LICENSE, Some(c::game::button("minecraft:name_tag", "&fLicenca", &[license_line(st, &me)])));
     st.wins.insert(me, Win { view: View::Mine { ids }, inv });
     p.open_gui(gui);
 }
 
 fn boxed(st: &mut State, p: &Player) {
-    let th = st.cfg.thai();
     let me = c::game::key(p);
-    let (gui, inv) = open_window(if th { "&8กล่องรับของคืน" } else { "&8Returned items" }, true);
+    let (gui, inv) = open_window("&8Devolvidos", true);
     for (slot, b) in st.book.boxes.get(&me).map(Vec::as_slice).unwrap_or_default().iter().take(PER_PAGE).enumerate() {
         if let Some(stack) = stack_of(&b.item, b.count) {
-            stack.add_lore(c::game::upright(if th { "&eคลิกเพื่อรับ" } else { "&eClick to take it" }));
+            stack.add_lore(c::game::upright("&eClique para pegar"));
             inv.set_item(slot as u32, Some(stack));
         }
     }
-    inv.set_item(SLOT_PREV, Some(c::game::button("minecraft:arrow", if th { "&eกลับ" } else { "&eBack" }, &[])));
+    inv.set_item(SLOT_PREV, Some(c::game::button("minecraft:arrow", "&eVoltar", &[])));
     st.wins.insert(me, Win { view: View::Box, inv });
     p.open_gui(gui);
 }
@@ -181,32 +238,31 @@ fn boxed(st: &mut State, p: &Player) {
 // ---- deals ---------------------------------------------------------------------------
 
 fn buy(st: &mut State, server: &Server, p: &Player, id: u64) {
-    let th = st.cfg.thai();
     let me = c::game::key(p);
     let Some(l) = st.book.listings.iter().find(|l| l.id == id).cloned() else {
-        c::tell(p, &msg(th, "&cมีคนซื้อไปแล้ว", "&cSomeone bought it already"));
+        c::tell(p, &msg("&cAlguem ja comprou esse"));
         return;
     };
     if l.seller == me {
-        c::tell(p, &msg(th, "&cซื้อของตัวเองไม่ได้ (เอาคืนได้ที่ ของที่ฉันลงขาย)", "&cYou cannot buy your own (take it back in My listings)"));
+        c::tell(p, &msg("&cEsse anuncio e seu (cancele em Meus anuncios)"));
         return;
     }
     if c::game::empty_slots(p) == 0 {
-        c::tell(p, &msg(th, "&cกระเป๋าเต็ม ต้องมีช่องว่างก่อน", "&cYour inventory is full: make room first"));
+        c::tell(p, &msg("&cInventario cheio: abra espaco antes"));
         return;
     }
     let Some(stack) = stack_of(&l.item, l.count) else {
-        c::tell(p, &msg(th, "&cเซิร์ฟนี้ไม่มีไอเท็มนี้แล้ว", "&cThis server has no such item any more"));
+        c::tell(p, &msg("&cEsse item nao existe mais neste servidor"));
         return;
     };
     match c::game::money::withdraw(&p.get_name(), l.price) {
         Some(Ok(_)) => {}
         Some(Err(have)) => {
-            c::tell(p, &msg(th, &format!("&cเงินไม่พอ (มี {})", st.cfg.money(have)), &format!("&cNot enough money (you have {})", st.cfg.money(have))));
+            c::tell(p, &msg(&format!("&cPilas insuficientes (voce tem {})", money(have))));
             return;
         }
         None => {
-            c::tell(p, &msg(th, "&cระบบเงิน (Basics) ไม่ตอบ ลองใหม่", "&cThe money plugin (Basics) did not answer: try again"));
+            c::tell(p, &msg("&cO sistema de pilas nao respondeu: tente de novo"));
             return;
         }
     }
@@ -215,24 +271,22 @@ fn buy(st: &mut State, server: &Server, p: &Player, id: u64) {
         // Checked above; never lose what was paid for
         st.book.boxes.entry(me.clone()).or_default().push(Boxed { item: l.item.clone(), count: l.count });
     }
-    let payout = st.cfg.payout(l.price);
-    if c::game::money::deposit(&l.seller_name, payout).is_none() {
-        st.book.owe(&l.seller, &l.seller_name, payout);
+    if c::game::money::deposit(&l.seller_name, l.price).is_none() {
+        st.book.owe(&l.seller, &l.seller_name, l.price);
     }
     st.book.sales += 1;
     save(st);
-    c::tell(p, &msg(th, &format!("&aซื้อแล้วในราคา {}", st.cfg.money(l.price)), &format!("&aBought for {}", st.cfg.money(l.price))));
+    c::tell(p, &msg(&format!("&aComprado por {}", money(l.price))));
     if let Some(seller) = c::game::online(server, &l.seller) {
-        c::tell(&seller, &msg(th, &format!("&a{} ซื้อของของคุณ ได้ {}", p.get_name(), st.cfg.money(payout)), &format!("&a{} bought your item: you got {}", p.get_name(), st.cfg.money(payout))));
+        c::tell(&seller, &msg(&format!("&a{} comprou seu anuncio: voce recebeu {}", p.get_name(), money(l.price))));
     }
 }
 
 /// Put a listing or a boxed item back into the player's inventory.
-fn take_back(st: &mut State, p: &Player, item: &str, count: u8) -> bool {
-    let th = st.cfg.thai();
+fn take_back(p: &Player, item: &str, count: u8) -> bool {
     let Some(stack) = stack_of(item, count) else { return false };
     if !c::game::give_stack(p, stack) {
-        c::tell(p, &msg(th, "&cกระเป๋าเต็ม ต้องมีช่องว่างก่อน", "&cYour inventory is full: make room first"));
+        c::tell(p, &msg("&cInventario cheio: abra espaco antes"));
         return false;
     }
     true
@@ -243,27 +297,36 @@ fn click(st: &mut State, server: &Server, p: &Player, slot: i16) {
     let Some(view) = st.wins.get(&me).map(|w| w.view.clone()) else { return };
     let slot = u32::try_from(slot).unwrap_or(u32::MAX);
     match view {
-        View::Browse { page, ids } => match slot {
-            SLOT_PREV if page > 0 => browse(st, p, page - 1),
-            SLOT_NEXT => browse(st, p, page + 1),
+        View::Kinds { page, names } => match slot {
+            SLOT_PREV if page > 0 => kinds(st, p, page - 1),
+            SLOT_NEXT => kinds(st, p, page + 1),
             SLOT_MINE => mine(st, p),
             SLOT_BOX => boxed(st, p),
-            s if (s as usize) < ids.len() => confirm(st, p, ids[s as usize], page),
+            s if (s as usize) < names.len() => offers(st, p, &names[s as usize], 0),
             _ => {}
         },
-        View::Confirm { id, back } => match slot {
+        View::Offers { name, page, ids } => match slot {
+            SLOT_PREV if page == 0 => kinds(st, p, 0),
+            SLOT_PREV => offers(st, p, &name, page - 1),
+            SLOT_NEXT => offers(st, p, &name, page + 1),
+            SLOT_MINE => mine(st, p),
+            SLOT_BOX => boxed(st, p),
+            s if (s as usize) < ids.len() => confirm(st, p, ids[s as usize], &name, page),
+            _ => {}
+        },
+        View::Confirm { id, name, page } => match slot {
             SLOT_YES => {
                 buy(st, server, p, id);
-                browse(st, p, back);
+                offers(st, p, &name, page);
             }
-            SLOT_NO => browse(st, p, back),
+            SLOT_NO => offers(st, p, &name, page),
             _ => {}
         },
         View::Mine { ids } => match slot {
-            SLOT_PREV => browse(st, p, 0),
+            SLOT_PREV => kinds(st, p, 0),
             s if (s as usize) < ids.len() => {
                 if let Some(l) = st.book.listings.iter().find(|l| l.id == ids[s as usize] && l.seller == me).cloned()
-                    && take_back(st, p, &l.item, l.count)
+                    && take_back(p, &l.item, l.count)
                 {
                     st.book.take(l.id);
                     save(st);
@@ -273,10 +336,10 @@ fn click(st: &mut State, server: &Server, p: &Player, slot: i16) {
             _ => {}
         },
         View::Box => match slot {
-            SLOT_PREV => browse(st, p, 0),
+            SLOT_PREV => kinds(st, p, 0),
             s if (s as usize) < PER_PAGE => {
                 if let Some(b) = st.book.boxes.get(&me).and_then(|v| v.get(s as usize)).cloned()
-                    && take_back(st, p, &b.item, b.count)
+                    && take_back(p, &b.item, b.count)
                 {
                     if let Some(v) = st.book.boxes.get_mut(&me) {
                         v.remove(s as usize);
@@ -293,39 +356,69 @@ fn click(st: &mut State, server: &Server, p: &Player, slot: i16) {
     }
 }
 
-fn sell(st: &mut State, p: &Player, price: f64, count: Option<u8>) -> String {
-    let th = st.cfg.thai();
+fn sell(st: &mut State, p: &Player, unit: f64, count: Option<u8>) -> String {
     let me = c::game::key(p);
     let inv = p.get_inventory();
     let held = inv.get_item_in_hand(Hand::Right).filter(|s| !c::game::is_empty_stack(s));
     let text = held.as_ref().and_then(|s| c::item_text(s, MAX_ITEM));
-    match defs::may_list(&st.cfg, &st.book, &me, text.as_deref(), price) {
+    match defs::may_list(&st.cfg, &st.book, &me, text.as_deref(), unit, c::now_secs()) {
         Ok(()) => {}
-        Err(Refusal::Price) => return msg(th, &format!("&cราคาต้องอยู่ระหว่าง {} ถึง {}", st.cfg.money(st.cfg.min_price), st.cfg.money(st.cfg.max_price)), &format!("&cThe price must be from {} to {}", st.cfg.money(st.cfg.min_price), st.cfg.money(st.cfg.max_price))),
-        Err(Refusal::NoItem) => return msg(th, "&cถือของที่จะขายไว้ในมือก่อน", "&cHold what you sell in your hand"),
-        Err(Refusal::TooBig) => return msg(th, "&cของชิ้นนี้มีข้อมูลมากเกินไป ขายในตลาดไม่ได้", "&cThis item carries too much data to sell here"),
-        Err(Refusal::TooMany) => return msg(th, &format!("&cลงขายได้พร้อมกันไม่เกิน {} ชิ้น", st.cfg.max_listings), &format!("&cAt most {} listings at once", st.cfg.max_listings)),
+        Err(Refusal::Price(r)) => return msg(&format!("&cO preco por unidade desse item vai de {} a {}", money(r.min), money(r.max))),
+        Err(Refusal::NoItem) => return msg("&cSegure na mao o item que vai vender"),
+        Err(Refusal::TooBig) => return msg("&cEsse item tem dados demais para o mercado"),
+        Err(Refusal::TooMany(n)) => return msg(&format!("&cVoce ja tem {n} anuncio(s), o seu limite. Cancele um em &f/market meus &cou compre uma licenca no &f/shop &c(Vantagens)")),
     }
     let (Some(stack), Some(text)) = (held, text) else { return String::new() };
     let have = stack.get_count();
     let n = count.unwrap_or(have).clamp(1, have);
-    let fee = st.cfg.fee(price);
-    if fee > 0.0 {
-        match c::game::money::withdraw(&p.get_name(), fee) {
-            Some(Ok(_)) => {}
-            Some(Err(_)) => return msg(th, &format!("&cเงินไม่พอจ่ายค่าลงขาย {}", st.cfg.money(fee)), &format!("&cNot enough money for the listing fee of {}", st.cfg.money(fee))),
-            None => return msg(th, "&cระบบเงิน (Basics) ไม่ตอบ ลองใหม่", "&cThe money plugin (Basics) did not answer: try again"),
-        }
-    }
     if n >= have {
         inv.set_item_in_hand(Hand::Right, None);
     } else {
         stack.set_count(have - n);
         inv.set_item_in_hand(Hand::Right, Some(stack));
     }
-    let id = st.book.add(&st.cfg, &me, &p.get_name(), text, n, price, c::now_secs());
+    let id = st.book.add(&st.cfg, &me, &p.get_name(), text, n, unit, c::now_secs());
     save(st);
-    msg(th, &format!("&aลงขายแล้ว (#{id}) ราคา {}{}", st.cfg.money(price), if fee > 0.0 { format!(" ค่าลงขาย {}", st.cfg.money(fee)) } else { String::new() }), &format!("&aListed (#{id}) for {}{}", st.cfg.money(price), if fee > 0.0 { format!(", fee {}", st.cfg.money(fee)) } else { String::new() }))
+    let total = st.book.listings.iter().find(|l| l.id == id).map_or(0.0, |l| l.price);
+    msg(&format!("&aAnunciado (#{id}): {n} por {} ({} a unidade). Sem taxa: voce recebe tudo", money(total), money(unit)))
+}
+
+/// `/market licenca <jogador> <anuncios> [confirmar]`, from the console (the `/shop` runs it):
+/// without `confirmar` it says what it costs, with it the player pays and gets it.
+fn license(st: &mut State, server: &Server, name: &str, listings: Option<u32>, buy: bool) -> Vec<String> {
+    let Some(p) = server.get_player_by_name(name) else { return vec![msg("&cJogador nao esta online")] };
+    let Some(tier) = listings.and_then(|n| st.cfg.tier(n)) else {
+        let on_sale: Vec<String> = st.cfg.licenses.iter().map(|t| format!("{} ({})", t.listings, money(t.price))).collect();
+        return vec![msg(&format!("&f/market licenca <jogador> <anuncios> [confirmar] &7- a venda: {}", on_sale.join(", ")))];
+    };
+    let me = c::game::key(&p);
+    let now = c::now_secs();
+    let current = st.book.licenses.get(&me).filter(|l| l.until > now).copied();
+    let what = match current {
+        Some(l) if l.listings == tier.listings => format!("mais {} dias na sua licenca de {} anuncios", st.cfg.license_days, tier.listings),
+        Some(l) => format!("licenca de {} anuncios por {} dias, no lugar da de {} (que vale mais {})", tier.listings, st.cfg.license_days, l.listings, left(l.until - now)),
+        None => format!("licenca de {} anuncios no mercado por {} dias", tier.listings, st.cfg.license_days),
+    };
+    if !buy {
+        c::tell(&p, &msg(&format!("&f{what}: &a{}&f. &6Shift+clique &fpara comprar", money(tier.price))));
+        return Vec::new();
+    }
+    match c::game::money::withdraw(&p.get_name(), tier.price) {
+        Some(Ok(_)) => {}
+        Some(Err(have)) => {
+            c::tell(&p, &msg(&format!("&cPilas insuficientes: custa {} e voce tem {}", money(tier.price), money(have))));
+            return Vec::new();
+        }
+        None => {
+            c::tell(&p, &msg("&cO sistema de pilas nao respondeu: tente de novo"));
+            return Vec::new();
+        }
+    }
+    let Some(lic) = st.book.grant(&st.cfg, &me, tier.listings, now) else { return Vec::new() };
+    save(st);
+    c::tell(&p, &msg(&format!("&aComprado: {what}. Vale ate daqui a {}", left(lic.until - now))));
+    c::log_info(&format!("license {} for {} until {}", tier.listings, p.get_name(), lic.until));
+    Vec::new()
 }
 
 fn on_tick(server: Server) {
@@ -333,21 +426,22 @@ fn on_tick(server: Server) {
     let Some(st) = guard.as_mut() else { return };
     st.tick += 1;
     for a in std::mem::take(&mut st.acts) {
-        let Act::Click { player, slot } = a;
-        if let Some(p) = c::game::online(&server, &player) {
-            click(st, &server, &p, slot);
+        let Some(p) = c::game::online(&server, a.player()) else { continue };
+        match a {
+            Act::Click { slot, .. } => click(st, &server, &p, slot),
+            Act::Open { .. } => kinds(st, &p, 0),
         }
     }
     if st.tick % 1200 == 0 {
-        let th = st.cfg.thai();
         let before: Vec<(String, usize)> = st.book.boxes.iter().map(|(k, v)| (k.clone(), v.len())).collect();
-        if st.book.expire(c::now_secs()) > 0 {
+        let licenses = st.book.licenses.len();
+        if st.book.expire(c::now_secs()) > 0 || st.book.licenses.len() != licenses {
             for (k, v) in &st.book.boxes {
                 let was = before.iter().find(|(b, _)| b == k).map_or(0, |(_, n)| *n);
                 if v.len() > was
                     && let Some(p) = c::game::online(&server, k)
                 {
-                    c::tell(&p, &msg(th, "&7ของที่ลงขายหมดเวลาแล้ว รับคืนได้ที่ /market box", "&7A listing ended unsold: take it back with /market box"));
+                    c::tell(&p, &msg("&7Um anuncio venceu sem vender: pegue de volta em &f/market caixa"));
                 }
             }
             save(st);
@@ -390,10 +484,10 @@ impl EventHandler<InventoryCloseEvent> for OnClose {
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             let me = c::game::key(&e.player);
             // A window we just opened in its place is not closed by the close of the old one
-            if !st.acts.iter().any(|Act::Click { player, .. }| *player == me) {
-                if let Some(w) = st.wins.remove(&me) {
-                    w.inv.clear();
-                }
+            if !st.acts.iter().any(|a| a.player() == me)
+                && let Some(w) = st.wins.remove(&me)
+            {
+                w.inv.clear();
             }
         }
         e
@@ -412,54 +506,69 @@ impl EventHandler<PlayerLeaveEvent> for OnLeave {
 
 // ---- commands ----------------------------------------------------------------------
 
-fn run(st: &mut State, sender: &CommandSender, w: &[String]) -> Vec<String> {
-    let th = st.cfg.thai();
+fn run(st: &mut State, server: &Server, sender: &CommandSender, w: &[String]) -> Vec<String> {
     let me = c::sender_player(sender);
     let admin = c::has_perm(sender, &format!("{NS}:admin"));
-    let in_game = || vec![msg(th, "&cใช้ได้ในเกมเท่านั้น", "&cIn game only")];
+    let in_game = || vec![msg("&cSo dentro do jogo")];
     match w.first().map(|s| s.to_ascii_lowercase()).as_deref() {
         None => {
             let Some(p) = me else { return in_game() };
-            browse(st, &p, 0);
+            kinds(st, &p, 0);
             Vec::new()
         }
-        Some("sell") => {
+        Some("vender" | "sell") => {
             let Some(p) = me else { return in_game() };
-            let Some(price) = w.get(1).and_then(|x| x.replace(',', "").parse::<f64>().ok()) else { return vec![msg(th, "&f/market sell <ราคา> [จำนวน]", "&f/market sell <price> [count]")] };
+            let Some(unit) = w.get(1).and_then(|x| x.replace(',', ".").parse::<f64>().ok()) else { return vec![msg("&f/market vender <preco por unidade> [quantidade] &7- com o item na mao")] };
             let count = w.get(2).and_then(|n| n.parse::<u8>().ok());
-            vec![sell(st, &p, price, count)]
+            vec![sell(st, &p, unit, count)]
         }
-        Some("mine") => {
+        Some("meus" | "mine") => {
             let Some(p) = me else { return in_game() };
             mine(st, &p);
             Vec::new()
         }
-        Some("box" | "collect") => {
+        Some("caixa" | "box") => {
             let Some(p) = me else { return in_game() };
             boxed(st, &p);
             Vec::new()
         }
-        Some("info") => vec![msg(th, &format!("&fรุ่น {VERSION} &7ลงขายอยู่ {} ชิ้น ขายไปแล้ว {} ครั้ง ค่าลงขาย {}% ภาษีขาย {}%", st.book.listings.len(), st.book.sales, st.cfg.listing_fee * 100.0, st.cfg.sales_tax * 100.0), &format!("&fversion {VERSION} &7{} listed, {} sold, fee {}%, tax {}%", st.book.listings.len(), st.book.sales, st.cfg.listing_fee * 100.0, st.cfg.sales_tax * 100.0))],
-        Some("reload") if admin => {
-            st.cfg = c::load_config::<Config>("config.toml").cleaned();
-            vec![msg(st.cfg.thai(), "&aอ่านค่าตั้งใหม่แล้ว", "&aSettings read again")]
+        Some("info") => {
+            let mut out = vec![msg(&format!("&f{} anuncio(s) no ar, {} venda(s) ate hoje. Sem taxa sobre as vendas", st.book.listings.len(), st.book.sales))];
+            if let Some(p) = &me {
+                out.push(msg(&license_line(st, &c::game::key(p))));
+            }
+            out
         }
-        Some("remove") if admin => {
-            let Some(id) = w.get(1).and_then(|n| n.trim_start_matches('#').parse::<u64>().ok()) else { return vec![msg(th, "&f/market remove <เลข>", "&f/market remove <number>")] };
+        Some("licenca") if admin => {
+            let Some(name) = w.get(1) else { return license(st, server, "", None, false) };
+            let buy = w.iter().any(|x| x.eq_ignore_ascii_case("confirmar"));
+            license(st, server, name, w.get(2).and_then(|n| n.parse().ok()), buy)
+        }
+        Some("abrir") if admin => {
+            let Some(p) = w.get(1).and_then(|n| server.get_player_by_name(n)) else { return vec![msg("&cJogador nao esta online")] };
+            st.acts.push(Act::Open { player: c::game::key(&p) });
+            Vec::new()
+        }
+        Some("recarregar" | "reload") if admin => {
+            st.cfg = c::load_config::<Config>("config.toml").cleaned();
+            vec![msg("&aConfiguracao lida de novo")]
+        }
+        Some("remover" | "remove") if admin => {
+            let Some(id) = w.get(1).and_then(|n| n.trim_start_matches('#').parse::<u64>().ok()) else { return vec![msg("&f/market remover <numero>")] };
             match st.book.take(id) {
                 Some(l) => {
                     st.book.boxes.entry(l.seller.clone()).or_default().push(Boxed { item: l.item, count: l.count });
                     save(st);
-                    vec![msg(th, "&aเอาลงแล้ว ของกลับไปที่กล่องของผู้ขาย", "&aTaken down: the item went to the seller's box")]
+                    vec![msg("&aRetirado: o item foi para os devolvidos do vendedor")]
                 }
-                None => vec![msg(th, "&cไม่มีรายการนี้", "&cNo such listing")],
+                None => vec![msg("&cNao existe esse anuncio")],
             }
         }
         Some("version") => vec![format!("Market {VERSION}")],
         _ => {
-            let mut out = vec![msg(th, "&f/market &7เปิดตลาด &7| &fsell <ราคา> [จำนวน] &7| &fmine &7| &fbox &7| &finfo", "&f/market &7open &7| &fsell <price> [count] &7| &fmine &7| &fbox &7| &finfo")];
+            let mut out = vec![msg("&f/market &7abre o mercado &7| &fvender <preco por unidade> [quantidade] &7| &fmeus &7| &fcaixa &7| &finfo")];
             if admin {
-                out.push(msg(th, "&f/market remove <เลข> &7| &freload &7| &fversion", "&f/market remove <number> &7| &freload &7| &fversion"));
+                out.push(msg("&f/market remover <numero> &7| &flicenca <jogador> <anuncios> [confirmar] &7| &fabrir <jogador> &7| &frecarregar"));
             }
             out
         }
@@ -468,12 +577,12 @@ fn run(st: &mut State, sender: &CommandSender, w: &[String]) -> Vec<String> {
 
 struct Cmd;
 impl CommandHandler for Cmd {
-    fn handle(&self, sender: CommandSender, _server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let w = c::words(&args, "args");
         let lines = {
             let Some(mut guard) = try_lock() else { return Ok(0) };
             let Some(st) = guard.as_mut() else { return Ok(0) };
-            run(st, &sender, &w)
+            run(st, &server, &sender, &w)
         };
         for line in lines {
             c::reply(&sender, &line);
@@ -505,12 +614,12 @@ impl Plugin for Market {
     fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         let _ = context.register_permission(&Permission { node: format!("{NS}:use"), description: "Buy and sell on the market".into(), default: PermissionDefault::Allow, children: vec![] });
-        let _ = context.register_permission(&Permission { node: format!("{NS}:admin"), description: "Take listings down".into(), default: PermissionDefault::Op(PermissionLevel::Two), children: vec![] });
+        let _ = context.register_permission(&Permission { node: format!("{NS}:admin"), description: "Take listings down, sell licenses".into(), default: PermissionDefault::Op(PermissionLevel::Two), children: vec![] });
         let cfg = c::load_config::<Config>("config.toml").cleaned();
         let book: Book = c::load_json(FILE).unwrap_or_default();
         c::log_info(&format!("{} listing(s), {} sale(s) so far", book.listings.len(), book.sales));
         *STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(State { cfg, book, wins: HashMap::new(), acts: Vec::new(), tick: 0 });
-        let cmd = Command::new(&[NS.to_owned(), "ah".to_owned()], "Market").execute(Cmd).then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Cmd));
+        let cmd = Command::new(&[NS.to_owned(), "mercado".to_owned()], "Mercado").execute(Cmd).then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Cmd));
         context.register_command(cmd, &format!("{NS}:use"));
         context.register_event_handler(OnClick, EventPriority::Normal, true)?;
         context.register_event_handler(OnClose, EventPriority::Normal, false)?;
