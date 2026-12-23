@@ -223,7 +223,10 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   e a tela de licenças mostra preços e pede confirmação. Anúncios próprios aparecem em cinza e
   não podem ser comprados e permitem confirmar o cancelamento. Compras parciais escolhem a
   quantidade; preços por unidade aceitam até dois decimais. A venda pela interface agrupa pilhas
-  com os mesmos componentes e limita cada anúncio ao máximo de uma pilha do item. A API não expõe
+  com os mesmos componentes e limita cada anúncio ao máximo de uma pilha do item. Sem oferta nem
+  faixa específica, a sugestão vem de `suggested-price` (padrão 10 pilas); os botões ajustam o
+  preço até 100 pilas por clique. Meus anúncios pede confirmação antes de cancelar, e a retirada
+  de devolvidos gera uma linha no log. A API não expõe
   componentes padrão explicitamente removidos, que podem não ser preservados no anúncio.
   Vendas com vendedor offline
   geram avisos no próximo login; ao voltar para uma versão anterior, entregue os avisos pendentes
@@ -275,7 +278,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
   sha256 `35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a`
 - `perms-0.10.1-minevates.wasm`
   sha256 `11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac`
-- `market-0.10.1-minevates.wasm` — SHA-256 `51e96ac5583039763e1dce4a753eabc6c3896ccb421b23dd1e62b84b46c1c248`
+- `market-0.10.1-minevates.wasm` — SHA-256 `4f93ed6266150bc37bc3714e2c8649cb21e949d6491b0b7ed2ffe0e3be78e16c`
   sha256 `12d8e6f799f293bc047ee40908cd716d09707153f638bd72ab8c989cab4814c9`
 - `regions-0.10.1-minevates.wasm`
   sha256 `baeef8120f8d9aa969565dd49adbe075689a6105f0bdac52f261cc95ea41ab99`

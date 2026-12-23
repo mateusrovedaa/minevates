@@ -17,6 +17,8 @@ licenses = [
 # Preco por unidade aceito para itens sem faixa propria.
 min-price = 0.1
 max-price = 100000
+# Sugestao por unidade quando nao ha ofertas nem faixa propria.
+suggested-price = 10.0
 
 # Faixa por item, preco por unidade, para ir regulando. Ponto de partida: o minimo e o que o
 # /shop paga pelo item (ninguem vende abaixo disso) e o maximo e o que o /shop cobra (ninguem

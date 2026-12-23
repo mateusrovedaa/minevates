@@ -49,7 +49,7 @@ enum View {
     Kinds { page: usize, names: Vec<String> },
     Offers { name: String, page: usize, ids: Vec<u64> },
     Confirm { listing: defs::Listing, quantity: u8, name: String, page: usize },
-    CancelConfirm { id: u64, name: String, page: usize },
+    CancelConfirm { id: u64, back: Box<View> },
     Mine { ids: Vec<u64>, back: Box<View> },
     Box { back: Box<View> },
     Licenses { back: Box<View> },
@@ -240,13 +240,13 @@ fn confirm(st: &mut State, p: &Player, listing: defs::Listing, quantity: u8, nam
     p.open_gui(gui);
 }
 
-fn cancel_confirm(st: &mut State, p: &Player, id: u64, name: &str, page: usize) {
+fn cancel_confirm(st: &mut State, p: &Player, id: u64, back: View) {
     let (gui, inv) = open_window("&8Cancelar seu anuncio?", false);
     inv.set_item(SLOT_YES, Some(c::game::button("minecraft:lime_concrete", "&aSim, cancelar", &[])));
     inv.set_item(SLOT_NO, Some(c::game::button("minecraft:red_concrete", "&cNao", &[])));
     inv.set_item(18, Some(c::game::button("minecraft:arrow", "&eVoltar", &[])));
     inv.set_item(26, Some(c::game::button("minecraft:emerald", "&aVoltar a loja", &[])));
-    st.wins.insert(c::game::key(p), Win { view: View::CancelConfirm { id, name: name.to_owned(), page }, inv });
+    st.wins.insert(c::game::key(p), Win { view: View::CancelConfirm { id, back: Box::new(back) }, inv });
     p.open_gui(gui);
 }
 
@@ -313,7 +313,7 @@ fn restore(st: &mut State, p: &Player, view: View) {
         View::Kinds { page, .. } => kinds(st, p, page),
         View::Offers { name, page, .. } => offers(st, p, &name, page),
         View::Confirm { listing, quantity, name, page } => confirm(st, p, listing, quantity, &name, page),
-        View::CancelConfirm { id, name, page } => cancel_confirm(st, p, id, &name, page),
+        View::CancelConfirm { id, back } => cancel_confirm(st, p, id, *back),
         View::Mine { back, .. } => mine(st, p, *back),
         View::Box { back } => boxed(st, p, *back),
         View::Licenses { back } => licenses(st, p, *back),
@@ -371,7 +371,7 @@ fn sell_setup(st: &mut State, p: &Player, item: String, quantity: u8, unit: f64,
     let used = st.book.listings.iter().filter(|l| l.seller == me).count();
     let limit = st.book.limit(&st.cfg, &me, c::now_secs()) as usize;
     let (gui, inv) = open_window("&8Preparar anuncio", true);
-    for (slot, delta) in [-10.0, -1.0, -0.1, 0.1, 1.0, 10.0].iter().enumerate() {
+    for (slot, delta) in [-100.0, -10.0, -1.0, -0.1, 0.1, 1.0, 10.0, 100.0].iter().enumerate() {
         inv.set_item(slot as u32, Some(c::game::button("minecraft:gold_nugget", &format!("&e{delta:+} pilas por unidade"), &[])));
     }
     for (idx, n) in [1u8, 8, 16, 32, 64, cap].iter().enumerate() {
@@ -529,7 +529,7 @@ fn click(st: &mut State, server: &Server, p: &Player, slot: i16) {
             s if (s as usize) < ids.len() => {
                 if let Some(l) = st.book.listings.iter().find(|l| l.id == ids[s as usize]).cloned() {
                     if l.may_buy(&me) { let count = l.count; confirm(st, p, l, count, &name, page); }
-                    else { cancel_confirm(st, p, l.id, &name, page); }
+                    else { cancel_confirm(st, p, l.id, previous); }
                 }
             },
             _ => {}
@@ -542,31 +542,30 @@ fn click(st: &mut State, server: &Server, p: &Player, slot: i16) {
             6 => { let n = quantity.saturating_sub(1).max(1); confirm(st, p, listing, n, &name, page); }
             _ => {}
         },
-        View::CancelConfirm { id, name, page } => match slot {
-            SLOT_YES => { cancel_listing(st, p, id); offers(st, p, &name, page); }
-            SLOT_NO | 18 => offers(st, p, &name, page),
+        View::CancelConfirm { id, back } => match slot {
+            SLOT_YES => { cancel_listing(st, p, id); restore(st, p, *back); }
+            SLOT_NO | 18 => restore(st, p, *back),
             _ => {}
         },
         View::Mine { ids, back } => match slot {
             SLOT_PREV => restore(st, p, *back),
             SLOT_LICENSE => licenses(st, p, previous),
             SLOT_SELL => sell_pick(st, p, previous),
-            s if (s as usize) < ids.len() => { cancel_listing(st, p, ids[s as usize]); mine(st, p, *back); }
+            s if (s as usize) < ids.len() => cancel_confirm(st, p, ids[s as usize], previous),
             _ => {}
         },
         View::SellPick { items, back } => match slot {
             SLOT_PREV => restore(st, p, *back),
             s if (s as usize) < items.len() => {
                 let item = items[s as usize].clone();
-                let range = st.cfg.range(&item);
-                let suggestion = st.book.of_kind(defs::name(&item)).first().map_or((range.min + range.max) / 2.0, |l| l.unit());
+                let suggestion = st.cfg.suggestion(&st.book, &item);
                 sell_setup(st, p, item, 1, suggestion, *back);
             }
             _ => {}
         },
         View::SellSetup { item, quantity, unit, back } => match slot {
             SLOT_PREV => sell_pick(st, p, *back),
-            0..=5 => { let delta = [-10.0, -1.0, -0.1, 0.1, 1.0, 10.0][slot as usize]; sell_setup(st, p, item, quantity, unit + delta, *back); }
+            0..=7 => { let delta = [-100.0, -10.0, -1.0, -0.1, 0.1, 1.0, 10.0, 100.0][slot as usize]; sell_setup(st, p, item, quantity, unit + delta, *back); }
             9..=14 => { let (total, max) = carried(p, &item); let cap = total.min(u32::from(max)) as u8; let n = [1, 8, 16, 32, 64, cap][(slot - 9) as usize].min(cap); sell_setup(st, p, item, n, unit, *back); }
             15 => sell_setup(st, p, item, quantity.saturating_add(1), unit, *back),
             16 => sell_setup(st, p, item, quantity.saturating_sub(1).max(1), unit, *back),
@@ -595,6 +594,8 @@ fn click(st: &mut State, server: &Server, p: &Player, slot: i16) {
                     if !take_back(p, &b.item, b.count) {
                         st.book.boxes.entry(me.clone()).or_default().push(b);
                         save(st);
+                    } else {
+                        c::log_info(&format!("market devolvido jogador={} item={} quantidade={}", p.get_name(), defs::name(&b.item), b.count));
                     }
                 }
                 boxed(st, p, *back);

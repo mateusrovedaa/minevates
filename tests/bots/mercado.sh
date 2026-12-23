@@ -6,7 +6,7 @@ source "$(dirname "$0")/lib.sh"
 servidor basics market
 bot Vera "wait 12; cmd market vender 40 5; wait 1; cmd market vender 35 3; wait 1; cmd market vender 30 1; wait 1; cmd market vender 200 1; wait 1; cmd market; wait 2; click 0; wait 2; click 0; wait 2; click 15; wait 2; click 50; wait 2; click 10; wait 2; click 11; wait 2; closewin; wait 1; cmd market vender 45 1; wait 35; quit"
 bot Dina "wait 15; cmd market vender 20 4; wait 3; quit"
-bot Raul "wait 35; cmd market; wait 2; click 1; wait 2; click 0; wait 2; click 11; wait 2; click 51; wait 2; click 0; wait 2; click 4; wait 2; click 15; wait 2; click 31; wait 40; quit"
+bot Raul "wait 35; cmd market; wait 2; click 1; wait 2; click 0; wait 2; click 11; wait 2; click 51; wait 2; click 0; wait 2; click 5; wait 2; click 15; wait 2; click 31; wait 2; click 48; wait 2; click 0; wait 2; click 15; wait 2; click 45; wait 40; quit"
 bot Caio "wait 40; cmd shop; wait 2; click 7; wait 2; click 47; wait 2; click 7; wait 2; click 0; wait 2; click 0; wait 2; click 0; wait 2; click 11; wait 3; closewin; wait 40; quit"
 c "eco set Vera 1000"; c "eco set Caio 500"; c "eco set Raul 500"; c "give Vera minecraft:diamond 10"; c "give Dina minecraft:gold_ingot 4"
 c "tp Vera 0.5 120 0.5"; c "tp Caio 2.5 120 0.5"
@@ -27,6 +27,8 @@ confere "vendedor offline recebe aviso ao voltar" grep -q "Enquanto voce estava 
 confere "venda pela interface com preco e quantidade" grep -q "2 por 72 pilas (36 pilas a unidade)" "$W/Raul.log"
 anuncio_gui() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert any(x["seller_name"] == "Raul" and x["item"].split("|")[0] == "gold_ingot" and x["count"] == 2 and x["price"] == 72 for x in d["listings"])' "$W/plugins/data/market/market.json"; }
 inventario_gui() { awk '/^SLOT 0 .* 36 count=4$/ { seen=1 } seen && /^SLOT 0 .* 36 count=2$/ { ok=1 } END { exit ok ? 0 : 1 }' "$W/Raul.log"; }
+cancelamento_meus() { awk '/^WINDOW .*Meus anuncios/ { if (n == 0 || n == 2) n++ } /^WINDOW .*Cancelar seu anuncio/ { if (n == 1) n++ } END { exit n == 3 ? 0 : 1 }' "$W/Raul.log"; }
+confere "meus anuncios pede confirmacao e nao volta a cancelar" cancelamento_meus
 confere "anuncio pela interface salvo com item, preco e quantidade" anuncio_gui
 confere "venda pela interface retirou 2 dos 4 itens" inventario_gui
 confere "confirmacao compra a licenca" grep -q "Comprado: licenca de +5 anuncios (total 7)" "$V"

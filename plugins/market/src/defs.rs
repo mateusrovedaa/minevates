@@ -43,6 +43,8 @@ pub struct Config {
     /// Price per unit for items with no range of their own.
     pub min_price: f64,
     pub max_price: f64,
+    /// Suggested unit price for items without a custom range or current offers.
+    pub suggested_price: f64,
     /// Ranges per item, by its name without `minecraft:` (`diamond = { min = 5, max = 80 }`).
     pub prices: BTreeMap<String, Range>,
 }
@@ -56,6 +58,7 @@ impl Default for Config {
             listing_hours: 168.0,
             min_price: 0.1,
             max_price: 100_000.0,
+            suggested_price: 10.0,
             prices: BTreeMap::new(),
         }
     }
@@ -71,7 +74,8 @@ impl Config {
         self.license_days = self.license_days.clamp(1, 365);
         self.listing_hours = fix(self.listing_hours, 0.1, 24.0 * 60.0, d.listing_hours);
         self.min_price = fix(self.min_price, 0.01, 1e12, d.min_price);
-        self.max_price = fix(self.max_price, self.min_price, 1e13, d.max_price);
+        self.max_price = fix(self.max_price, self.min_price, 1e13, d.max_price).max(self.min_price);
+        self.suggested_price = if self.suggested_price.is_finite() { self.suggested_price } else { d.suggested_price }.clamp(self.min_price, self.max_price);
         self.prices = std::mem::take(&mut self.prices)
             .into_iter()
             .filter(|(_, r)| r.min.is_finite() && r.max.is_finite() && r.min > 0.0 && r.max >= r.min)
@@ -83,6 +87,14 @@ impl Config {
     /// The price range per unit of an item (its record text or its name).
     pub fn range(&self, item: &str) -> Range {
         self.prices.get(name(item)).copied().unwrap_or(Range { min: self.min_price, max: self.max_price })
+    }
+
+    /// Cheapest current offer, then the item's range midpoint, otherwise the general suggestion.
+    pub fn suggestion(&self, book: &Book, item: &str) -> f64 {
+        book.of_kind(name(item)).first().map_or_else(
+            || self.prices.get(name(item)).map_or(self.suggested_price, |r| (r.min + r.max) / 2.0),
+            |l| l.unit(),
+        )
     }
 
     pub fn tier(&self, listings: u32) -> Option<Tier> {
@@ -400,6 +412,27 @@ mod tests {
         assert_eq!(last.quote(&last, 1, 1), Some((1.23, 0.0)));
         let old_book: Book = serde_json::from_str("{}").unwrap();
         assert!(old_book.notices.is_empty());
+    }
+
+    #[test]
+    fn suggested_prices_and_limits() {
+        let mut cfg = Config::default();
+        cfg.prices.insert("diamond".into(), Range { min: 30.0, max: 150.0 });
+        let mut book = Book::default();
+        assert_eq!(cfg.suggestion(&book, "dirt"), 10.0);
+        assert_eq!(cfg.suggestion(&book, "diamond"), 90.0);
+        book.add(&cfg, "seller", "Seller", "diamond".into(), 2, 40.0, 0);
+        assert_eq!(cfg.suggestion(&book, "diamond"), 40.0);
+        let low = Config { min_price: 20.0, suggested_price: 1.0, ..Config::default() }.cleaned();
+        assert_eq!(low.suggested_price, 20.0);
+        let high = Config { max_price: 5.0, suggested_price: f64::NAN, ..Config::default() }.cleaned();
+        assert_eq!(high.suggested_price, 5.0);
+        let high = Config { max_price: 5.0, suggested_price: 50.0, ..Config::default() }.cleaned();
+        assert_eq!(high.suggested_price, 5.0);
+        let unusual = Config { min_price: 1_000_000.0, max_price: f64::NAN, suggested_price: f64::NAN, ..Config::default() }.cleaned();
+        assert_eq!((unusual.min_price, unusual.max_price, unusual.suggested_price), (1_000_000.0, 1_000_000.0, 1_000_000.0));
+        let older: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(older.suggested_price, 10.0);
     }
 
     #[test]
