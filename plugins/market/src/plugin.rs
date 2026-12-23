@@ -160,13 +160,12 @@ fn bottom(st: &State, inv: &Inventory, me: &str, page: usize, pages: usize) {
 }
 
 fn kinds(st: &mut State, p: &Player, page: usize) {
-    let kinds = st.book.kinds();
+    let kinds: Vec<_> = st.book.kinds().into_iter().filter_map(|k| stack_of(&k.name, 1).map(|stack| (k, stack))).collect();
     let pages = kinds.len().div_ceil(PER_PAGE).max(1);
     let page = page.min(pages - 1);
     let (gui, inv) = open_window(&format!("&8Mercado &7{}/{}", page + 1, pages), true);
     let mut names = Vec::new();
-    for (slot, k) in kinds.iter().skip(page * PER_PAGE).take(PER_PAGE).enumerate() {
-        let Some(stack) = stack_of(&k.name, 1) else { continue };
+    for (slot, (k, stack)) in kinds.into_iter().skip(page * PER_PAGE).take(PER_PAGE).enumerate() {
         stack.add_lore(c::game::upright(&format!("&fA partir de &a{} &7a unidade", money(k.cheapest))));
         stack.add_lore(c::game::upright(&format!("&7{} anuncio(s), {} unidade(s)", k.listings, k.quantity)));
         stack.add_lore(c::game::upright("&eClique para ver, do mais barato"));
@@ -181,7 +180,12 @@ fn kinds(st: &mut State, p: &Player, page: usize) {
 
 fn offers(st: &mut State, p: &Player, name: &str, page: usize) {
     let now = c::now_secs();
-    let all: Vec<defs::Listing> = st.book.of_kind(name).into_iter().cloned().collect();
+    let me = c::game::key(p);
+    let all: Vec<_> = st.book.of_kind(name).into_iter().filter_map(|l| {
+        let own = !l.may_buy(&me);
+        let stack = if own { stack_of("gray_stained_glass_pane", 1) } else { stack_of(&l.item, l.count) }?;
+        Some((l.clone(), stack, own))
+    }).collect();
     if all.is_empty() {
         return kinds(st, p, 0);
     }
@@ -193,10 +197,7 @@ fn offers(st: &mut State, p: &Player, name: &str, page: usize) {
     gui.set_allow_put_items(false);
     let inv = gui.get_inventory();
     let mut ids = Vec::new();
-    let me = c::game::key(p);
-    for (slot, l) in all.iter().skip(page * PER_PAGE).take(PER_PAGE).enumerate() {
-        let own = !l.may_buy(&me);
-        let Some(stack) = (if own { stack_of("gray_stained_glass_pane", 1) } else { stack_of(&l.item, l.count) }) else { continue };
+    for (slot, (l, stack, own)) in all.into_iter().skip(page * PER_PAGE).take(PER_PAGE).enumerate() {
         if own {
             let label = c::game::upright(&format!("&7Seu anuncio: {}x ", l.count)).add_child(item_label(&l.item));
             stack.set_custom_name(Some(label));
@@ -255,8 +256,8 @@ fn mine(st: &mut State, p: &Player, back: View) {
     let now = c::now_secs();
     let (gui, inv) = open_window("&8Meus anuncios", true);
     let mut ids = Vec::new();
-    for (slot, l) in st.book.listings.iter().filter(|l| l.seller == me).take(PER_PAGE).enumerate() {
-        let Some(stack) = stack_of(&l.item, l.count) else { continue };
+    let entries = st.book.listings.iter().filter(|l| l.seller == me).filter_map(|l| stack_of(&l.item, l.count).map(|stack| (l, stack)));
+    for (slot, (l, stack)) in entries.take(PER_PAGE).enumerate() {
         stack.add_lore(c::game::upright(&format!("&a{} &7a unidade, &f{} &7por {}", money(l.unit()), money(l.price), l.count)));
         stack.add_lore(c::game::upright(&format!("&7Termina em {}", left(l.ends.saturating_sub(now)))));
         stack.add_lore(c::game::upright("&cClique para cancelar e pegar de volta"));
@@ -362,9 +363,7 @@ fn sell_setup(st: &mut State, p: &Player, item: String, quantity: u8, unit: f64,
     let cap = total.min(u32::from(max)) as u8;
     let quantity = quantity.clamp(1, cap);
     let range = st.cfg.range(&item);
-    let lo = (range.min * 100.0).ceil() / 100.0;
-    let hi = (range.max * 100.0).floor() / 100.0;
-    if lo > hi { c::tell(p, &msg("&cA faixa desse item nao tem preco em centavos; avise a staff")); return sell_pick(st, p, back); }
+    let Some((lo, hi)) = range.cent_bounds() else { c::tell(p, &msg("&cA faixa desse item nao tem preco em centavos; avise a staff")); return sell_pick(st, p, back); };
     let unit = defs::round2(unit).clamp(lo, hi);
     let cheapest = st.book.of_kind(defs::name(&item)).first().map(|l| money(l.unit())).unwrap_or_else(|| "nenhuma oferta".into());
     let me = c::game::key(p);
@@ -440,6 +439,7 @@ fn buy(st: &mut State, server: &Server, p: &Player, expected: &defs::Listing, qu
         st.book.listings.push(l.clone());
         if c::game::money::deposit(&p.get_name(), price).is_none() {
             st.book.owe(&me, &p.get_name(), price);
+            save(st);
         }
         c::log_info(&format!("market reembolso pendente comprador={} id={} preco={}", p.get_name(), id, price));
         c::tell(p, &msg("&cCompra cancelada: erro ao salvar. Avise a staff se o saldo nao voltar"));
@@ -472,25 +472,25 @@ fn buy(st: &mut State, server: &Server, p: &Player, expected: &defs::Listing, qu
     }
 }
 
-/// Put a listing or a boxed item back into the player's inventory.
-fn take_back(p: &Player, item: &str, count: u8) -> bool {
-    let Some(stack) = stack_of(item, count) else { return false };
-    if !c::game::give_stack(p, stack) {
-        c::tell(p, &msg("&cInventario cheio: abra espaco antes"));
-        return false;
-    }
-    true
-}
-
+/// Cancel only after the stack can be reconstructed; keep a recoverable record on delivery failure.
 fn cancel_listing(st: &mut State, p: &Player, id: u64) {
     let me = c::game::key(p);
     let Some(l) = st.book.listings.iter().find(|l| l.id == id && l.seller == me).cloned() else { return };
+    let Some(stack) = stack_of(&l.item, l.count) else { c::tell(p, &msg("&cEsse item nao existe mais neste servidor; avise a staff")); return };
     if c::game::empty_slots(p) == 0 { c::tell(p, &msg("&cInventario cheio: abra espaco antes")); return; }
     st.book.take(l.id);
     if !save(st) { st.book.listings.push(l); c::tell(p, &msg("&cNao foi possivel salvar; tente de novo")); return; }
-    if !take_back(p, &l.item, l.count) {
-        st.book.boxes.entry(me).or_default().push(Boxed { item: l.item.clone(), count: l.count });
-        save(st);
+    if !c::game::give_stack(p, stack) {
+        st.book.boxes.entry(me.clone()).or_default().push(Boxed { item: l.item.clone(), count: l.count });
+        if !save(st) {
+            if let Some(items) = st.book.boxes.get_mut(&me) { items.pop(); if items.is_empty() { st.book.boxes.remove(&me); } }
+            c::log_info(&format!("market recuperacao pendente tipo=cancelamento id={} jogador={} item={} quantidade={} preco={}", l.id, p.get_name(), l.item, l.count, l.price));
+            st.book.listings.push(l);
+            c::tell(p, &msg("&cFalha ao salvar a devolucao; avise a staff"));
+        } else {
+            c::tell(p, &msg("&cInventario cheio: item guardado em Devolvidos"));
+        }
+        return;
     }
     c::log_info(&format!("market cancelamento id={} vendedor={} item={} quantidade={} preco={}", l.id, l.seller_name, defs::name(&l.item), l.count, l.price));
 }
@@ -576,6 +576,7 @@ fn click(st: &mut State, server: &Server, p: &Player, slot: i16) {
             SLOT_PREV => restore(st, p, *back),
             s if (s as usize) < PER_PAGE => {
                 if let Some(b) = st.book.boxes.get(&me).and_then(|v| v.get(s as usize)).cloned() {
+                    let Some(stack) = stack_of(&b.item, b.count) else { c::tell(p, &msg("&cEsse item nao existe mais neste servidor; avise a staff")); return; };
                     if c::game::empty_slots(p) == 0 {
                         c::tell(p, &msg("&cInventario cheio: abra espaco antes"));
                         return;
@@ -591,9 +592,14 @@ fn click(st: &mut State, server: &Server, p: &Player, slot: i16) {
                         c::tell(p, &msg("&cNao foi possivel salvar; tente de novo"));
                         return;
                     }
-                    if !take_back(p, &b.item, b.count) {
-                        st.book.boxes.entry(me.clone()).or_default().push(b);
-                        save(st);
+                    if !c::game::give_stack(p, stack) {
+                        st.book.boxes.entry(me.clone()).or_default().insert(s as usize, b.clone());
+                        if !save(st) {
+                            c::log_info(&format!("market recuperacao pendente tipo=devolvido jogador={} item={} quantidade={}", p.get_name(), b.item, b.count));
+                            c::tell(p, &msg("&cFalha ao salvar a devolucao; avise a staff"));
+                        } else {
+                            c::tell(p, &msg("&cInventario cheio: item mantido em Devolvidos"));
+                        }
                     } else {
                         c::log_info(&format!("market devolvido jogador={} item={} quantidade={}", p.get_name(), defs::name(&b.item), b.count));
                     }
@@ -712,6 +718,7 @@ fn license(st: &mut State, server: &Server, name: &str, listings: Option<u32>, b
         }
         if c::game::money::deposit(&p.get_name(), tier.price).is_none() {
             st.book.owe(&me, &p.get_name(), tier.price);
+            save(st);
         }
         c::log_info(&format!("market licenca erro ao salvar jogador={} anuncios={} preco={}", p.get_name(), tier.listings, tier.price));
         c::tell(&p, &msg("&cLicenca cancelada: erro ao salvar. Avise a staff se o saldo nao voltar"));

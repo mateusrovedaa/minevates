@@ -232,8 +232,10 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   componentes padrão explicitamente removidos, que podem não ser preservados no anúncio.
   Vendas com vendedor offline
   geram avisos no próximo login; ao voltar para uma versão anterior, entregue os avisos pendentes
-  do campo `notices` de `market.json` antes de reiniciar com a versão antiga. A lista soma as
-  unidades e mostra a quantidade de ofertas; operações
+  do campo `notices` de `market.json` antes de reiniciar com a versão antiga. Antes de reverter,
+  copie também o objeto `licenses` de `market.json`; com o servidor parado, antes de iniciar a versão
+  nova, restaure apenas esse objeto no arquivo atualizado, sem sobrescrever anúncios ou outras
+  alterações feitas no intervalo. A lista soma as unidades e mostra a quantidade de ofertas; operações
   geram logs com id, jogadores, item, quantidade e preço para recuperação manual. Inventário,
   saldo e anúncios não são transacionais em uma interrupção do processo.
   `market abrir <jogador>` (botão do `/shop`) abre a tela no tick seguinte. Precisa de
@@ -262,8 +264,7 @@ não tem cor de tag.
 
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
-- `basics-0.10.1-minevates.wasm` — SHA-256 `979cf3ba0c0a5871bd60adfe3e99e46ba8e6be38f1e4616994fed4d07be7fb83`
-  sha256 `db2947d156adb214d11c008f54d812533781781a7c4e79e0a3b35d8b3142b057`
+- `basics-0.10.1-minevates.wasm` — SHA-256 `07d659a3940e1ea468150217bd8dcb39b1d2cacbf6b80ef55aa6b0539ef66976`
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `c440d66b8ca3e48708858e8edf218554cd8628d84cd85ac2f10977293624b793`
 - `claims-0.10.1-minevates.wasm`
@@ -280,8 +281,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
   sha256 `35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a`
 - `perms-0.10.1-minevates.wasm`
   sha256 `11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac`
-- `market-0.10.1-minevates.wasm` — SHA-256 `4f93ed6266150bc37bc3714e2c8649cb21e949d6491b0b7ed2ffe0e3be78e16c`
-  sha256 `12d8e6f799f293bc047ee40908cd716d09707153f638bd72ab8c989cab4814c9`
+- `market-0.10.1-minevates.wasm` — SHA-256 `19806f1f56e6915d83348c6f133ef24e9b66aa89bf8d25417c1d4f0a02ac5908`
 - `regions-0.10.1-minevates.wasm`
   sha256 `baeef8120f8d9aa969565dd49adbe075689a6105f0bdac52f261cc95ea41ab99`
 - `rewards-0.10.1-minevates.wasm`
@@ -309,9 +309,9 @@ só é ignorado pelo Pumpkin se o nome não terminar em `.wasm`.
        git apply --3way /tmp/minevates.patch
        cd plugins
        rustup target add wasm32-wasip2
-       cargo test -p clans -p basics -p graves -p oldpvp
-       cargo build --release --target wasm32-wasip2 -p basics -p clans -p graves -p oldpvp
-       # resultado: plugins/target/wasm32-wasip2/release/{basics,clans,graves,oldpvp}.wasm
+       cargo test -p clans -p basics -p graves -p oldpvp -p market
+       cargo build --release --target wasm32-wasip2 -p basics -p clans -p graves -p oldpvp -p market
+       # resultado: plugins/target/wasm32-wasip2/release/{basics,clans,graves,oldpvp,market}.wasm
 
    Depois do commit, troque `758fd35` neste texto pelo hash do novo commit
    "vendor".

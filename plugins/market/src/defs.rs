@@ -23,6 +23,16 @@ pub struct Range {
     pub max: f64,
 }
 
+impl Range {
+    /// Representable cent prices, with binary floating-point noise removed first.
+    pub fn cent_bounds(self) -> Option<(f64, f64)> {
+        let clean = |n: f64| (n * 100.0 * 1_000_000.0).round() / 1_000_000.0;
+        let lo = clean(self.min).ceil() / 100.0;
+        let hi = clean(self.max).floor() / 100.0;
+        (lo <= hi).then_some((lo, hi))
+    }
+}
+
 /// A license on sale: how many listings at once, and what it costs.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tier {
@@ -412,6 +422,14 @@ mod tests {
         assert_eq!(last.quote(&last, 1, 1), Some((1.23, 0.0)));
         let old_book: Book = serde_json::from_str("{}").unwrap();
         assert!(old_book.notices.is_empty());
+    }
+
+    #[test]
+    fn cent_price_bounds() {
+        assert_eq!(Range { min: 0.29, max: 0.29 }.cent_bounds(), Some((0.29, 0.29)));
+        assert_eq!(Range { min: 0.07, max: 0.07 }.cent_bounds(), Some((0.07, 0.07)));
+        assert_eq!(Range { min: 0.071, max: 0.079 }.cent_bounds(), None);
+        assert_eq!(Range { min: 0.071, max: 0.091 }.cent_bounds(), Some((0.08, 0.09)));
     }
 
     #[test]

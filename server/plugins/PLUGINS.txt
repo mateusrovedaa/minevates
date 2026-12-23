@@ -11,8 +11,8 @@ claims.wasm  0c36647d36e4d135cfcc76869614dead6a1d802656b7a5c3b063f2cbc84d4667  m
 scripts.wasm  d11b6fbdb65b8058a4efba43811547ab643129461fb6b98e6063ba1b59484960  oficial
 graves.wasm  1687af84ad9c8c395f298f950b8a5a43beec0f82b4555584754b36364d3f9e8d  modificado (traduzido)
 rewards.wasm  6711ac04b65c51a459b159360f5c0f0a95d88fa424ee842b9316475efe7712cd  modificado (traduzido)
-basics.wasm  979cf3ba0c0a5871bd60adfe3e99e46ba8e6be38f1e4616994fed4d07be7fb83  modificado
+basics.wasm  07d659a3940e1ea468150217bd8dcb39b1d2cacbf6b80ef55aa6b0539ef66976  modificado
 clans.wasm  882a2745862c7af1d26d81f649355de65f9ecc7a58e54aae6a4a643738c14313  modificado
 oldpvp.wasm  35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a  nosso (minevates/plugins-patch)
 eventos.wasm  274a3c44f91482c404982641e5309f7a1716c0364272c7688bf2ff38205fa960  nosso (minevates/plugins-patch)
-market.wasm  4f93ed6266150bc37bc3714e2c8649cb21e949d6491b0b7ed2ffe0e3be78e16c  modificado (traduzido; licenças em vez de imposto, lista por item do mais barato, #16)
+market.wasm  19806f1f56e6915d83348c6f133ef24e9b66aa89bf8d25417c1d4f0a02ac5908  modificado (traduzido; licenças em vez de imposto, lista por item do mais barato, #16)

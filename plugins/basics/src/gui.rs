@@ -414,7 +414,7 @@ fn draw_shop(st: &mut State, p: &Player) {
 /// Open the shop: the category menu, or one category when the shop has only one or `cat` names it.
 pub(crate) fn open_shop(st: &mut State, server: &Server, p: &Player, cat: Option<&str>) -> Vec<String> {
     let l = st.cfg.language.clone();
-    if st.shop.items.is_empty() || st.shop.categories.is_empty() {
+    if st.shop.categories.is_empty() {
         return vec![fmt(&l, "shop_empty", &[])];
     }
     let cat = match cat.map(str::to_lowercase) {
@@ -423,6 +423,12 @@ pub(crate) fn open_shop(st: &mut State, server: &Server, p: &Player, cat: Option
         None if st.shop.categories.len() == 1 => st.shop.categories.keys().next().cloned(),
         None => None,
     };
+    // MINEVATES PATCH: named and single-category shop openings honor direct shortcuts too.
+    if let Some(cmd) = cat.as_ref().and_then(|name| st.shop.categories.get(name)).and_then(|category| category.command.as_ref()).filter(|cmd| !cmd.trim().is_empty()) {
+        crate::plus::after(crate::plus::After::Console(cmd.replace("{player}", &p.get_name())));
+        return Vec::new();
+    }
+    if st.shop.items.is_empty() { return vec![fmt(&l, "shop_empty", &[])]; }
     finish(st, server, p);
     let title = if st.shop.title.trim().is_empty() { text(&l, "shop_title").to_owned() } else { st.shop.title.clone() };
     let (gui, inv) = new_gui(Screen::Generic9x6, &title, true);

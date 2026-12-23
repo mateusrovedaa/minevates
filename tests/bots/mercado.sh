@@ -4,7 +4,7 @@
 # cancelamento proprio e aviso de venda ao vendedor offline.
 source "$(dirname "$0")/lib.sh"
 servidor basics market
-bot Vera "wait 12; cmd market vender 40 5; wait 1; cmd market vender 35 3; wait 1; cmd market vender 30 1; wait 1; cmd market vender 200 1; wait 1; cmd market; wait 2; click 0; wait 2; click 0; wait 2; click 15; wait 2; click 50; wait 2; click 10; wait 2; click 11; wait 2; closewin; wait 1; cmd market vender 45 1; wait 35; quit"
+bot Vera "wait 12; cmd market vender 40 5; wait 1; cmd market vender 35 3; wait 1; cmd market vender 30 1; wait 1; cmd market vender 200 1; wait 1; cmd market; wait 2; click 0; wait 2; click 0; wait 2; click 15; wait 2; click 50; wait 2; click 10; wait 2; click 11; wait 2; closewin; wait 1; cmd market vender 45 1; wait 2; cmd shop mercado; wait 2; closewin; wait 35; quit"
 bot Dina "wait 15; cmd market vender 20 4; wait 3; quit"
 bot Raul "wait 35; cmd market; wait 2; click 1; wait 2; click 0; wait 2; click 11; wait 2; click 51; wait 2; click 0; wait 2; click 5; wait 2; click 15; wait 2; click 31; wait 2; click 48; wait 2; click 0; wait 2; click 15; wait 2; click 45; wait 40; quit"
 bot Caio "wait 40; cmd shop; wait 2; click 30; wait 2; click 31; wait 2; click 47; wait 2; click 31; wait 2; click 0; wait 2; click 0; wait 2; click 0; wait 2; click 11; wait 3; closewin; wait 40; quit"
@@ -33,13 +33,16 @@ cancelamento_meus() { awk '/^WINDOW .*Meus anuncios/ { if (n == 0 || n == 2) n++
 confere "meus anuncios pede confirmacao e nao volta a cancelar" cancelamento_meus
 confere "anuncio pela interface salvo com item, preco e quantidade" anuncio_gui
 confere "venda pela interface retirou 2 dos 4 itens" inventario_gui
+atalho_nomeado() { awk '/^WINDOW .*Licencas do mercado/ {seen=1} seen && /^WINDOW .*Mercado 1\/1/ {ok=1} END { exit ok ? 0 : 1 }' "$V"; }
+confere "shop mercado abre diretamente o mercado" atalho_nomeado
 confere "confirmacao compra a licenca" grep -q "Comprado: licenca de +5 anuncios (total 7)" "$V"
 confere "com a licenca, o 3o anuncio entra" grep -q "1 por 45 pilas (45 pilas a unidade)" "$V"
 confere "compra parcial da oferta mais barata (1 por 35)" grep -q "Comprado por 35 pilas" "$C"
 confere "o vendedor recebe tudo, sem taxa" grep -q "Caio comprou seu anuncio: voce recebeu 35 pilas" "$V"
 restante() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert any(x["seller_name"] == "Vera" and x["count"] == 2 and x["price"] == 70 for x in d["listings"])' "$W/plugins/data/market/market.json"; }
 confere "compra parcial deixou 2 diamantes por 70" restante
-confere "o diamante chegou ao comprador" tem "data get entity Caio Inventory" "diamond"
+diamantes_exatos() { q "data get entity Caio Inventory" | python3 -c 'import re,sys; text=sys.stdin.read(); counts=re.findall(r"count:\s*(\d+),\s*id:\s*\"minecraft:diamond\"", text); sys.exit(0 if counts and sum(map(int, counts)) == 1 else 1)'; }
+confere "comprador recebeu exatamente um diamante" diamantes_exatos
 confere "saldo do comprador: 500 - 35" tem "bal Caio" "465"
 confere "saldo do vendedor: 1000 - 800 + 35" tem "bal Vera" "235"
 ultima() { grep "^WINDOW" "$C" | tail -1 | grep -q "Mercado 1/1"; }   # a anterior era a lista do diamante
