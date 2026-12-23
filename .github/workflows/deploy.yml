@@ -23,6 +23,7 @@ on:
 concurrency: deploy
 
 permissions:
+  actions: write
   contents: write
   issues: write
   pull-requests: write
@@ -42,6 +43,18 @@ jobs:
       - name: O que mudou
         id: plano
         run: git fetch -q --tags --force && python3 tools/implantar.py plano
+
+      # O GitHub atrasa o agendamento em horas (17/12 e 22/12 reiniciaram com gente jogando): passou
+      # das 6h em Brasilia, nao implanta. Fica para o proximo agendamento ou para um deploy a mao.
+      - name: Agendamento atrasado
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$(date -u +%H)" -lt 9 ] && exit 0
+          echo "::warning::O agendamento so rodou as $(TZ=America/Sao_Paulo date +%H:%M): tarde para reiniciar. Fica para o proximo, ou rode a mao com o servidor vazio."
+          gh run cancel ${{ github.run_id }}
+          sleep 60
 
       - name: Baixar o Pumpkin e aplicar os patches
         if: steps.plano.outputs.binario == 'true'
