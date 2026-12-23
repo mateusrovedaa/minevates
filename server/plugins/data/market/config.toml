@@ -20,13 +20,108 @@ max-price = 100000
 # Sugestao por unidade quando nao ha ofertas nem faixa propria.
 suggested-price = 10.0
 
-# Faixa por item, preco por unidade, para ir regulando. Ponto de partida: o minimo e o que o
-# /shop paga pelo item (ninguem vende abaixo disso) e o maximo e o que o /shop cobra (ninguem
-# compraria acima).
+# Faixas por unidade: maximo da compra na loja; minimo da venda ou 20% do maximo.
+# Itens que a loja so compra: minimo da venda e maximo de 5 vezes a venda.
+# As seis faixas originais foram mantidas; a staff pode editar qualquer linha.
 [prices]
-diamond = { min = 30, max = 150 }
-gold_ingot = { min = 10, max = 60 }
-iron_ingot = { min = 1, max = 40 }
+amethyst_block = { min = 0.6, max = 3 }
+arrow = { min = 0.25, max = 1.25 }
+bamboo_block = { min = 0.4, max = 2 }
+basalt = { min = 0.4, max = 2 }
+big_dripleaf = { min = 0.6, max = 3 }
+black_concrete_powder = { min = 0.6, max = 3 }
+black_stained_glass = { min = 0.5, max = 2.5 }
+blackstone = { min = 0.4, max = 2 }
+blaze_rod = { min = 4, max = 20 }
+blue_concrete_powder = { min = 0.6, max = 3 }
+blue_ice = { min = 1.2, max = 6 }
+blue_stained_glass = { min = 0.5, max = 2.5 }
+bone = { min = 0.25, max = 1.25 }
+bread = { min = 1, max = 5 }
+brown_concrete_powder = { min = 0.6, max = 3 }
+brown_stained_glass = { min = 0.5, max = 2.5 }
+calcite = { min = 0.3, max = 1.5 }
+cherry_log = { min = 0.4, max = 2 }
 coal = { min = 1, max = 4 }
+cobblestone = { min = 0.2, max = 1 }
+cooked_beef = { min = 1.6, max = 8 }
+crimson_stem = { min = 0.4, max = 2 }
+cyan_concrete_powder = { min = 0.6, max = 3 }
+cyan_stained_glass = { min = 0.5, max = 2.5 }
+diamond = { min = 30, max = 150 }
+end_rod = { min = 1.6, max = 8 }
+end_stone = { min = 0.4, max = 2 }
+ender_pearl = { min = 3, max = 15 }
+experience_bottle = { min = 8, max = 40 }
+feather = { min = 0.25, max = 1.25 }
+firework_rocket = { min = 0.8, max = 4 }
+flowering_azalea_leaves = { min = 0.4, max = 2 }
+ghast_tear = { min = 6, max = 30 }
+glass = { min = 0.6, max = 3 }
+glow_berries = { min = 0.4, max = 2 }
+glowstone = { min = 0.6, max = 3 }
+gold_ingot = { min = 10, max = 60 }
+gray_concrete_powder = { min = 0.6, max = 3 }
+gray_stained_glass = { min = 0.5, max = 2.5 }
+green_concrete_powder = { min = 0.6, max = 3 }
+green_stained_glass = { min = 0.5, max = 2.5 }
+gunpowder = { min = 0.5, max = 2.5 }
+heart_of_the_sea = { min = 120, max = 600 }
+iron_ingot = { min = 1, max = 40 }
 lapis_lazuli = { min = 1.5, max = 8 }
+leather = { min = 0.5, max = 2.5 }
+light_blue_concrete_powder = { min = 0.6, max = 3 }
+light_blue_stained_glass = { min = 0.5, max = 2.5 }
+light_gray_concrete_powder = { min = 0.6, max = 3 }
+light_gray_stained_glass = { min = 0.5, max = 2.5 }
+lily_pad = { min = 0.4, max = 2 }
+lime_concrete_powder = { min = 0.6, max = 3 }
+lime_stained_glass = { min = 0.5, max = 2.5 }
+magenta_concrete_powder = { min = 0.6, max = 3 }
+magenta_stained_glass = { min = 0.5, max = 2.5 }
+mangrove_log = { min = 0.4, max = 2 }
+mangrove_roots = { min = 0.4, max = 2 }
+moss_block = { min = 0.3, max = 1.5 }
+moss_carpet = { min = 0.2, max = 1 }
+muddy_mangrove_roots = { min = 0.4, max = 2 }
+nether_bricks = { min = 0.4, max = 2 }
+netherrack = { min = 0.2, max = 1 }
+oak_log = { min = 0.8, max = 4 }
+orange_concrete_powder = { min = 0.6, max = 3 }
+orange_stained_glass = { min = 0.5, max = 2.5 }
+packed_ice = { min = 0.4, max = 2 }
+pale_oak_log = { min = 0.4, max = 2 }
+phantom_membrane = { min = 4, max = 20 }
+pink_concrete_powder = { min = 0.6, max = 3 }
+pink_stained_glass = { min = 0.5, max = 2.5 }
+polished_blackstone_bricks = { min = 0.5, max = 2.5 }
+prismarine_shard = { min = 0.5, max = 2.5 }
+purple_concrete_powder = { min = 0.6, max = 3 }
+purple_stained_glass = { min = 0.5, max = 2.5 }
+purpur_block = { min = 0.6, max = 3 }
+red_concrete_powder = { min = 0.6, max = 3 }
+red_stained_glass = { min = 0.5, max = 2.5 }
 redstone = { min = 0.5, max = 3 }
+rotten_flesh = { min = 0.1, max = 0.5 }
+saddle = { min = 60, max = 300 }
+sea_lantern = { min = 1, max = 5 }
+shroomlight = { min = 0.8, max = 4 }
+shulker_shell = { min = 15, max = 75 }
+slime_ball = { min = 2, max = 12 }
+small_dripleaf = { min = 0.4, max = 2 }
+soul_sand = { min = 0.4, max = 2 }
+soul_soil = { min = 0.4, max = 2 }
+spore_blossom = { min = 1.6, max = 8 }
+stone = { min = 0.4, max = 2 }
+string = { min = 0.5, max = 2.5 }
+tinted_glass = { min = 0.8, max = 4 }
+torch = { min = 0.4, max = 2 }
+trident = { min = 20, max = 100 }
+tuff = { min = 0.3, max = 1.5 }
+turtle_scute = { min = 3, max = 15 }
+warped_stem = { min = 0.4, max = 2 }
+white_concrete_powder = { min = 0.6, max = 3 }
+white_stained_glass = { min = 0.5, max = 2.5 }
+wither_skeleton_skull = { min = 15, max = 75 }
+yellow_concrete_powder = { min = 0.6, max = 3 }
+yellow_stained_glass = { min = 0.5, max = 2.5 }
