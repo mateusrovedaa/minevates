@@ -7,7 +7,7 @@ servidor basics market
 bot Vera "wait 12; cmd market vender 40 5; wait 1; cmd market vender 35 3; wait 1; cmd market vender 30 1; wait 1; cmd market vender 200 1; wait 1; cmd market; wait 2; click 0; wait 2; click 0; wait 2; click 15; wait 2; click 50; wait 2; click 10; wait 2; click 11; wait 2; closewin; wait 1; cmd market vender 45 1; wait 35; quit"
 bot Dina "wait 15; cmd market vender 20 4; wait 3; quit"
 bot Raul "wait 35; cmd market; wait 2; click 1; wait 2; click 0; wait 2; click 11; wait 2; click 51; wait 2; click 0; wait 2; click 5; wait 2; click 15; wait 2; click 31; wait 2; click 48; wait 2; click 0; wait 2; click 15; wait 2; click 45; wait 40; quit"
-bot Caio "wait 40; cmd shop; wait 2; click 7; wait 2; click 47; wait 2; click 7; wait 2; click 0; wait 2; click 0; wait 2; click 0; wait 2; click 11; wait 3; closewin; wait 40; quit"
+bot Caio "wait 40; cmd shop; wait 2; click 30; wait 2; click 31; wait 2; click 47; wait 2; click 31; wait 2; click 0; wait 2; click 0; wait 2; click 0; wait 2; click 11; wait 3; closewin; wait 40; quit"
 c "eco set Vera 1000"; c "eco set Caio 500"; c "eco set Raul 500"; c "give Vera minecraft:diamond 10"; c "give Dina minecraft:gold_ingot 4"
 c "tp Vera 0.5 120 0.5"; c "tp Caio 2.5 120 0.5"
 ( sleep 46; "$MCBOT" "127.0.0.1:$PORTA" Dina "wait 6; quit" > "$W/Dina-retorno.log" 2>&1 ) &
@@ -22,6 +22,8 @@ confere "clique na licenca abre confirmacao" grep -q "WINDOW .*Confirmar licenca
 confere "proprio anuncio abre confirmacao de cancelamento" grep -q "WINDOW .*Cancelar seu anuncio" "$V"
 confere "proprio anuncio nao abre confirmacao de compra" nao grep -q "WINDOW .*Confirmar a compra" "$V"
 navegacao() { awk '/^WINDOW .*Loja do Minevates/ { if (n == 0 || n == 2) n++ } /^WINDOW .*Mercado 1\/1/ { if (n == 1 || n == 3) n++ } END { exit n == 4 ? 0 : 1 }' "$C"; }
+painel_ignorado() { awk '/^CLICKED .* 30$/ {seen=1; next} seen && /^WINDOW / {exit 1} seen && /^CLICKED .* 31$/ {ok=1; exit} END {if (!ok) exit 1}' "$C"; }
+confere "painel decorativo nao abre outra janela" painel_ignorado
 confere "loja abre mercado e mercado retorna a loja" navegacao
 confere "vendedor offline recebe aviso ao voltar" grep -q "Enquanto voce estava fora: vendeu 4x Lingote de ouro por 80 pilas" "$W/Dina-retorno.log"
 confere "venda pela interface com preco e quantidade" grep -q "2 por 72 pilas (36 pilas a unidade)" "$W/Raul.log"

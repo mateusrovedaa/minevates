@@ -54,7 +54,9 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   se o clan não escolheu). O `chat-format` em `plugins/data/basics/config.toml`
   usa a variável `{clan}`, que vira `[TAG] ` para quem está em um clan e fica
   vazia para quem não está.
-- `basics`: categorias do `/shop` podem executar um comando de console em vez de abrir uma página; botões de comando sem preço também são aceitos; o console pode abrir `shop <jogador>` para retornar do mercado.
+- `basics`: categorias do `/shop` aceitam `lore` opcional e `highlight = true`, que aplica brilho
+  e painéis decorativos apenas nos espaços livres da linha; ambos desligados por padrão. A categoria
+  Mercado fica destacada no slot 31. Categorias podem executar um comando de console em vez de abrir uma página; botões de comando sem preço também são aceitos; o console pode abrir `shop <jogador>` para retornar do mercado.
 - `basics`: limite diário de venda por item no `/sell`. A seção `[limits]` do
   `plugins/data/basics/worth.toml` diz quanto cada jogador vende por dia
   (hoje: 16 lingotes de ouro). O dia vira à meia-noite de Brasília. O
@@ -260,7 +262,7 @@ não tem cor de tag.
 
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
-- `basics-0.10.1-minevates.wasm` — SHA-256 `7032c507dae2524defee2036ad51be443eaf58ba274c9531dee47f67ae254a2b`
+- `basics-0.10.1-minevates.wasm` — SHA-256 `979cf3ba0c0a5871bd60adfe3e99e46ba8e6be38f1e4616994fed4d07be7fb83`
   sha256 `db2947d156adb214d11c008f54d812533781781a7c4e79e0a3b35d8b3142b057`
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `c440d66b8ca3e48708858e8edf218554cd8628d84cd85ac2f10977293624b793`

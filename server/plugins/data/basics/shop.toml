@@ -14,8 +14,11 @@ title = "&bMinerios"
 icon = "minecraft:diamond"
 
 [categories.mercado]
-title = "&aMercado dos jogadores"
-icon = "minecraft:emerald"
+title = "&a&lMercado dos jogadores"
+icon = "minecraft:emerald_block"
+slot = 31
+highlight = true
+lore = ["&7Compre e venda com outros jogadores", "&7Ofertas do mais barato primeiro", "&7Sem taxa", "&eClique para abrir"]
 command = "market abrir {player}"
 
 [categories.vantagens]

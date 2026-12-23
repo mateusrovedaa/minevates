@@ -7,6 +7,8 @@ use std::time::Instant;
 
 use mcsv_common as c;
 use pumpkin_plugin_api::common::ClickType;
+// MINEVATES PATCH: highlighted categories use the vanilla enchantment glint.
+use pumpkin_plugin_api::data_components::DataComponent;
 use pumpkin_plugin_api::gui::Gui;
 use pumpkin_plugin_api::inventory::Inventory;
 use pumpkin_plugin_api::player::Player;
@@ -348,6 +350,10 @@ fn draw_shop(st: &mut State, p: &Player) {
     let line = |key: &str, vars: &[(&str, String)]| store::fill(text(&l, key), vars);
     match cat {
         None => {
+            // MINEVATES PATCH: panes are decorative and menu_panes excludes every category slot.
+            for slot in st.shop.menu_panes() {
+                inv.set_item(slot as u32, Some(named("minecraft:lime_stained_glass_pane", " ", &[])));
+            }
             for (slot, name) in st.shop.menu() {
                 let Some(cdef) = st.shop.categories.get(&name) else { continue };
                 let count = st.shop.items.iter().filter(|i| i.category == name).count();
@@ -355,8 +361,10 @@ fn draw_shop(st: &mut State, p: &Player) {
                 let icon = if cdef.icon.trim().is_empty() { "minecraft:chest" } else { cdef.icon.as_str() };
                 let icon = store::parse_item(icon).map_or_else(|| "minecraft:chest".to_owned(), |(id, _)| id);
                 // MINEVATES PATCH: direct category shortcuts have no item count.
-                let lore = if cdef.command.as_ref().is_some_and(|cmd| !cmd.trim().is_empty()) { "&eClique para abrir".to_owned() } else { line("shop_cat_lore", &[("count", count.to_string())]) };
-                inv.set_item(slot as u32, Some(named(&icon, &title, &[lore])));
+                let lore = if !cdef.lore.is_empty() { cdef.lore.clone() } else if cdef.command.as_ref().is_some_and(|cmd| !cmd.trim().is_empty()) { vec!["&eClique para abrir".to_owned()] } else { vec![line("shop_cat_lore", &[("count", count.to_string())])] };
+                let stack = named(&icon, &title, &lore);
+                if cdef.highlight { stack.set_component(DataComponent::EnchantmentGlintOverride, &[1]); }
+                inv.set_item(slot as u32, Some(stack));
             }
         }
         Some(cat) => {

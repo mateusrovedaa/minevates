@@ -733,6 +733,11 @@ pub struct ShopCategory {
     pub title: String,
     /// Item shown in the menu.
     pub icon: String,
+    // MINEVATES PATCH: optional category description and a highlighted menu row.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lore: Vec<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub highlight: bool,
     /// MINEVATES PATCH: optional console command for a direct category shortcut.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
@@ -740,6 +745,9 @@ pub struct ShopCategory {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<u32>,
 }
+
+// MINEVATES PATCH: omit the default highlight flag from generated shop files.
+fn is_false(value: &bool) -> bool { !*value }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -791,7 +799,7 @@ fn shop_price(p: f64) -> Option<f64> {
 impl Shop {
     /// The file written on first use.
     pub fn sample(th: bool) -> Shop {
-        let cat = |title: &str, icon: &str| ShopCategory { title: title.into(), icon: icon.into(), slot: None, command: None };
+        let cat = |title: &str, icon: &str| ShopCategory { title: title.into(), icon: icon.into(), ..Default::default() };
         let mut categories = BTreeMap::new();
         categories.insert("blocks".to_owned(), cat(if th { "&aบล็อก" } else { "&aBlocks" }, "minecraft:stone"));
         categories.insert("food".to_owned(), cat(if th { "&6อาหาร" } else { "&6Food" }, "minecraft:bread"));
@@ -880,6 +888,20 @@ impl Shop {
         }
         out.sort();
         out
+    }
+
+    // MINEVATES PATCH: decoration fills only unoccupied cells of highlighted rows.
+    pub fn menu_panes(&self) -> Vec<usize> {
+        let menu = self.menu();
+        let mut occupied = [false; SHOP_MENU];
+        let mut highlighted = [false; SHOP_MENU / 9];
+        for (slot, name) in &menu {
+            occupied[*slot] = true;
+            if self.categories.get(name).is_some_and(|category| category.highlight) {
+                highlighted[*slot / 9] = true;
+            }
+        }
+        (0..SHOP_MENU).filter(|slot| highlighted[*slot / 9] && !occupied[*slot]).collect()
     }
 
     /// Items of a category by place: index in `items` for every slot of every page.
@@ -1419,6 +1441,23 @@ mod tests {
         assert_eq!(shop.categories["mercado"].command.as_deref(), Some("market abrir {player}"));
         let old: Shop = toml::from_str("[categories.blocks]\nicon = 'stone'\n").unwrap();
         assert_eq!(old.categories["blocks"].command, None);
+        assert!(old.categories["blocks"].lore.is_empty());
+        assert!(!old.categories["blocks"].highlight);
+        let text = toml::to_string(&old).unwrap();
+        assert!(!text.contains("highlight") && !text.contains("lore"));
+    }
+
+    // MINEVATES PATCH: rows may contain multiple real categories; decoration never replaces them.
+    #[test]
+    fn highlighted_category_row_preserves_occupied_slots() {
+        let mut shop = Shop::default();
+        shop.categories.insert("market".into(), ShopCategory { slot: Some(31), highlight: true, ..Default::default() });
+        shop.categories.insert("other".into(), ShopCategory { slot: Some(30), ..Default::default() });
+        shop.categories.insert("ordinary".into(), ShopCategory::default());
+        assert_eq!(shop.menu_panes(), vec![27, 28, 29, 32, 33, 34, 35]);
+        assert!(shop.menu().iter().any(|(slot, name)| *slot == 30 && name == "other"));
+        shop.categories.get_mut("market").unwrap().highlight = false;
+        assert!(shop.menu_panes().is_empty());
     }
 
     #[test]
