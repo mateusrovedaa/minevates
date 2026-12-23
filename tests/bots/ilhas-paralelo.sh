@@ -9,9 +9,14 @@ N=${N:-150}
 G=("-400 0" "400 0" "0 -400" "0 400")
 for b in 0 1 2 3; do bot "B$b" "wait 260; quit"; done
 sleep 5
-for b in 0 1 2 3; do
+for b in 0 1 2 3; do   # cada bot primeiro, para os chunks da fazenda carregarem antes do fill
   read -r x z <<< "${G[$b]}"
   c "gamemode creative B$b"
+  c "tp B$b $x.5 110 $z.5"
+done
+sleep 10
+for b in 0 1 2 3; do
+  read -r x z <<< "${G[$b]}"
   c "fill $((x - 12)) 99 $((z - 12)) $((x + 12)) 99 $((z + 12)) minecraft:stone"
   c "fill $((x - 12)) 100 $((z - 12)) $((x + 12)) 104 $((z + 12)) minecraft:air"
   c "fill $((x - 13)) 100 $((z - 13)) $((x + 13)) 101 $((z - 13)) minecraft:stone"
@@ -19,8 +24,8 @@ for b in 0 1 2 3; do
   c "fill $((x - 13)) 100 $((z - 13)) $((x - 13)) 101 $((z + 13)) minecraft:stone"
   c "fill $((x + 13)) 100 $((z - 13)) $((x + 13)) 101 $((z + 13)) minecraft:stone"
   c "tp B$b $x.5 103 $z.5"
+  confere "piso da fazenda $b" bloco "$x 99 $z" minecraft:stone
 done
-sleep 5
 TIPOS=(villager zombie skeleton villager)
 for b in 0 1 2 3; do
   read -r x z <<< "${G[$b]}"
