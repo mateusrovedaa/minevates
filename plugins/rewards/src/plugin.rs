@@ -209,8 +209,9 @@ async fn open(p: &Player) {
         }
         inv.set_item(i as u32, Some(stack)).await;
     }
-    with(|st| st.wins.insert(c::game::key(p)));
     p.open_gui(gui).await;
+    // After the open: it closes the window that was there, and that close forgets the player
+    with(|st| st.wins.insert(c::game::key(p)));
 }
 
 async fn count_minute(server: &Server) {
