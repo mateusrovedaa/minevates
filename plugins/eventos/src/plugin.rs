@@ -4,7 +4,7 @@
 //! termina (premios); senao a agenda dispara avisos e eventos agendados; senao o baralho sorteia
 //! um relampago quando chega a hora. O Discord recebe por webhook, sem travar o servidor.
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use mcsv_common as c;
@@ -667,11 +667,8 @@ fn dormir(st: &mut State, server: &Server, ef: &mut Vec<Efeito>) {
 }
 
 async fn on_tick(server: Server) {
-    if RODANDO.swap(true, Ordering::Relaxed) {
-        return;
-    }
+    let Some(_rodando) = c::Up::take(&RODANDO) else { return };
     segundo(server).await;
-    RODANDO.store(false, Ordering::Relaxed);
 }
 
 async fn segundo(server: Server) {
@@ -997,6 +994,8 @@ async fn entregar(sender: &CommandSender) -> Vec<String> {
     if !matches!(p.get_gamemode(), GameMode::Survival | GameMode::Adventure) {
         return vec!["&cSo vale no modo sobrevivencia.".into()];
     }
+    // antes de ler a mao: entre a leitura e a escrita nao pode sobrar espera a toa
+    let admin = p.has_permission(ADMIN.into()).await;
     let inv = p.get_inventory();
     let certo = match inv.get_item_in_hand(Hand::Right) {
         Some(s) if names::bare(&c::game::kind_of(&s).await) == names::bare(&pd.item) && c::game::is_plain(&s).await => Some(s),
@@ -1007,7 +1006,6 @@ async fn entregar(sender: &CommandSender) -> Vec<String> {
     if n < pd.quantidade {
         return vec![format!("&cFaltam {} (voce tem {n}).", pd.quantidade - n)];
     }
-    let admin = p.has_permission(ADMIN.into()).await;
     let ganhou = with(|st| {
         if aberta(st) != Some(Some(pd.clone())) {
             return false;
@@ -1023,11 +1021,32 @@ async fn entregar(sender: &CommandSender) -> Vec<String> {
     if ganhou != Some(true) {
         return vec!["&7Nenhuma encomenda aberta agora.".into()];
     }
-    if n > pd.quantidade {
-        stack.set_count((n - pd.quantidade) as u8).await;
-        inv.set_item_in_hand(Hand::Right, Some(stack)).await;
-    } else {
-        inv.set_item_in_hand(Hand::Right, None).await;
+    // tira o espaco da mao de uma vez (operacao unica do servidor) e confere o que saiu
+    let tirado = inv.as_inventory().remove_item(u32::from(inv.get_selected_slot())).await;
+    let tem = match &tirado {
+        Some(s) if names::bare(&c::game::kind_of(s).await) == names::bare(&pd.item) && c::game::is_plain(s).await => u32::from(s.get_count().await),
+        _ => 0,
+    };
+    let sobra = if tem >= pd.quantidade { tem - pd.quantidade } else { tem };
+    if let Some(s) = tirado
+        && (tem == 0 || sobra > 0)
+    {
+        if tem > 0 {
+            s.set_count(sobra as u8).await;
+        }
+        // nunca sobrescreve: se o espaco ja encheu, vai para outro ou cai aos pes
+        inv.give_item(s, true).await;
+    }
+    if tem < pd.quantidade {
+        // a mao mudou no meio: a encomenda volta a ficar aberta
+        with(|st| {
+            if let Some(a) = st.estado.atual.as_mut().filter(|a| a.vencedor.as_ref() == Some(&nome)) {
+                a.vencedor = None;
+                a.admins.remove(&nome);
+                st.salvar = true;
+            }
+        });
+        return vec![format!("&cSegure &f{} {} &cna mao.", pd.quantidade, pd.nome)];
     }
     vec!["&aEncomenda entregue!".into()]
 }
