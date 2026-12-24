@@ -24,6 +24,10 @@ jobs:
         with:
           workspaces: plugins
       - run: cargo test --workspace --quiet
+      # Os 14 plugins do servidor (server/plugins/PLUGINS.txt) tem de compilar como componente WASM
+      - run: >-
+          cargo build --release --target wasm32-wasip3 -p basics -p blocklog -p claims -p clans -p eventos
+          -p graves -p login -p market -p oldpvp -p perms -p regions -p rewards -p scripts -p skins
 
   checagens:
     name: Checagens do PR
