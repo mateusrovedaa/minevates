@@ -37,7 +37,7 @@
 //! for one slot (5 is the helmet in the player's own window 0), `BOSS <uuid start> <action>` for a
 //! boss bar packet (0 add, 1 remove, 2 health, 3 title), `DATA window index value` for a
 //! number of the window (a beacon's levels, a furnace's progress), `WINDOWCLOSED`, `LISTED true|false`
-//! when someone is shown in or hidden from the tab list, `INFOREMOVE <n>` when n leave it.
+//! when someone is shown in or hidden from the tab list, `INFOREMOVE <n>` when n leave it, `BADINFO` when a tab list packet cannot be read.
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc;
@@ -108,9 +108,9 @@ impl Rd<'_> {
     }
 }
 
-/// Collect the visible text of a network-NBT text component (strings of `text`, `translate`, list items),
-/// consuming it from `r`.
-fn nbt_read(r: &mut Rd) -> String {
+/// Collect the visible text of a network-NBT text component (strings of `text`, `translate`, list items)
+/// into `out`, consuming it from `r`. `None` when the data ends early or has an unknown tag.
+fn nbt_read(r: &mut Rd, out: &mut Vec<String>) -> Option<()> {
     fn walk(r: &mut Rd, tag: u8, key: &str, out: &mut Vec<String>) -> Option<()> {
         match tag {
             1 => drop(r.take(1)?),
@@ -156,15 +156,15 @@ fn nbt_read(r: &mut Rd) -> String {
         }
         Some(())
     }
-    let mut out = Vec::new();
-    if let Some(&[t]) = r.take(1) {
-        let _ = walk(r, t, "", &mut out);
-    }
-    out.join("")
+    let t = r.take(1)?[0];
+    walk(r, t, "", out)
 }
 
+/// The visible text of a component; what could be read of it, if it is broken.
 fn nbt_text(data: &[u8]) -> String {
-    nbt_read(&mut Rd(data))
+    let mut out = Vec::new();
+    let _ = nbt_read(&mut Rd(data), &mut out);
+    out.join("")
 }
 
 struct Conn {
@@ -365,14 +365,14 @@ fn packet_name(id: i32) -> String {
         (cb::play::SOUND.0, "sound"),
         (cb::play::SYSTEM_CHAT.0, "chat"),
         (cb::play::UPDATE_RECIPES.0, "update_recipes"),
-        (cb::play::LEVEL_CHUNK_WITH_LIGHT.0, "chunk"),
     ];
     known.iter().find(|(n, _)| *n == id).map_or_else(|| format!("packet_{id}"), |(_, name)| (*name).to_owned())
 }
 
 /// The lines of a player info update: `LISTED true|false` when that is all it changes, `INFO <name>
 /// skin=..` for each added player (whether a skin, the textures property, came with them). The fields
-/// of an entry come in the order of the action bits, and all are read to reach the next entry.
+/// of an entry come in the order of the action bits, and all are read to reach the next entry. `BADINFO`
+/// ends the list when the packet cannot be read to the end.
 fn player_info(body: &[u8]) -> Vec<String> {
     fn entry(r: &mut Rd, actions: u8, out: &mut Vec<String>) -> Option<()> {
         r.take(16)?; // uuid
@@ -414,7 +414,7 @@ fn player_info(body: &[u8]) -> Vec<String> {
             r.varint()?; // latency
         }
         if actions & 0x20 != 0 && r.take(1)?[0] != 0 {
-            nbt_read(r); // display name
+            nbt_read(r, &mut Vec::new())?; // display name
         }
         if actions & 0x40 != 0 {
             r.varint()?; // list order
@@ -427,10 +427,14 @@ fn player_info(body: &[u8]) -> Vec<String> {
     let mut r = Rd(body);
     let mut out = Vec::new();
     let actions = r.take(1).map_or(0, |b| b[0]);
-    for _ in 0..r.varint().unwrap_or(0) {
-        if entry(&mut r, actions, &mut out).is_none() {
-            break;
+    let mut all = || {
+        for _ in 0..r.varint()? {
+            entry(&mut r, actions, &mut out)?;
         }
+        Some(())
+    };
+    if all().is_none() {
+        out.push("BADINFO".to_owned());
     }
     out
 }
@@ -584,7 +588,9 @@ fn main() {
                     kinds.insert(eid, kind);
                     // then x y z, velocity (LpVec3: 0, or 6 bytes plus a varint when bit 4 is set),
                     // three rotation bytes, data (owner id of a projectile, facing of a frame...)
-                    let _pos = r.take(24);
+                    let pos: Vec<f64> = (0..3)
+                        .filter_map(|_| r.take(8).map(|b| f64::from_be_bytes(b.try_into().unwrap())))
+                        .collect();
                     let lp = r.take(1).map_or(0, |b| b[0]);
                     if lp != 0 {
                         let _ = r.take(5);
@@ -594,7 +600,8 @@ fn main() {
                     }
                     let _rot = r.take(3);
                     let data = r.varint().unwrap_or(-1);
-                    println!("ENTITY {eid} type={kind} data={data}");
+                    let at: Vec<String> = pos.iter().map(|v| format!("{v:.2}")).collect();
+                    println!("ENTITY {eid} type={kind} data={data} at={}", at.join(","));
                 } else if meta && id == cb::play::ENTITY_POSITION_SYNC.0 {
                     // MINEVATES PATCH: where the server says another entity is, for tests/bots/cama-posicao.sh
                     let eid = r.varint().unwrap_or(-1);
@@ -1166,6 +1173,8 @@ mod tests {
             body.push(5); // list order
         }
         assert_eq!(super::player_info(&body), ["INFO Ana skin=none", "INFO Bia skin=none"]);
+        // cut inside the second display name: reported, not silently skipped
+        assert_eq!(super::player_info(&body[..body.len() - 4]), ["INFO Ana skin=none", "INFO Bia skin=none", "BADINFO"]);
     }
 
     #[test]
