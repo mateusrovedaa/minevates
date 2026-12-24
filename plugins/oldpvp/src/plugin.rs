@@ -59,8 +59,6 @@ async fn on_tick(server: Server) {
             let damage = mods.iter().find(|m| m.attribute == Attribute::AttackDamage && m.modifier.id == DAMAGE_ID).cloned();
             let slot_kind = speed.as_ref().map_or(AttributeModifierSlot::MainHand, |m| m.slot);
             let item = stack.get_registry_key().await;
-            // `stack` is a copy: what it was, to compare before writing it back
-            let seen = (c::item_text(&stack, usize::MAX).await, stack.get_count().await);
             let (new_speed, new_damage) = if on {
                 let s = needs_change(speed.as_ref().map(|m| m.modifier.amount)).then_some(FAST);
                 let d = axe_damage(&item).filter(|want| damage.as_ref().is_none_or(|m| (m.modifier.amount - want).abs() > 1e-6));
@@ -68,18 +66,21 @@ async fn on_tick(server: Server) {
             } else {
                 restore(&item, speed.as_ref().map(|m| m.modifier.amount), damage.as_ref().map(|m| m.modifier.amount))
             };
+            if new_speed.is_none() && new_damage.is_none() {
+                continue;
+            }
+            // `stack` is a copy: what it was, to compare before writing it back
+            let seen = (c::item_text(&stack, usize::MAX).await, stack.get_count().await);
             if let Some(amount) = new_speed {
                 stack.add_attribute_modifier(modifier(Attribute::AttackSpeed, ID, amount, slot_kind)).await;
             }
             if let Some(amount) = new_damage {
                 stack.add_attribute_modifier(modifier(Attribute::AttackDamage, DAMAGE_ID, amount, slot_kind)).await;
             }
-            if new_speed.is_some() || new_damage.is_some() {
-                // The player keeps playing during the awaits: moved or dropped, leave it for the next round
-                let Some(now) = p.get_inventory_item(slot) else { continue };
-                if (c::item_text(&now, usize::MAX).await, now.get_count().await) == seen {
-                    p.set_inventory_item(slot, Some(stack)).await;
-                }
+            // The player keeps playing during the awaits: moved or dropped, leave it for the next round
+            let Some(now) = p.get_inventory_item(slot) else { continue };
+            if (c::item_text(&now, usize::MAX).await, now.get_count().await) == seen {
+                p.set_inventory_item(slot, Some(stack)).await;
             }
         }
     }
