@@ -150,6 +150,62 @@ def estado(nome, props):
 
 # ---------------------------------------------------------------- contêineres
 
+def lz4_bloco(src, out):
+    """Um bloco LZ4 cru, acrescentado a `out`."""
+    i = 0
+    while i < len(src):
+        token = src[i]
+        i += 1
+        n = token >> 4
+        if n == 15:
+            while True:
+                n += src[i]
+                i += 1
+                if src[i - 1] != 255:
+                    break
+        out += src[i:i + n]
+        i += n
+        if i >= len(src):
+            return
+        volta = src[i] | src[i + 1] << 8
+        i += 2
+        n = token & 15
+        if n == 15:
+            while True:
+                n += src[i]
+                i += 1
+                if src[i - 1] != 255:
+                    break
+        n += 4
+        ini = len(out) - volta
+        assert 0 < volta and ini >= 0, "LZ4 corrompido"
+        if volta >= n:
+            out += out[ini:ini + n]
+        else:
+            out += (out[ini:] * (n // volta + 1))[:n]
+
+
+def lz4_java(dados):
+    """Formato LZ4BlockOutputStream (compressão 4 do Anvil), que o Pumpkin usa por padrão."""
+    out, p = bytearray(), 0
+    while p < len(dados):
+        assert dados[p:p + 8] == b"LZ4Block", "LZ4: assinatura inválida"
+        metodo = dados[p + 8] & 0xF0
+        n, tam = struct.unpack_from("<II", dados, p + 9)
+        p += 21
+        if tam == 0:
+            break
+        bloco = bytearray()
+        if metodo == 0x10:
+            bloco += dados[p:p + n]
+        else:
+            lz4_bloco(dados[p:p + n], bloco)
+        assert len(bloco) == tam, "LZ4: tamanho errado"
+        out += bloco
+        p += n
+    return bytes(out)
+
+
 def ler_regiao(caminho):
     """{índice: payload descomprimido}. Qualquer entrada ilegível é erro, nunca pulada."""
     dados = caminho.read_bytes()
@@ -185,6 +241,8 @@ def ler_regiao(caminho):
                 corpo = gzip.decompress(corpo)
             elif comp == 2:
                 corpo = zlib.decompress(corpo)
+            elif comp == 4:
+                corpo = lz4_java(corpo)
             elif comp != 3:
                 raise ValueError(f"compressão {comp} não suportada em {caminho}")
             out[i] = corpo
@@ -422,6 +480,16 @@ def comparar_cubo(a, b, area, onde, rel):
 VAZIA = ((("minecraft:air",), None), ((None,), None), None, None)
 
 
+def _renomeados(ticks, chave):
+    """Os dois lados no nome novo (datafix v5123), para o nome em si não contar como perda."""
+    out = collections.Counter()
+    for t, n in ticks.items():
+        if chave == "fluid_ticks":
+            t = (*t[:5], FLUIDOS_RENOMEADOS.get(t[5], t[5]))
+        out[t] += n
+    return out
+
+
 def comparar_chunk(a, b, onde, rel):
     rel.visto["chunks"] += 1
     for k in ("pos", "DataVersion", "status", "InhabitedTime", "isLightOn"):
@@ -441,17 +509,14 @@ def comparar_chunk(a, b, onde, rel):
                 if sa[i] not in vazio or sb[i] not in vazio:
                     rel.dif(f"luz | {nome} da seção mudou", onde)
     for chave in ("block_ticks", "fluid_ticks"):
-        antes = collections.Counter()
+        antes, depois = (_renomeados(c[chave], chave) for c in (a, b))
         for t, n in a[chave].items():
-            novo = FLUIDOS_RENOMEADOS.get(t[5]) if chave == "fluid_ticks" else None
-            if novo:
-                rel.visto[f"tick renomeado {t[5]} -> {novo}"] += n
-                t = (*t[:5], novo)
-            antes[t] += n
+            if chave == "fluid_ticks" and t[5] in FLUIDOS_RENOMEADOS and t not in b[chave]:
+                rel.visto[f"tick renomeado {t[5]} -> {FLUIDOS_RENOMEADOS[t[5]]}"] += n
         rel.visto[chave] += sum(antes.values())
-        if faltam := sum((antes - b[chave]).values()):
+        if faltam := sum((antes - depois).values()):
             rel.dif(f"tick | {chave} | sumiu ou mudou", onde, faltam)
-        if sobram := sum((b[chave] - antes).values()):
+        if sobram := sum((depois - antes).values()):
             rel.dif(f"tick | {chave} | novo ou mudou", onde, sobram)
     for pos in a["be"].keys() | b["be"].keys():
         x, y = a["be"].get(pos), b["be"].get(pos)
@@ -570,6 +635,12 @@ def comparar_mundos(antes, depois, fonte=None, rev=REV_263, exemplos=0, processo
     for lado, rep in (("antes", rep_a), ("depois", rep_b)):
         for chave in rep:
             rel.dif(f"{area_de(chave)} | região em .mca e .pump ao mesmo tempo ({lado})", chave)
+    nivel = depois / "level.dat"
+    if nivel.is_file():
+        versao = val(nbt(gzip.decompress(nivel.read_bytes()))["Data"]["DataVersion"])
+        for chave, p in b.items():
+            if chave.startswith("players/advancements/") and json.loads(p.read_bytes()).get("DataVersion", versao) != versao:
+                rel.dif("players/advancements | DataVersion diferente da do level.dat: o servidor recusa o arquivo", chave)
     for chave in a.keys() ^ b.keys():
         rotulo = f"{area_de(chave)} | arquivo {Path(chave).suffix} " + ("sumiu" if chave in a else "novo")
         if chave in a and chave.endswith(".regiao") and not ler_regiao(a[chave]):
