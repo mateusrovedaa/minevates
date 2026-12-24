@@ -46,7 +46,7 @@ pub(crate) enum After {
 /// click queued never reached the tick that runs it.
 static AFTER: Mutex<Vec<After>> = Mutex::new(Vec::new());
 /// Whose window is being opened right now (see `OnClose`).
-pub(crate) static OPENING: Mutex<Option<String>> = Mutex::new(None);
+pub(crate) static OPENING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn queue() -> std::sync::MutexGuard<'static, Vec<After>> {
     AFTER.lock().unwrap_or_else(std::sync::PoisonError::into_inner)

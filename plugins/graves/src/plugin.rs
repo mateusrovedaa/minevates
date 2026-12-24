@@ -72,7 +72,7 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// A tick still suspended at an await: the next one waits for it.
 static TICKING: AtomicBool = AtomicBool::new(false);
 /// Whose grave window is being opened right now (see `OnClose`).
-static OPENING: Mutex<Option<String>> = Mutex::new(None);
+static OPENING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn try_lock() -> Option<std::sync::MutexGuard<'static, Option<State>>> {
     match STATE.try_lock() {

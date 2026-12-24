@@ -279,24 +279,27 @@ impl Drop for Up {
     }
 }
 
-/// The player whose window is being opened, until dropped. Opening closes the window that was
-/// there and the close event arrives from inside `open_gui`: it must not end the new one.
-pub struct Opening(&'static std::sync::Mutex<Option<String>>);
+/// The players whose window is being opened, each until its guard drops. Opening closes the window
+/// that was there and the close event arrives from inside `open_gui`: it must not end the new one.
+pub struct Opening(&'static std::sync::Mutex<Vec<String>>, String);
 
 impl Opening {
-    pub fn mark(slot: &'static std::sync::Mutex<Option<String>>, player: String) -> Opening {
-        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(player);
-        Opening(slot)
+    pub fn mark(marks: &'static std::sync::Mutex<Vec<String>>, player: String) -> Opening {
+        marks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(player.clone());
+        Opening(marks, player)
     }
 
-    pub fn is(slot: &std::sync::Mutex<Option<String>>, player: &str) -> bool {
-        slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref() == Some(player)
+    pub fn is(marks: &std::sync::Mutex<Vec<String>>, player: &str) -> bool {
+        marks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|p| p == player)
     }
 }
 
 impl Drop for Opening {
     fn drop(&mut self) {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let mut marks = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = marks.iter().position(|p| *p == self.1) {
+            marks.swap_remove(at);
+        }
     }
 }
 
@@ -366,14 +369,19 @@ mod guard_tests {
     #[test]
     fn guards_come_down_on_drop() {
         static FLAG: AtomicBool = AtomicBool::new(false);
-        static SLOT: Mutex<Option<String>> = Mutex::new(None);
+        static SLOT: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let up = crate::Up::take(&FLAG).unwrap();
         assert!(crate::Up::take(&FLAG).is_none(), "one holder at a time");
         drop(up);
         assert!(crate::Up::take(&FLAG).is_some());
         let opening = crate::Opening::mark(&SLOT, "amy".into());
         assert!(crate::Opening::is(&SLOT, "amy") && !crate::Opening::is(&SLOT, "bob"));
+        // Two players opening at once: each guard takes out its own mark only
+        let other = crate::Opening::mark(&SLOT, "bob".into());
+        assert!(crate::Opening::is(&SLOT, "amy") && crate::Opening::is(&SLOT, "bob"));
         drop(opening);
-        assert!(!crate::Opening::is(&SLOT, "amy"));
+        assert!(!crate::Opening::is(&SLOT, "amy") && crate::Opening::is(&SLOT, "bob"));
+        drop(other);
+        assert!(!crate::Opening::is(&SLOT, "bob"));
     }
 }
