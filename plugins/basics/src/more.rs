@@ -11,7 +11,7 @@ use pumpkin_plugin_api::{ItemStack, Server};
 use crate::canal::{self, Canal};
 use crate::lang::{fmt, text};
 use crate::plugin::{
-    Afk, Rtp, State, TP_GAP, dyn_perm, find_player, key, loc_of, now_secs, on_off, perm, player_perm, teleport_now, uuid_of,
+    Afk, Rtp, State, TP_GAP, dyn_perm, find_player, key, loc_of, now_secs, on_off, perm, player_perm, teleport_now, tp_later, uuid_of,
     world_of,
 };
 use crate::store::{self, Loc, Mail, PlayerData};
@@ -143,9 +143,9 @@ pub(crate) fn social_spy(st: &State, server: &Server, from: &str, to: &Player, m
 }
 
 /// Public chat. Returns true when Basics handled the line (the server must not send its own).
-pub(crate) fn on_chat(st: &mut State, server: &Server, p: &Player, message: &str) -> bool {
-    let canal = canal_de(st, p);
-    chat_to(st, server, p, message, canal, true)
+pub(crate) async fn on_chat(server: &Server, p: &Player, message: &str) -> bool {
+    let Some(canal) = crate::plugin::try_lock().as_ref().and_then(|g| g.as_ref()).map(|st| canal_de(st, p)) else { return false };
+    chat_to(server, p, message, canal, true).await
 }
 
 /// MINEVATES PATCH: the channel this player's plain chat goes to.
@@ -156,32 +156,54 @@ pub(crate) fn canal_de(st: &State, p: &Player) -> Canal {
 pub(crate) const SEM_CLAN: &str = "&cVocê não está em nenhum clan. Veja como criar ou entrar em um: &b/clantutorial";
 
 /// MINEVATES PATCH: whether Clans says this player has a clan (no answer = no).
-pub(crate) fn tem_clan(p: &Player) -> bool {
-    c::ipc("clans", &serde_json::json!({ "kind": "clan", "player": key(&p.get_id()) })).is_some_and(|v| v.get("tag").is_some_and(serde_json::Value::is_string))
+pub(crate) async fn tem_clan(p: &Player) -> bool {
+    c::ipc("clans", &serde_json::json!({ "kind": "clan", "player": key(&p.get_id()) })).await.is_some_and(|v| v.get("tag").is_some_and(serde_json::Value::is_string))
 }
 
 /// MINEVATES PATCH: `/cc` came from Clans, and still asks for the permission it had there.
-pub(crate) fn pode_clan(p: &Player) -> bool {
-    p.has_permission("clans:use")
+pub(crate) async fn pode_clan(p: &Player) -> bool {
+    p.has_permission("clans:use".into()).await
+}
+
+/// MINEVATES PATCH: `/g`, `/p` or `/cc` alone. The clan one asks Clans, so it runs with the state free.
+pub(crate) async fn trocar_canal(p: &Player, canal: Canal) {
+    if canal == Canal::Clan && !pode_clan(p).await {
+        let Some(lang) = crate::plugin::try_lock().as_ref().and_then(|g| g.as_ref()).map(|st| st.cfg.language.clone()) else { return };
+        c::tell(p, &fmt(&lang, "no_perm", &[]));
+        return;
+    }
+    if canal == Canal::Clan && !tem_clan(p).await {
+        c::tell(p, SEM_CLAN);
+        return;
+    }
+    if let Some(mut guard) = crate::plugin::try_lock()
+        && let Some(st) = guard.as_mut()
+    {
+        st.canais.insert(key(&p.get_id()), canal);
+        c::tell(p, &canal.trocou(st.cfg.local_chat_radius));
+    }
 }
 
 /// MINEVATES PATCH: one line of clan chat. Clans knows the members and how the line looks; this
 /// side delivers it, so mute, filter and log are the same in every channel.
-fn clan_chat(st: &mut State, server: &Server, p: &Player, message: &str) {
+async fn clan_chat(server: &Server, p: &Player, message: &str, lang: &str, deaf: &std::collections::HashSet<String>) {
     let k = key(&p.get_id());
     let name = p.get_name();
-    if !pode_clan(p) {
-        c::tell(p, &fmt(&st.cfg.language, "no_perm", &[]));
+    if !pode_clan(p).await {
+        c::tell(p, &fmt(lang, "no_perm", &[]));
         return;
     }
-    let Some(v) = c::ipc("clans", &serde_json::json!({ "kind": "chat", "player": k, "name": name, "message": message })) else {
+    let Some(v) = c::ipc("clans", &serde_json::json!({ "kind": "chat", "player": k, "name": name, "message": message })).await else {
         c::tell(p, "&cO chat do clan não respondeu: tente de novo.");
         return;
     };
     let (Some(line), Some(members)) = (v.get("line").and_then(serde_json::Value::as_str), v.get("members").and_then(serde_json::Value::as_array)) else {
         c::tell(p, SEM_CLAN);
         // Left the clan with the channel still on: the line is not sent anywhere else
-        if st.canais.get(&k) == Some(&Canal::Clan) {
+        if let Some(mut guard) = crate::plugin::try_lock()
+            && let Some(st) = guard.as_mut()
+            && st.canais.get(&k) == Some(&Canal::Clan)
+        {
             st.canais.remove(&k);
             c::tell(p, &canal_de(st, p).trocou(st.cfg.local_chat_radius));
         }
@@ -190,7 +212,7 @@ fn clan_chat(st: &mut State, server: &Server, p: &Player, message: &str) {
     let line = format!("{}{line}", Canal::Clan.prefixo(None));
     for r in server.get_all_players() {
         let rk = key(&r.get_id());
-        if rk != k && st.players.get(&rk).is_some_and(|rd| rd.ignored.contains(&k)) {
+        if deaf.contains(&rk) {
             continue;
         }
         if members.iter().any(|m| m.as_str() == Some(rk.as_str())) && !c::awaiting_login(&r) {
@@ -199,7 +221,7 @@ fn clan_chat(st: &mut State, server: &Server, p: &Player, message: &str) {
     }
     let tag = v.get("tag").and_then(serde_json::Value::as_str).unwrap_or_default();
     c::log_info(&format!("<clan {tag}> {name}: {message}"));
-    let _ = c::ipc("blocklog", &serde_json::json!({ "kind": "chat", "name": name, "message": format!("[clan {tag}] {message}") }));
+    let _ = c::ipc("blocklog", &serde_json::json!({ "kind": "chat", "name": name, "message": format!("[clan {tag}] {message}") })).await;
 }
 
 /// Squared distance between two players in the same world, `None` in different worlds.
@@ -214,39 +236,62 @@ fn dist2(a: &Player, b: &Player) -> Option<f64> {
 /// MINEVATES PATCH: `canal` says who hears the line: everyone, players in the same world within
 /// `local-chat-radius` blocks, or the clan. Only the global channel goes to Discord. `evento`: the
 /// line came from the game's chat event, which the server can still send by itself.
-pub(crate) fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str, canal: Canal, evento: bool) -> bool {
+/// The state is held only while the line is prepared: the filter and the clan tag come from other
+/// plugins, asked after it is released.
+pub(crate) async fn chat_to(server: &Server, p: &Player, message: &str, canal: Canal, evento: bool) -> bool {
     let local = canal == Canal::Perto;
     // Not logged in yet (Login): the line may be a password. Leave it to Login to cancel.
     if c::awaiting_login(p) {
         return false;
     }
-    let l = st.cfg.language.clone();
+    let staff = p.has_permission("chatguard:bypass".into()).await;
+    let colored = p.has_permission(format!("{}:chat.color", crate::plugin::NS)).await;
+    let may_talk = p.has_permission(format!("{}:command.mutechat", crate::plugin::NS)).await;
     let k = key(&p.get_id());
-    let d = st.data(p).clone();
-    if d.muted(now_secs()) {
-        c::tell(p, &mute_notice(&l, &d));
-        return true;
-    }
-    if st.chat_locked && !player_perm(p, "command.mutechat") {
-        c::tell(p, &fmt(&l, "chat_is_locked", &[]));
-        return true;
-    }
-    active(st, server, p);
-    let format = st.cfg.chat_format.clone();
-    // No format of ours: the server sends its own plain chat. A line from /g, /p or /cc has no
-    // chat event behind it, and near or clan chat must not reach everyone: those use the default.
-    let format = if !format.trim().is_empty() {
-        format
-    } else if canal == Canal::Global && evento {
-        return false;
-    } else {
-        store::Config::default().chat_format
+    let (lang, format, nick, prefix, suffix, deaf, radius) = {
+        let Some(mut guard) = crate::plugin::try_lock() else { return false };
+        let Some(st) = guard.as_mut() else { return false };
+        let l = st.cfg.language.clone();
+        let d = st.data(p).clone();
+        if d.muted(now_secs()) {
+            c::tell(p, &mute_notice(&l, &d));
+            return true;
+        }
+        if st.chat_locked && !may_talk {
+            c::tell(p, &fmt(&l, "chat_is_locked", &[]));
+            return true;
+        }
+        active(st, server, p);
+        let format = st.cfg.chat_format.clone();
+        // No format of ours: the server sends its own plain chat. A line from /g, /p or /cc has no
+        // chat event behind it, and near or clan chat must not reach everyone: those use the default.
+        let format = if !format.trim().is_empty() {
+            format
+        } else if canal == Canal::Global && evento {
+            return false;
+        } else {
+            store::Config::default().chat_format
+        };
+        let group = st.ranks.group_of(d.group.as_deref()).to_owned();
+        let (prefix, suffix) = c::perms_decor(p).unwrap_or_else(|| {
+            let (a, b) = st.ranks.decor(&group);
+            (a.to_owned(), b.to_owned())
+        });
+        // Online players who ignore the speaker
+        let deaf: std::collections::HashSet<String> = server
+            .get_all_players()
+            .iter()
+            .map(|r| key(&r.get_id()))
+            .filter(|rk| *rk != k && st.players.get(rk).is_some_and(|rd| rd.ignored.contains(&k)))
+            .collect();
+        let format = format!("{}{format}", canal.prefixo(Canal::padrao(&st.cfg.default_channel)));
+        (l, format, d.nick, prefix, suffix, deaf, st.cfg.local_chat_radius)
     };
     // A chat filter (ChatGuard) may change or stop the line first; nothing happens when it is
     // not installed (no answer = the line as it is)
-    let ask = serde_json::json!({ "kind": "check", "player": k, "name": p.get_name(), "message": message, "staff": p.has_permission("chatguard:bypass") });
+    let ask = serde_json::json!({ "kind": "check", "player": k, "name": p.get_name(), "message": message, "staff": staff });
     let filtered: String;
-    let message = match c::ipc("chatguard", &ask) {
+    let message = match c::ipc("chatguard", &ask).await {
         Some(v) if v.get("send").and_then(serde_json::Value::as_bool) == Some(false) => {
             if let Some(notice) = v.get("notice").and_then(serde_json::Value::as_str) {
                 c::tell(p, notice);
@@ -260,19 +305,15 @@ pub(crate) fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str
         None => message,
     };
     if canal == Canal::Clan {
-        clan_chat(st, server, p, message);
+        clan_chat(server, p, message, &lang, &deaf).await;
         return true;
     }
-    let group = st.ranks.group_of(d.group.as_deref()).to_owned();
-    let (prefix, suffix) = c::perms_decor(p).unwrap_or_else(|| {
-        let (a, b) = st.ranks.decor(&group);
-        (a.to_owned(), b.to_owned())
-    });
     let real = p.get_name();
     // MINEVATES PATCH: clan tag in public chat, as {clan} in chat-format ("" for a player with no
     // clan). Asks the Clans plugin directly; nothing happens when it is not installed or busy.
     // The tag colour is the one the clan leader chose with /clan color (patched Clans), else aqua.
     let clan = c::ipc("clans", &serde_json::json!({ "kind": "clan", "player": k }))
+        .await
         .and_then(|v| {
             let color = v.get("color").and_then(serde_json::Value::as_str).filter(|c| c.len() == 2 && c.starts_with('&')).unwrap_or("&b").to_owned();
             v.get("tag").and_then(serde_json::Value::as_str).map(|t| format!("&8[{color}{t}&8] "))
@@ -281,17 +322,15 @@ pub(crate) fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str
     let vars = [
         ("prefix", prefix),
         ("suffix", suffix),
-        ("name", d.nick.clone().unwrap_or_else(|| real.clone())),
+        ("name", nick.unwrap_or_else(|| real.clone())),
         ("player", real.clone()),
         ("clan", clan),
     ];
-    let colored = player_perm(p, "chat.color");
-    let format = format!("{}{format}", canal.prefixo(Canal::padrao(&st.cfg.default_channel)));
-    let radius2 = st.cfg.local_chat_radius.max(1.0).powi(2);
+    let radius2 = radius.max(1.0).powi(2);
     let mut heard = 0;
     for r in server.get_all_players() {
         let rk = key(&r.get_id());
-        if rk != k && st.players.get(&rk).is_some_and(|rd| rd.ignored.contains(&k)) {
+        if deaf.contains(&rk) {
             continue;
         }
         // Someone still at the login prompt is not in the conversation yet
@@ -308,25 +347,28 @@ pub(crate) fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str
     }
     if local {
         // Who typed /p, or picked a channel, already knows where they are talking
-        let avisar = evento && !st.canais.contains_key(&k) && {
-            let n = st.avisos_perto.entry(k).or_insert(0);
-            *n = n.saturating_add(1);
-            *n <= canal::AVISOS
-        };
-        if let Some(aviso) = canal::aviso_perto(heard, avisar, st.cfg.local_chat_radius) {
+        let avisar = evento
+            && crate::plugin::try_lock().as_mut().and_then(|g| g.as_mut()).is_some_and(|st| {
+                !st.canais.contains_key(&k) && {
+                    let n = st.avisos_perto.entry(k.clone()).or_insert(0);
+                    *n = n.saturating_add(1);
+                    *n <= canal::AVISOS
+                }
+            });
+        if let Some(aviso) = canal::aviso_perto(heard, avisar, radius) {
             c::tell(p, &aviso);
         }
         c::log_info(&format!("<perto> {real}: {message}"));
-        let _ = c::ipc("blocklog", &serde_json::json!({ "kind": "chat", "name": real, "message": format!("[perto] {message}") }));
+        let _ = c::ipc("blocklog", &serde_json::json!({ "kind": "chat", "name": real, "message": format!("[perto] {message}") })).await;
         return true;
     }
     c::log_info(&format!("<chat> {real}: {message}"));
     // We cancel the game's chat event, so a Discord bridge never sees this line: hand it over.
     // Nothing happens when DiscordLink is not installed.
     let notice = serde_json::json!({ "kind": "chat", "name": real, "message": message });
-    let _ = c::ipc("discordlink", &notice);
+    let _ = c::ipc("discordlink", &notice).await;
     // Same for the block and chat log: its own chat handler only sees lines nobody cancelled
-    let _ = c::ipc("blocklog", &notice);
+    let _ = c::ipc("blocklog", &notice).await;
     true
 }
 
@@ -477,7 +519,8 @@ fn start_rtp(st: &mut State, server: &Server, p: &Player) -> Vec<String> {
     st.dirty.insert(k.clone());
     // High above the target: the chunk loads around the player, then `tick_rtp` puts them on the ground
     p.set_invulnerable(true);
-    p.teleport_world(world, (f64::from(x) + 0.5, 320.0, f64::from(z) + 0.5), None, None);
+    drop(world);
+    tp_later(st, p, OVERWORLD, (f64::from(x) + 0.5, 320.0, f64::from(z) + 0.5), None);
     st.tp_guard.insert(k.clone(), Instant::now());
     st.rtp.insert(k, Rtp { x, z, started: Instant::now(), origin, tries: 0 });
     vec![fmt(&l, "rtp_wait", &[])]
@@ -536,7 +579,7 @@ pub(crate) fn tick_rtp(st: &mut State, server: &Server) {
             if let Some((gx, gy, gz, on)) = found {
                 st.rtp.remove(&k);
                 c::log_info(&format!("rtp {} -> {gx} {} {gz} on {on}", p.get_name(), gy + 1));
-                p.teleport_world(world, (f64::from(gx) + 0.5, f64::from(gy) + 1.0, f64::from(gz) + 0.5), None, None);
+                tp_later(st, &p, OVERWORLD, (f64::from(gx) + 0.5, f64::from(gy) + 1.0, f64::from(gz) + 0.5), None);
                 st.tp_guard.insert(k.clone(), Instant::now());
                 st.protect.insert(k.clone(), Instant::now() + Duration::from_secs(5));
                 st.last_rtp.insert(k, Instant::now());
@@ -547,7 +590,7 @@ pub(crate) fn tick_rtp(st: &mut State, server: &Server) {
             if tries < RTP_TRIES {
                 // Sea or lava all around: fly to another random point and look again
                 let (nx, nz) = rtp_point(st);
-                p.teleport_world(world, (f64::from(nx) + 0.5, 320.0, f64::from(nz) + 0.5), None, None);
+                tp_later(st, &p, OVERWORLD, (f64::from(nx) + 0.5, 320.0, f64::from(nz) + 0.5), None);
                 st.tp_guard.insert(k.clone(), Instant::now());
                 if let Some(r) = st.rtp.get_mut(&k) {
                     (r.x, r.z, r.tries, r.started) = (nx, nz, tries, Instant::now());
@@ -561,7 +604,7 @@ pub(crate) fn tick_rtp(st: &mut State, server: &Server) {
                 c::log_info(&format!("rtp {}: no safe ground after {} places", p.get_name(), r.tries + 1));
                 let god = st.data(&p).god;
                 p.set_invulnerable(god);
-                p.teleport_world(world, (r.origin.x, r.origin.y, r.origin.z), Some(r.origin.yaw), Some(r.origin.pitch));
+                tp_later(st, &p, &r.origin.dim, (r.origin.x, r.origin.y, r.origin.z), Some((r.origin.yaw, r.origin.pitch)));
                 st.tp_guard.insert(k.clone(), Instant::now());
                 c::tell(&p, &fmt(&l, "rtp_fail", &[]));
             }
@@ -574,7 +617,7 @@ pub(crate) fn tick_rtp(st: &mut State, server: &Server) {
 fn empty_slot(p: &Player, slot: u8) -> bool {
     match p.get_inventory_item(slot) {
         None => true,
-        Some(s) => s.get_count() == 0 || s.get_registry_key().ends_with("air"),
+        Some(s) => c::block_on(s.get_count()) == 0 || c::block_on(s.get_registry_key()).ends_with("air"),
     }
 }
 
@@ -590,13 +633,13 @@ pub(crate) fn give_kit(p: &Player, items: &[String]) -> usize {
             continue;
         };
         let stack = ItemStack::new(&id, count);
-        if stack.get_registry_key().ends_with("air") {
+        if c::block_on(stack.get_registry_key()).ends_with("air") {
             tracing::warn!("kit item unknown to this Minecraft version: {id}");
             missed += 1;
             continue;
         }
         match free.pop() {
-            Some(slot) => p.set_inventory_item(slot, Some(stack)),
+            Some(slot) => c::block_on(p.set_inventory_item(slot, Some(stack))),
             None => missed += 1,
         }
     }
@@ -695,7 +738,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             }
             // A rank that only holds `basics:command.perm` must not hand out what it does not have
             if let Some(m) = &me {
-                if (m.get_permission_level() as u8) < 3 && arg(2).is_none_or(|v| matches!(v.to_lowercase().as_str(), "true" | "on" | "yes")) && !m.has_permission(node) {
+                if (m.get_permission_level() as u8) < 3 && arg(2).is_none_or(|v| matches!(v.to_lowercase().as_str(), "true" | "on" | "yes")) && !c::block_on(m.has_permission(node.to_owned())) {
                     return say("perm_not_yours", &[("node", node.to_owned())]);
                 }
             }
@@ -991,7 +1034,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
                 None => {
                     // The server closes any window we had open from inside this call
                     crate::gui::finish(st, server, &p);
-                    p.open_ender_chest();
+                    crate::plus::after(crate::plus::After::EnderChest(p.get_id()));
                 }
             }
             Vec::new()
@@ -1035,7 +1078,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             }
         }
         "suicide" => {
-            need_player!().kill();
+            crate::plus::after(crate::plus::After::Kill(need_player!().get_id()));
             Vec::new()
         }
         "rtp" => {

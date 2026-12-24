@@ -19,10 +19,10 @@ use mcsv_common::http::{self, Pending, Request};
 use pumpkin_plugin_api::command::{Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType};
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::common::GameMode;
-use pumpkin_plugin_api::events::{EventHandler, EventPriority, FromIntoEvent, PlayerJoinEvent, PlayerLeaveEvent, PlayerPermissionCheckEvent};
+use pumpkin_plugin_api::events::{EventHandler, EventPriority, EventRef, PlayerJoinEvent, PlayerLeaveEvent, PlayerPermissionCheckEvent};
 use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
 use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA, HTTP_OUTBOUND, NETWORK_DNS};
-use pumpkin_plugin_api::persistent_data::PersistentDataHolder;
+use pumpkin_plugin_api::persistent_data::{int_tree, string_tree};
 use pumpkin_plugin_api::player::Player;
 use pumpkin_plugin_api::uuid::Uuid;
 use pumpkin_plugin_api::{Context, Plugin, PluginMetadata, Server, register_plugin};
@@ -222,14 +222,16 @@ fn publish(st: &mut State, p: &Player, k: Key, eff: &Effective, name: &str) {
     if st.shown.get(&k) == Some(&new) {
         return;
     }
+    // The entity's custom data calls are sync host calls (the trait on Player is async)
+    let ent = p.as_entity();
     if st.cfg.export_custom_data {
-        p.set_string(NS, "prefix", &new.prefix);
-        p.set_string(NS, "suffix", &new.suffix);
-        p.set_string(NS, "group", &new.group);
-        p.set_int(NS, "weight", new.weight);
-    } else if p.has_custom_data(NS, "group") {
+        ent.set_custom_data(NS, "prefix", &string_tree(&new.prefix));
+        ent.set_custom_data(NS, "suffix", &string_tree(&new.suffix));
+        ent.set_custom_data(NS, "group", &string_tree(&new.group));
+        ent.set_custom_data(NS, "weight", &int_tree(new.weight));
+    } else if ent.has_custom_data(NS, "group") {
         for key in DATA_KEYS {
-            p.remove_custom_data(NS, key);
+            ent.remove_custom_data(NS, key);
         }
     }
     if wants_tab {
@@ -268,13 +270,14 @@ fn apply_player(st: &mut State, p: &Player) {
 /// Send queued players their command list again, a few per tick. `set_permission_level` with the
 /// level the player already has makes Pumpkin do it (`Player::set_permission_lvl` →
 /// `send_c_commands_packet`), which asks us about every command while we are still in the call.
-fn resend_some(st: &mut State, server: &Server) {
+/// Runs without the state lock (the calls are async); returns the players still waiting.
+async fn resend_some(mut queue: VecDeque<Key>, server: &Server) -> VecDeque<Key> {
     let started = Instant::now();
     let mut done = 0u64;
     hot(|h| h.learning = true);
-    while let Some((high, low)) = st.resend.pop_front() {
+    while let Some((high, low)) = queue.pop_front() {
         if let Some(p) = server.get_player_by_uuid(Uuid { high, low }) {
-            p.set_permission_level(p.get_permission_level());
+            p.set_permission_level(p.get_permission_level()).await;
             done += 1;
         }
         if started.elapsed() >= RESEND_BUDGET {
@@ -287,6 +290,7 @@ fn resend_some(st: &mut State, server: &Server) {
         h.resends += done;
         h.resend_micros += if done > 0 { micros } else { 0 };
     });
+    queue
 }
 
 fn apply_all(st: &mut State, server: &Server) {
@@ -350,20 +354,34 @@ fn tell_listeners(server: &Server, k: Key, node: &str, server_said: bool, perms:
     }
 }
 
+/// A notice for `notify_watchers`: the line and the online players who may get it.
+type Notice = (String, Vec<Player>);
+
 /// `/lp log notify`: tell the console and every online holder of the notify node about an edit,
-/// except the one who made it and those who switched the notices off.
-fn notify_watchers(st: &State, server: &Server, actor: Option<Key>, entry: &LogEntry) {
+/// except the one who made it and those who switched the notices off. This half runs under the
+/// state lock; `notify_watchers` sends it after the lock is gone (the node check is async).
+fn notice(st: &State, server: &Server, actor: Option<Key>, entry: &LogEntry) -> Notice {
     let line = msg(st.cfg.th(), "log_notice", &[&entry.actor, &entry.kind, &entry.target, &entry.action]);
     if actor.is_some() {
         c::log_info(&c::plain(&line));
     }
+    let mut to = Vec::new();
     for p in server.get_all_players() {
         let k = key_of(&p);
         if Some(k) == actor {
             continue;
         }
         let ignoring = st.data.users.get(&key_text(k)).is_some_and(|u| u.nodes.iter().any(|n| n.key == cmd::NOTIFY_IGNORE && n.value));
-        if !ignoring && p.has_permission(cmd::NOTIFY_NODE) {
+        if !ignoring {
+            to.push(p);
+        }
+    }
+    (line, to)
+}
+
+async fn notify_watchers((line, to): Notice) {
+    for p in to {
+        if p.has_permission(cmd::NOTIFY_NODE.into()).await {
             c::tell(&p, &line);
         }
     }
@@ -399,14 +417,16 @@ fn start_web(st: &mut State, ask: WebAsk, who: Option<Key>, actor: String) -> Re
 }
 
 /// The answer of the web editor, if it has come: a link for the sender, or the changes applied.
-fn poll_web(st: &mut State, server: &Server) {
-    let Some(job) = st.web.as_mut() else { return };
+/// Returns the notice of applied edits, to send once the lock is gone.
+fn poll_web(st: &mut State, server: &Server) -> Option<Notice> {
+    let job = st.web.as_mut()?;
     let result = match job.pending.poll() {
         Some(r) => r,
         None if job.started.elapsed() > WEB_TIMEOUT + Duration::from_secs(5) => Err("timed out".to_owned()),
-        None => return,
+        None => return None,
     };
-    let Some(job) = st.web.take() else { return };
+    let job = st.web.take()?;
+    let mut notify = None;
     let th = st.cfg.th();
     let mut link = None;
     let line = match (&job.ask, result) {
@@ -441,7 +461,7 @@ fn poll_web(st: &mut State, server: &Server) {
                 if store::append_log(&data_dir(), &entry).is_err() {
                     c::log_info("could not write plugins/data/perms/log.jsonl");
                 }
-                notify_watchers(st, server, job.who, &entry);
+                notify = Some(notice(st, server, job.who, &entry));
                 let refused = if done.refused > 0 { msg(th, "import_refused", &[&done.refused.to_string()]) } else { String::new() };
                 msg(th, "edits_done", &[&done.groups.to_string(), &done.users.to_string(), &done.tracks.to_string(), &done.deleted.to_string(), &refused])
             }
@@ -462,26 +482,45 @@ fn poll_web(st: &mut State, server: &Server) {
         // The console, or a player who left meanwhile
         None => c::log_info(&c::plain(&line)),
     }
+    notify
 }
 
-fn on_tick(server: Server) {
-    let Some(mut guard) = try_lock() else { return };
-    let Some(st) = guard.as_mut() else { return };
+async fn on_tick(server: Server) {
+    let (notify, resend) = {
+        let Some(mut guard) = try_lock() else { return };
+        let Some(st) = guard.as_mut() else { return };
+        let notify = tick(st, &server);
+        (notify, std::mem::take(&mut st.resend))
+    };
+    // The async host calls, after the lock
+    if let Some(n) = notify {
+        notify_watchers(n).await;
+    }
+    if !resend.is_empty() {
+        let left = resend_some(resend, &server).await;
+        if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
+            // Queued meanwhile go after those that were waiting already
+            for k in std::mem::replace(&mut st.resend, left) {
+                if !st.resend.contains(&k) {
+                    st.resend.push_back(k);
+                }
+            }
+        }
+    }
+}
+
+/// The tick's work on the state; returns a notice of applied web edits to send.
+fn tick(st: &mut State, server: &Server) -> Option<Notice> {
     st.tick += 1;
     let now = now_secs();
-    if st.web.is_some() {
-        poll_web(st, &server);
-    }
+    let notify = if st.web.is_some() { poll_web(st, server) } else { None };
     // Temporary nodes: gone the moment their time is up (this runs every other tick)
     if now >= st.data.next_expiry && st.data.purge(now) {
         flush(st, false);
-        apply_all(st, &server);
-    }
-    if !st.resend.is_empty() {
-        resend_some(st, &server);
+        apply_all(st, server);
     }
     if st.tick % 5 != 0 {
-        return;
+        return notify;
     }
     // World and game mode are contexts: look twice a second who moved between them, and pick
     // up anyone a join handler missed
@@ -528,12 +567,13 @@ fn on_tick(server: Server) {
     if st.tick % 300 == 0 {
         flush(st, true);
     }
+    notify
 }
 
 struct Cmd;
 
 impl CommandHandler for Cmd {
-    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let raw = match args.get_value("args") {
             Arg::Simple(s) | Arg::Msg(s) => s,
             _ => String::new(),
@@ -544,86 +584,128 @@ impl CommandHandler for Cmd {
         if player.as_ref().is_some_and(c::awaiting_login) {
             return Ok(0);
         }
-        let Some(mut guard) = try_lock() else {
-            c::reply(&sender, &format!("{P}&cระบบไม่ว่าง ลองใหม่อีกครั้ง (ocupado, tente de novo)"));
-            return Ok(0);
-        };
-        let Some(st) = guard.as_mut() else { return Ok(0) };
-        let th = st.cfg.th();
-        let who = player.as_ref().map(key_of);
-        let dir = data_dir();
-        let has = |node: &str| player.as_ref().is_none_or(|p| p.has_permission(node));
-        let actor = Actor {
-            console: player.is_none(),
-            bypass: player.as_ref().is_none_or(|p| p.get_permission_level() as u8 >= PermissionLevel::Four as u8),
-            uuid: who.map(key_text),
-            name: player.as_ref().map_or_else(|| "console".to_owned(), Player::get_name),
-            has: &has,
-        };
-        let online = |uuid: &str| -> Option<Ctx> {
-            let k = key_from_text(uuid)?;
-            hot(|h| h.players.get(&k).map(|c| c.ctx.clone())).flatten()
-        };
-        let final_check = |uuid: &str, node: &str| -> Option<bool> {
-            let (high, low) = key_from_text(uuid)?;
-            server.get_player_by_uuid(Uuid { high, low }).map(|p| p.has_permission(node))
-        };
-        let seen = || hot(|h| h.seen.iter().cloned().collect::<Vec<_>>()).unwrap_or_default();
-        let stats = hot(|h| (h.players.len(), h.checks, h.answered, h.listeners.len(), h.resends, h.resend_micros)).unwrap_or_default();
-        let env = Env { now: now_secs(), th, dir: &dir, version: VERSION, exempt: &st.cfg.wildcard_exempt, online: &online, final_check: &final_check, seen: &seen, stats };
-        let out = cmd::run(&mut st.data, &actor, &env, &words);
-        for line in &out.lines {
-            c::reply(&sender, line);
-        }
-        if out.sync {
-            flush(st, true);
-            st.cfg = load_cfg();
-            sync_hot_cfg(&st.cfg);
-            let store::Loaded { data, bad_files, bad_entries } = store::load(&dir, &st.cfg.default_group);
-            st.data = data;
-            flush(st, false);
-            for line in cmd::sync_report(st.cfg.th(), &st.data, &bad_files, &bad_entries) {
-                c::reply(&sender, &line);
-            }
-            // The config may have turned the tab name or the custom data on or off
-            st.shown.clear();
-            apply_all(st, &server);
-        } else if out.changed {
-            apply_all(st, &server);
-        }
-        if let Some(entry) = &out.logged {
-            notify_watchers(st, &server, who, entry);
-        }
-        if let Some(ask) = out.web {
-            let name = player.as_ref().map_or_else(|| "console".to_owned(), Player::get_name);
-            if let Err(line) = start_web(st, ask, who, name) {
-                c::reply(&sender, &format!("{P}{line}"));
+        // `cmd::run` is sync and the server's permission checks are async (and come back into
+        // our own check handler, so they cannot be run to the end inside it): ask first what the
+        // run will want to know, get the answers without the lock, then run with them
+        let Some(Step::Ask(nodes, pairs)) = run_cmd(&sender, &server, &words, &player, None) else { return Ok(0) };
+        let mut answers = Answers::default();
+        if let Some(p) = &player {
+            for node in nodes {
+                let v = p.has_permission(node.clone()).await;
+                answers.has.insert(node, v);
             }
         }
-        match out.verbose {
-            Some(Verbose::On(filter)) => {
-                let until = if st.cfg.verbose_timeout == 0 { 0 } else { now_secs() + st.cfg.verbose_timeout };
-                hot(|h| {
-                    h.listeners.retain(|l| l.who != who);
-                    if h.listeners.len() < 16 {
-                        h.listeners.push(Listener { who, filter, until, second: 0, sent: 0 });
-                    }
-                });
+        for (uuid, node) in pairs {
+            if let Some((high, low)) = key_from_text(&uuid)
+                && let Some(t) = server.get_player_by_uuid(Uuid { high, low })
+            {
+                let v = t.has_permission(node.clone()).await;
+                answers.fin.insert((uuid, node), v);
             }
-            Some(Verbose::Off) => {
-                hot(|h| h.listeners.retain(|l| l.who != who));
-            }
-            None => {}
+        }
+        if let Some(Step::Done(Some(n))) = run_cmd(&sender, &server, &words, &player, Some(&answers)) {
+            notify_watchers(n).await;
         }
         Ok(1)
     }
 }
 
-type EventData<E> = <E as FromIntoEvent>::Data;
+/// The server's answers for one command, asked before it runs.
+#[derive(Default)]
+struct Answers {
+    /// Node -> the sender's answer.
+    has: HashMap<String, bool>,
+    /// (UUID, node) -> an online player's answer.
+    fin: HashMap<(String, String), bool>,
+}
+
+enum Step {
+    /// What the run will ask the server: the sender's nodes, (UUID, node) pairs.
+    Ask(Vec<String>, Vec<(String, String)>),
+    /// Ran; the edit notice to send.
+    Done(Option<Notice>),
+}
+
+/// The command, under the state lock. Without `answers`, only finds out what it would ask.
+fn run_cmd(sender: &CommandSender, server: &Server, words: &[String], player: &Option<Player>, answers: Option<&Answers>) -> Option<Step> {
+    let Some(mut guard) = try_lock() else {
+        c::reply(sender, &format!("{P}&cระบบไม่ว่าง ลองใหม่อีกครั้ง (ocupado, tente de novo)"));
+        return None;
+    };
+    let st = guard.as_mut()?;
+    let th = st.cfg.th();
+    let who = player.as_ref().map(key_of);
+    let dir = data_dir();
+    // A node asked that was not asked about first (the data changed in between) is a no
+    let has = |node: &str| player.is_none() || answers.and_then(|a| a.has.get(node)).copied().unwrap_or(false);
+    let actor = Actor {
+        console: player.is_none(),
+        bypass: player.as_ref().is_none_or(|p| p.get_permission_level() as u8 >= PermissionLevel::Four as u8),
+        uuid: who.map(key_text),
+        name: player.as_ref().map_or_else(|| "console".to_owned(), Player::get_name),
+        has: &has,
+    };
+    let online = |uuid: &str| -> Option<Ctx> {
+        let k = key_from_text(uuid)?;
+        hot(|h| h.players.get(&k).map(|c| c.ctx.clone())).flatten()
+    };
+    let final_check = |uuid: &str, node: &str| -> Option<bool> { answers?.fin.get(&(uuid.to_owned(), node.to_owned())).copied() };
+    let seen = || hot(|h| h.seen.iter().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let stats = hot(|h| (h.players.len(), h.checks, h.answered, h.listeners.len(), h.resends, h.resend_micros)).unwrap_or_default();
+    let env = Env { now: now_secs(), th, dir: &dir, version: VERSION, exempt: &st.cfg.wildcard_exempt, online: &online, final_check: &final_check, seen: &seen, stats };
+    let Some(_) = answers else {
+        let (nodes, pairs) = cmd::asked(&st.data, &actor, &env, words);
+        return Some(Step::Ask(nodes, pairs));
+    };
+    let out = cmd::run(&mut st.data, &actor, &env, words);
+    for line in &out.lines {
+        c::reply(sender, line);
+    }
+    if out.sync {
+        flush(st, true);
+        st.cfg = load_cfg();
+        sync_hot_cfg(&st.cfg);
+        let store::Loaded { data, bad_files, bad_entries } = store::load(&dir, &st.cfg.default_group);
+        st.data = data;
+        flush(st, false);
+        for line in cmd::sync_report(st.cfg.th(), &st.data, &bad_files, &bad_entries) {
+            c::reply(sender, &line);
+        }
+        // The config may have turned the tab name or the custom data on or off
+        st.shown.clear();
+        apply_all(st, server);
+    } else if out.changed {
+        apply_all(st, server);
+    }
+    let notify = out.logged.as_ref().map(|entry| notice(st, server, who, entry));
+    if let Some(ask) = out.web {
+        let name = player.as_ref().map_or_else(|| "console".to_owned(), Player::get_name);
+        if let Err(line) = start_web(st, ask, who, name) {
+            c::reply(sender, &format!("{P}{line}"));
+        }
+    }
+    match out.verbose {
+        Some(Verbose::On(filter)) => {
+            let until = if st.cfg.verbose_timeout == 0 { 0 } else { now_secs() + st.cfg.verbose_timeout };
+            hot(|h| {
+                h.listeners.retain(|l| l.who != who);
+                if h.listeners.len() < 16 {
+                    h.listeners.push(Listener { who, filter, until, second: 0, sent: 0 });
+                }
+            });
+        }
+        Some(Verbose::Off) => {
+            hot(|h| h.listeners.retain(|l| l.who != who));
+        }
+        None => {}
+    }
+    Some(Step::Done(notify))
+}
 
 struct OnCheck;
 impl EventHandler<PlayerPermissionCheckEvent> for OnCheck {
-    fn handle(&self, server: Server, mut e: EventData<PlayerPermissionCheckEvent>) -> EventData<PlayerPermissionCheckEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, PlayerPermissionCheckEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         let k = key_of(&e.player);
         // (known player, Perms's answer, anyone listening)
         let Some((known, mut answer, listening)) = hot(|h| {
@@ -640,7 +722,7 @@ impl EventHandler<PlayerPermissionCheckEvent> for OnCheck {
                 None => (false, None, listening),
             }
         }) else {
-            return e;
+            return;
         };
         if !known {
             answer = first_sight(&e.player, k, &e.permission);
@@ -651,44 +733,45 @@ impl EventHandler<PlayerPermissionCheckEvent> for OnCheck {
             answer = None;
         }
         let server_said = e.permission_result;
-        if let Some(v) = answer {
-            e.permission_result = v;
-            hot(|h| h.answered += 1);
-        }
         if listening {
             tell_listeners(&server, k, &e.permission, server_said, answer);
         }
-        e
+        if let Some(v) = answer {
+            e.permission_result = v;
+            hot(|h| h.answered += 1);
+            let _ = ev.set(e);
+        }
     }
 }
 
 struct OnJoin;
 impl EventHandler<PlayerJoinEvent> for OnJoin {
-    fn handle(&self, _server: Server, e: EventData<PlayerJoinEvent>) -> EventData<PlayerJoinEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerJoinEvent>) {
+        let Ok(e) = ev.get() else { return };
         // When the state is busy the tick task picks the player up within half a second
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             apply_player(st, &e.player);
         }
-        e
     }
 }
 
 struct OnLeave;
 impl EventHandler<PlayerLeaveEvent> for OnLeave {
-    fn handle(&self, _server: Server, e: EventData<PlayerLeaveEvent>) -> EventData<PlayerLeaveEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerLeaveEvent>) {
+        let Ok(e) = ev.get() else { return };
         let k = key_of(&e.player);
         hot(|h| {
             h.players.remove(&k);
             h.listeners.retain(|l| l.who != Some(k));
         });
         // The values would outlive Perms in the player's saved data: take them off again
+        let ent = e.player.as_entity();
         for key in DATA_KEYS {
-            e.player.remove_custom_data(NS, key);
+            ent.remove_custom_data(NS, key);
         }
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             st.shown.remove(&k);
         }
-        e
     }
 }
 
@@ -711,7 +794,7 @@ impl Plugin for Perms {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<(), String> {
+    async fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         let cfg = load_cfg();
         let store::Loaded { data, bad_files, bad_entries } = store::load(&data_dir(), &cfg.default_group);
@@ -750,22 +833,23 @@ impl Plugin for Perms {
         let command = Command::new(&names, "Perms")
             .execute(Cmd)
             .then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Cmd));
-        context.register_command(command, &format!("{NS}:command.base"));
+        context.register_command(command, format!("{NS}:command.base")).await;
         // Blocking: only blocking handlers may change the result
-        context.register_event_handler(OnCheck, EventPriority::Normal, true)?;
-        context.register_event_handler(OnJoin, EventPriority::Normal, false)?;
-        context.register_event_handler(OnLeave, EventPriority::Normal, false)?;
+        context.register_event_handler(OnCheck, EventPriority::Normal, true);
+        context.register_event_handler(OnJoin, EventPriority::Normal, false);
+        context.register_event_handler(OnLeave, EventPriority::Normal, false);
         pumpkin_plugin_api::scheduler::schedule_repeating_task(20, 2, on_tick);
         Ok(())
     }
 
-    fn on_unload(&self, context: Context) -> Result<(), String> {
+    async fn on_unload(&self, context: Context) -> Result<(), String> {
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             flush(st, true);
         }
         for p in context.get_server().get_all_players() {
+            let ent = p.as_entity();
             for key in DATA_KEYS {
-                p.remove_custom_data(NS, key);
+                ent.remove_custom_data(NS, key);
             }
         }
         c::remove_file("status.json");

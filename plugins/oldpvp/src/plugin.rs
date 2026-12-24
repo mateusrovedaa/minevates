@@ -7,7 +7,7 @@ use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::enchantment::AttributeModifierSlot;
 use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
 use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA};
-use pumpkin_plugin_api::scheduler::SchedulerExt;
+use pumpkin_plugin_api::scheduler::schedule_repeating_task;
 use pumpkin_plugin_api::{Attribute, AttributeModifier, Context, ItemAttributeModifier, ModifierOperation, Plugin, PluginMetadata, Server, register_plugin};
 
 use crate::{FAST, axe_damage, needs_change, restore};
@@ -48,17 +48,17 @@ fn modifier(attribute: Attribute, id: &str, amount: f64, slot: AttributeModifier
 /// Every half second. On: the item in each player's main hand. Off: the whole main inventory.
 // ponytail: polls items; switch to the held-item and pickup events if many players
 // make this show up in the tick time.
-fn on_tick(server: Server) {
+async fn on_tick(server: Server) {
     let on = ON.load(Ordering::Relaxed);
     for p in server.get_all_players() {
         let slots: Vec<u8> = if on { vec![p.get_selected_slot()] } else { (0..36).collect() };
         for slot in slots {
             let Some(stack) = p.get_inventory_item(slot) else { continue };
-            let mods = stack.get_attribute_modifiers();
+            let mods = stack.get_attribute_modifiers().await;
             let speed = mods.iter().find(|m| m.attribute == Attribute::AttackSpeed && m.modifier.id == ID).cloned();
             let damage = mods.iter().find(|m| m.attribute == Attribute::AttackDamage && m.modifier.id == DAMAGE_ID).cloned();
             let slot_kind = speed.as_ref().map_or(AttributeModifierSlot::MainHand, |m| m.slot);
-            let item = stack.get_registry_key();
+            let item = stack.get_registry_key().await;
             let (new_speed, new_damage) = if on {
                 let s = needs_change(speed.as_ref().map(|m| m.modifier.amount)).then_some(FAST);
                 let d = axe_damage(&item).filter(|want| damage.as_ref().is_none_or(|m| (m.modifier.amount - want).abs() > 1e-6));
@@ -67,13 +67,13 @@ fn on_tick(server: Server) {
                 restore(&item, speed.as_ref().map(|m| m.modifier.amount), damage.as_ref().map(|m| m.modifier.amount))
             };
             if let Some(amount) = new_speed {
-                stack.add_attribute_modifier(&modifier(Attribute::AttackSpeed, ID, amount, slot_kind));
+                stack.add_attribute_modifier(modifier(Attribute::AttackSpeed, ID, amount, slot_kind)).await;
             }
             if let Some(amount) = new_damage {
-                stack.add_attribute_modifier(&modifier(Attribute::AttackDamage, DAMAGE_ID, amount, slot_kind));
+                stack.add_attribute_modifier(modifier(Attribute::AttackDamage, DAMAGE_ID, amount, slot_kind)).await;
             }
             if new_speed.is_some() || new_damage.is_some() {
-                p.set_inventory_item(slot, Some(stack));
+                p.set_inventory_item(slot, Some(stack)).await;
             }
         }
     }
@@ -82,7 +82,7 @@ fn on_tick(server: Server) {
 struct Cmd;
 
 impl CommandHandler for Cmd {
-    fn handle(&self, sender: CommandSender, _server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, _server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let w = c::words(&args, "args");
         let text = match w.first().map(|s| s.to_lowercase()).as_deref() {
             Some("ligar" | "on") => {
@@ -123,7 +123,7 @@ impl Plugin for OldPvp {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<(), String> {
+    async fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         ON.store(load_on(), Ordering::Relaxed);
         let _ = context.register_permission(&Permission {
@@ -136,8 +136,8 @@ impl Plugin for OldPvp {
         let cmd = Command::new(&["pvpantigo".to_owned(), "oldpvp".to_owned()], "Liga ou desliga o PvP antigo")
             .execute(Cmd)
             .then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Cmd));
-        context.register_command(cmd, "oldpvp:command");
-        context.schedule_repeating_task(10, 10, on_tick);
+        context.register_command(cmd, "oldpvp:command".into()).await;
+        schedule_repeating_task(10, 10, on_tick);
         Ok(())
     }
 }

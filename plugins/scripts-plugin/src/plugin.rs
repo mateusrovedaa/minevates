@@ -6,13 +6,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mcsv_common as c;
+use mcsv_common::{self as c, block_on};
 use pumpkin_plugin_api::command::{ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType};
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::common::GameMode;
 use pumpkin_plugin_api::events::{
-    BlockBreakEvent, BlockPlaceEvent, EntityDamageEvent, EntityPickupItemEvent, EventHandler, EventPriority, FromIntoEvent, PlayerBedEnterEvent, PlayerBedLeaveEvent,
-    PlayerChangeWorldEvent, PlayerChatEvent, PlayerCommandSendEvent, PlayerDeathEvent, PlayerDropItemEvent, PlayerGamemodeChangeEvent, PlayerInteractEvent,
+    BlockBreakEvent, BlockPlaceEvent, EntityDamageEvent, EntityPickupItemEvent, EventHandler, EventPriority, EventRef, PlayerBedEnterEvent, PlayerBedLeaveEvent,
+    PlayerChangeWorldEvent, PlayerChatEvent, PlayerCommandPreprocessEvent, PlayerDeathEvent, PlayerDropItemEvent, PlayerGamemodeChangeEvent, PlayerInteractEvent,
     PlayerItemConsumeEvent, PlayerJoinEvent, PlayerLeaveEvent, PlayerMoveEvent, PlayerRespawnEvent, PlayerTeleportEvent, PlayerToggleFlightEvent, PlayerToggleSneakEvent,
     EntityDamageByEntityEvent, EntityDeathEvent, InventoryClickEvent, InventoryCloseEvent, PlayerItemHeldEvent, PlayerToggleSprintEvent, ServerCommandEvent, WeatherChangeEvent,
 };
@@ -37,7 +37,7 @@ use pumpkin_plugin_api::{Context, DamageType, ItemStack, Plugin, PluginMetadata,
 
 use crate::ast::{Check, EventKind, Fx, Prop, SendKind};
 use crate::cfg::{self, Config, PREFIX, fill, tr};
-use crate::engine::{Ctx, Engine, Host, VarStore};
+use crate::engine::{Ctx, Engine, Host, HostFuture, VarStore};
 use crate::parse::{self, Names};
 use crate::tables;
 use crate::value::{self, EntityRef, Item, Loc, PlayerRef, Value, to_text};
@@ -121,6 +121,36 @@ fn try_lock() -> Option<std::sync::MutexGuard<'static, Option<State>>> {
     }
 }
 
+/// The state, out of `STATE` while a callback runs the engine. The engine waits for the server, and
+/// the callbacks that run meanwhile (among them the events our own effects cause) find it gone and
+/// queue their work, as they found the lock busy when the server's calls did not wait.
+struct Taken(Option<State>);
+
+fn take() -> Option<Taken> {
+    try_lock()?.take().map(|st| Taken(Some(st)))
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        if let Some(st) = self.0.take() {
+            *STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(st);
+        }
+    }
+}
+
+impl std::ops::Deref for Taken {
+    type Target = State;
+    fn deref(&self) -> &State {
+        self.0.as_ref().expect("state taken once")
+    }
+}
+
+impl std::ops::DerefMut for Taken {
+    fn deref_mut(&mut self) -> &mut State {
+        self.0.as_mut().expect("state taken once")
+    }
+}
+
 fn pend(p: Pending) {
     let mut q = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if q.len() < 500 {
@@ -171,13 +201,13 @@ fn world_of(server: &Server, name: &str) -> Option<World> {
 }
 
 fn empty(stack: &ItemStack) -> bool {
-    stack.get_count() == 0 || stack.get_registry_key().ends_with("air")
+    block_on(stack.get_count()) == 0 || block_on(stack.get_registry_key()).ends_with("air")
 }
 
 fn item_of(stack: &ItemStack) -> Item {
-    let mut item = Item::new(&stack.get_registry_key(), u32::from(stack.get_count()));
-    item.name = stack.get_custom_name().map(|n| n.get_text());
-    item.ench = stack.get_enchantments().iter().map(|e| (snake(&format!("{:?}", e.enchantment)), e.level)).collect();
+    let mut item = Item::new(&block_on(stack.get_registry_key()), u32::from(block_on(stack.get_count())));
+    item.name = block_on(stack.get_custom_name()).map(|n| n.get_text());
+    item.ench = block_on(stack.get_enchantments()).iter().map(|e| (snake(&format!("{:?}", e.enchantment)), e.level)).collect();
     item
 }
 
@@ -266,14 +296,14 @@ fn stack_of(item: &Item, count: u8) -> ItemStack {
     let stack = ItemStack::new(&item.id, count);
     for (id, level) in &item.ench {
         if let Some(e) = tables::enchantment(id) {
-            stack.add_enchantment(e, (*level).clamp(1, 255));
+            block_on(stack.add_enchantment(e, (*level).clamp(1, 255)));
         }
     }
     if let Some(name) = &item.name {
-        stack.set_custom_name(Some(rich(&(name))));
+        block_on(stack.set_custom_name(Some(rich(&(name)))));
     }
     if !item.lore.is_empty() {
-        stack.set_lore(item.lore.iter().map(|l| rich(&(l))).collect::<Vec<_>>());
+        block_on(stack.set_lore(item.lore.iter().map(|l| rich(&(l))).collect::<Vec<_>>()));
     }
     stack
 }
@@ -310,10 +340,10 @@ enum NoMoney {
 }
 
 /// One request to Basics: `balance`, `deposit`, `withdraw` or `set`. Returns the balance afterwards.
-fn basics_money(kind: &str, player: &str, amount: f64) -> Result<f64, NoMoney> {
+async fn basics_money(kind: &str, player: &str, amount: f64) -> Result<f64, NoMoney> {
     let request = serde_json::json!({ "kind": kind, "player": player, "amount": amount });
     let bytes = serde_json::to_vec(&request).map_err(|e| NoMoney::Refused(e.to_string()))?;
-    let answer = match pumpkin_plugin_api::ipc::send_ipc_message("basics", &bytes) {
+    let answer = match pumpkin_plugin_api::ipc::send_ipc_message("basics".into(), bytes).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(why)) => return Err(NoMoney::Refused(why)),
         Err(()) => return Err(NoMoney::Absent),
@@ -341,7 +371,7 @@ impl Names for Registry {
         if let Some(known) = self.cache.borrow().get(id) {
             return *known;
         }
-        let known = id == "air" || !ItemStack::new(id, 1).get_registry_key().ends_with("air") || pumpkin_plugin_api::world::get_block_by_name(&format!("minecraft:{id}")).is_some();
+        let known = id == "air" || !block_on(ItemStack::new(id, 1).get_registry_key()).ends_with("air") || pumpkin_plugin_api::world::get_block_by_name(&format!("minecraft:{id}")).is_some();
         self.cache.borrow_mut().insert(id.to_owned(), known);
         known
     }
@@ -398,13 +428,13 @@ impl W<'_> {
 
     /// Closes the window on the client. Pumpkin 0.2.2 has no call that closes it on the server too:
     /// the server closes its side when the client next closes any inventory.
-    fn close_menu(&mut self, p: &Player) {
+    async fn close_menu(&mut self, p: &Player) {
         let key = uuid_text(&p.get_id());
         let Some(menu) = self.menus.remove(&key) else { return };
         self.closed.insert(key);
         if let Some(java) = p.as_java() {
             use pumpkin_plugin_api::java_packets::{CCloseContainer, ClientboundPacket};
-            java.send_packet(&ClientboundPacket::CCloseContainer(CCloseContainer { sync_id: 0 }));
+            java.send_packet(ClientboundPacket::CCloseContainer(CCloseContainer { sync_id: 0 })).await;
         }
         pend(Pending::Event(EventKind::InvClose, player_ctx(p).with("inventory", Value::Text(menu.title))));
     }
@@ -432,7 +462,7 @@ impl W<'_> {
         BlockPos { x, y, z }
     }
 
-    fn teleport(&mut self, p: &Player, to: &Loc) -> Result<(), String> {
+    async fn teleport(&mut self, p: &Player, to: &Loc) -> Result<(), String> {
         let who = pref(p);
         // The client confirms one teleport at a time: a second one right after the first kicks the player
         if self.tp_guard.get(&who.uuid).is_some_and(|t| self.tick.saturating_sub(*t) < 30) {
@@ -445,15 +475,15 @@ impl W<'_> {
         }
         let Some(world) = world_of(self.server, &to.world) else { return Err(fill(self.t("no_world"), &[("name", to.world.clone())])) };
         self.tp_guard.insert(who.uuid, self.tick);
-        p.teleport_world(world, (to.x, to.y, to.z), Some(to.yaw), Some(to.pitch));
+        p.teleport_world(world, (to.x, to.y, to.z), Some(to.yaw), Some(to.pitch)).await;
         Ok(())
     }
 
-    fn give(&self, p: &Player, item: &Item) -> u32 {
+    async fn give(&self, p: &Player, item: &Item) -> u32 {
         if item.id == "air" || item.count == 0 {
             return 0;
         }
-        let per = u32::from(ItemStack::new(&item.id, 1).get_max_count().clamp(1, 64));
+        let per = u32::from(ItemStack::new(&item.id, 1).get_max_count().await.clamp(1, 64));
         let mut left = item.count.min(per * 36);
         let plain = item.name.is_none() && item.lore.is_empty();
         for slot in 0u8..36 {
@@ -462,17 +492,17 @@ impl W<'_> {
             }
             match p.get_inventory_item(slot).filter(|s| !empty(s)) {
                 Some(have) => {
-                    let room = per.saturating_sub(u32::from(have.get_count()));
-                    if plain && room > 0 && value::norm_id(&have.get_registry_key()) == item.id && have.get_custom_name().is_none() {
+                    let room = per.saturating_sub(u32::from(have.get_count().await));
+                    if plain && room > 0 && value::norm_id(&have.get_registry_key().await) == item.id && have.get_custom_name().await.is_none() {
                         let add = room.min(left);
-                        have.set_count((u32::from(have.get_count()) + add) as u8);
-                        p.set_inventory_item(slot, Some(have));
+                        have.set_count((u32::from(have.get_count().await) + add) as u8).await;
+                        p.set_inventory_item(slot, Some(have)).await;
                         left -= add;
                     }
                 }
                 None => {
                     let n = left.min(per);
-                    p.set_inventory_item(slot, Some(stack_of(item, n as u8)));
+                    p.set_inventory_item(slot, Some(stack_of(item, n as u8))).await;
                     left -= n;
                 }
             }
@@ -480,29 +510,29 @@ impl W<'_> {
         left
     }
 
-    fn take(&self, p: &Player, item: &Item, all: bool) {
+    async fn take(&self, p: &Player, item: &Item, all: bool) {
         let mut left = if all { u32::MAX } else { item.count };
         for slot in 0u8..41 {
             if left == 0 {
                 break;
             }
             let Some(have) = p.get_inventory_item(slot).filter(|s| !empty(s)) else { continue };
-            if value::norm_id(&have.get_registry_key()) != item.id {
+            if value::norm_id(&have.get_registry_key().await) != item.id {
                 continue;
             }
-            let count = u32::from(have.get_count());
+            let count = u32::from(have.get_count().await);
             if count <= left {
-                p.set_inventory_item(slot, None);
+                p.set_inventory_item(slot, None).await;
                 left -= count;
             } else {
-                have.set_count((count - left) as u8);
-                p.set_inventory_item(slot, Some(have));
+                have.set_count((count - left) as u8).await;
+                p.set_inventory_item(slot, Some(have)).await;
                 left = 0;
             }
         }
     }
 
-    fn console_command(&mut self, sender: &Value, raw: &str) -> Result<(), String> {
+    async fn console_command(&mut self, sender: &Value, raw: &str) -> Result<(), String> {
         let command: String = raw.trim().trim_start_matches('/').chars().filter(|c| !c.is_control()).take(1000).collect();
         if command.is_empty() {
             return Ok(());
@@ -514,7 +544,7 @@ impl W<'_> {
                 if self.labels.contains(&label) {
                     pend(Pending::Command(label, pval(&p), rest.to_owned()));
                 } else {
-                    self.server.execute_command(&command, ServerSender::Player(p));
+                    self.server.execute_command(command, ServerSender::Player(p)).await;
                 }
             }
             None => {
@@ -524,7 +554,7 @@ impl W<'_> {
                 if self.labels.contains(&label) {
                     pend(Pending::Command(label, Value::Console, rest.to_owned()));
                 } else {
-                    self.server.execute_command(&command, ServerSender::Console);
+                    self.server.execute_command(command, ServerSender::Console).await;
                 }
             }
         }
@@ -584,7 +614,7 @@ impl Host for W<'_> {
     fn item(&mut self, text: &str) -> Option<Item> {
         let id = value::norm_id(text);
         let ok = !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-        (ok && !ItemStack::new(&id, 1).get_registry_key().ends_with("air")).then(|| Item::new(&id, 1))
+        (ok && !block_on(ItemStack::new(&id, 1).get_registry_key()).ends_with("air")).then(|| Item::new(&id, 1))
     }
 
     fn get(&mut self, target: &Value, prop: Prop) -> Value {
@@ -613,7 +643,7 @@ impl Host for W<'_> {
                 },
                 _ => Value::None,
             },
-            Value::Player(r) if prop == Prop::Balance => match basics_money("balance", &r.name, 0.0) {
+            Value::Player(r) if prop == Prop::Balance => match block_on(basics_money("balance", &r.name, 0.0)) {
                 Ok(balance) => Value::Num(balance),
                 Err(NoMoney::Absent) => {
                     // said once: scripts load before we can know whether Basics is there
@@ -664,471 +694,486 @@ impl Host for W<'_> {
         }
     }
 
-    fn set(&mut self, target: &Value, prop: Prop, v: &Value) -> Result<(), String> {
-        let cannot = || fill(self.t("not_settable"), &[("name", format!("{prop:?}").to_lowercase())]);
-        match target {
-            Value::Block(l) => {
-                let Some(world) = world_of(self.server, &l.world) else { return Err(fill(self.t("no_world"), &[("name", l.world.clone())])) };
-                let pos = Self::block_pos(l);
-                if world.get_chunk(pos.x >> 4, pos.z >> 4).is_none() {
-                    return Err(self.t("chunk_unloaded").to_owned());
-                }
-                let id = match v {
-                    Value::Item(i) => i.id.clone(),
-                    Value::None => "air".into(),
-                    other => value::norm_id(&to_text(other)),
-                };
-                let flags = BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS | BlockFlags::SKIP_DROPS;
-                if world.set_block_by_name(pos, &format!("minecraft:{id}"), flags) { Ok(()) } else { Err(fill(self.t("bad_block"), &[("name", id)])) }
-            }
-            Value::World(name) => {
-                let Some(world) = world_of(self.server, name) else { return Err(fill(self.t("no_world"), &[("name", name.clone())])) };
-                match prop {
-                    Prop::Time => {
-                        let t = match v {
-                            Value::Text(t) => value::parse_time_of_day(t).map(|t| t as f64),
-                            other => other.num(),
-                        };
-                        world.set_time_of_day(t.ok_or_else(cannot)?.rem_euclid(24_000.0) as u64);
+    fn set<'a>(&'a mut self, target: &'a Value, prop: Prop, v: &'a Value) -> HostFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let cannot = || fill(self.t("not_settable"), &[("name", format!("{prop:?}").to_lowercase())]);
+            match target {
+                Value::Block(l) => {
+                    let Some(world) = world_of(self.server, &l.world) else { return Err(fill(self.t("no_world"), &[("name", l.world.clone())])) };
+                    let pos = Self::block_pos(l);
+                    if world.get_chunk(pos.x >> 4, pos.z >> 4).is_none() {
+                        return Err(self.t("chunk_unloaded").to_owned());
                     }
-                    Prop::Weather => {
-                        let w = to_text(v).to_lowercase();
-                        let thunder = matches!(w.as_str(), "thunder" | "thunderstorm" | "storm" | "thundering");
-                        let rain = thunder || matches!(w.as_str(), "rain" | "rainy" | "raining");
-                        world.set_raining(rain);
-                        world.set_thundering(thunder);
-                    }
-                    _ => return Err(cannot()),
-                }
-                Ok(())
-            }
-            Value::Player(r) if prop == Prop::Balance => {
-                let amount = v.num().filter(|n| n.is_finite() && *n >= 0.0).ok_or_else(|| self.t("money_amount").to_owned())?;
-                basics_money("set", &r.name, amount).map(|_| ()).map_err(|e| self.money_error(e, &r.name))
-            }
-            Value::Player(_) => {
-                let Some(p) = self.player(target) else { return Err(self.t("no_target").to_owned()) };
-                let n = v.num();
-                let stack = |v: &Value| match v {
-                    Value::Item(i) if i.id != "air" && i.count > 0 => Some(stack_of(i, i.count.min(99) as u8)),
-                    _ => None,
-                };
-                match prop {
-                    Prop::Health => {
-                        let max = p.get_max_health();
-                        let h = n.map_or(max, |n| (n as f32).clamp(0.0, max));
-                        if h <= 0.0 {
-                            p.kill();
-                        } else {
-                            p.set_health(h);
-                        }
-                    }
-                    Prop::MaxHealth => p.set_max_health(n.map_or(20.0, |n| (n as f32).clamp(1.0, 1024.0))),
-                    Prop::Food => p.set_food_level(n.map_or(20.0, |n| n.clamp(0.0, 20.0)) as u8),
-                    Prop::Saturation => p.set_saturation(n.map_or(5.0, |n| n.clamp(0.0, 20.0)) as f32),
-                    Prop::Level => p.set_experience_level(n.map_or(0.0, |n| n.clamp(0.0, 1_000_000.0)) as i32),
-                    Prop::Gamemode => {
-                        let mode = match to_text(v).to_lowercase().as_str() {
-                            "survival" | "0" | "<none>" => GameMode::Survival,
-                            "creative" | "1" => GameMode::Creative,
-                            "adventure" | "2" => GameMode::Adventure,
-                            "spectator" | "3" => GameMode::Spectator,
-                            _ => return Err(cannot()),
-                        };
-                        p.set_gamemode(mode);
-                    }
-                    Prop::DisplayName => p.set_display_name(c::color(&if v.is_none() { p.get_name() } else { value::colorize(&to_text(v)) })),
-                    Prop::TabName => p.set_tab_list_name(if v.is_none() { None } else { Some(rich(&(&to_text(v)))) }),
-                    Prop::Flight => {
-                        let on = v.truthy();
-                        p.set_allow_flight(on);
-                        if !on {
-                            p.set_flying(false);
-                        }
-                    }
-                    Prop::WalkSpeed => p.set_walk_speed(n.map_or(0.1, |n| n.clamp(0.0, 1.0)) as f32),
-                    Prop::FlySpeed => p.set_fly_speed(n.map_or(0.05, |n| n.clamp(0.0, 1.0)) as f32),
-                    Prop::Tool => p.set_inventory_item(p.get_selected_slot(), stack(v)),
-                    Prop::Helmet => p.get_inventory().set_helmet(stack(v)),
-                    Prop::Chestplate => p.get_inventory().set_chestplate(stack(v)),
-                    Prop::Leggings => p.get_inventory().set_leggings(stack(v)),
-                    Prop::Boots => p.get_inventory().set_boots(stack(v)),
-                    Prop::FireTicks => p.as_entity().set_fire_ticks(n.unwrap_or(0.0).clamp(0.0, 72_000.0) as i32),
-                    Prop::Location => {
-                        let to = self.place(v).ok_or_else(|| self.t("no_target").to_owned())?;
-                        self.teleport(&p, &to)?;
-                    }
-                    _ => return Err(cannot()),
-                }
-                Ok(())
-            }
-            _ => Err(self.t("no_target").to_owned()),
-        }
-    }
-
-    fn check(&mut self, check: Check, args: &[Value]) -> bool {
-        let Some(who) = args.first() else { return false };
-        if check == Check::Banned {
-            return matches!(who, Value::Player(r) if uuid_of(&r.uuid).is_some_and(|id| self.server.get_ban_manager().is_player_banned(id)));
-        }
-        let Some(p) = self.player(who) else { return false };
-        match check {
-            Check::Online => true,
-            Check::HasPerm => {
-                let node = args.get(1).map(to_text).unwrap_or_default();
-                // Nodes of scripts are not registered with Pumpkin: a rank or /perm grants them, operators have them all
-                !node.is_empty() && node.len() <= 100 && (p.has_permission(&node) || p.get_permission_level() as u8 >= PermissionLevel::Two as u8)
-            }
-            Check::IsOp => p.get_permission_level() as u8 >= PermissionLevel::One as u8,
-            Check::Sneaking => p.as_entity().is_sneaking(),
-            Check::Sprinting => p.as_entity().is_sprinting(),
-            Check::Swimming => p.as_entity().is_swimming(),
-            Check::Burning => p.as_entity().is_on_fire(),
-            Check::OnGround => p.as_entity().is_on_ground(),
-            Check::Flying => p.is_flying(),
-            Check::Alive => p.get_health() > 0.0,
-            Check::HasItem => match args.get(1) {
-                Some(Value::Item(want)) => {
-                    let have: u32 = (0u8..41)
-                        .filter_map(|s| p.get_inventory_item(s))
-                        .filter(|s| !empty(s) && value::norm_id(&s.get_registry_key()) == want.id)
-                        .map(|s| u32::from(s.get_count()))
-                        .sum();
-                    have >= want.count.max(1)
-                }
-                _ => false,
-            },
-            _ => false,
-        }
-    }
-
-    fn fx(&mut self, fx: Fx, a: &[Value], flags: u32) -> Result<(), String> {
-        let none = Value::None;
-        let arg = |i: usize| a.get(i).unwrap_or(&none);
-        let no_target = || self.t("no_target").to_owned();
-        match fx {
-            Fx::Money => {
-                let amount = arg(1).num().filter(|n| n.is_finite() && *n >= 0.0).ok_or_else(|| self.t("money_amount").to_owned())?;
-                for who in arg(0).clone().flat() {
-                    let Value::Player(r) = who else { continue };
-                    basics_money(if flags == 1 { "withdraw" } else { "deposit" }, &r.name, amount).map_err(|e| self.money_error(e, &r.name))?;
-                }
-            }
-            Fx::Teleport => {
-                let to = self.place(arg(1)).ok_or_else(no_target)?;
-                for p in self.players_of(arg(0)) {
-                    self.teleport(&p, &to)?;
-                }
-                for e in self.entities_of(arg(0)) {
-                    if let Some(world) = world_of(self.server, &to.world) {
-                        e.teleport((to.x, to.y, to.z), world);
-                    }
-                }
-            }
-            Fx::OpenMenu => {
-                let rows = arg(0).num().unwrap_or(3.0).clamp(1.0, 6.0) as u32;
-                let screen = [Screen::Generic9x1, Screen::Generic9x2, Screen::Generic9x3, Screen::Generic9x4, Screen::Generic9x5, Screen::Generic9x6][rows as usize - 1];
-                let title: String = if arg(1).is_none() { String::new() } else { to_text(arg(1)).chars().take(64).collect() };
-                for p in self.players_of(arg(2)) {
-                    let gui = Gui::new(screen, rich(&title));
-                    // a menu is for clicking: nothing can be taken out or put in
-                    gui.set_allow_grab_items(false);
-                    gui.set_allow_put_items(false);
-                    let slots = gui.get_inventory();
-                    let key = uuid_text(&p.get_id());
-                    self.closed.remove(&key);
-                    self.menus.insert(key, Menu { title: title.clone(), size: rows * 9, slots, actions: HashMap::new() });
-                    p.open_gui(gui);
-                }
-            }
-            Fx::SetSlot => {
-                let slot = arg(0).num().filter(|n| (0.0..=53.0).contains(n)).ok_or_else(no_target)? as u32;
-                let stack = |v: &Value| match v {
-                    Value::Item(i) if i.id != "air" && i.count > 0 => Some(stack_of(i, i.count.min(99) as u8)),
-                    _ => None,
-                };
-                for p in self.players_of(arg(1)) {
-                    if flags & 1 == 0 {
-                        if slot < 41 {
-                            p.set_inventory_item(slot as u8, stack(arg(2)));
-                        }
-                        continue;
-                    }
-                    let Some(menu) = self.menus.get_mut(&uuid_text(&p.get_id())).filter(|m| slot < m.size) else { return Err(self.t("no_menu").to_owned()) };
-                    menu.slots.set_item(slot, stack(arg(2)));
-                    menu.actions.remove(&slot);
-                    if flags & 48 != 0 {
-                        let command = (flags & 32 != 0 && !arg(3).is_none()).then(|| to_text(arg(3)).chars().take(256).collect());
-                        menu.actions.insert(slot, (flags & 16 != 0, command));
-                    }
-                }
-            }
-            Fx::CloseMenu => {
-                for p in self.players_of(arg(0)) {
-                    self.close_menu(&p);
-                }
-            }
-            Fx::Drop => {
-                // the one way Pumpkin 0.2.2 makes an item entity with a stack: the summon command with NBT
-                let at = self.place(arg(1)).ok_or_else(no_target)?;
-                let dim = value::world_dimension(&at.world);
-                for item in arg(0).clone().flat() {
-                    let Value::Item(item) = item else { continue };
-                    if item.id == "air" || !item.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
-                        continue;
-                    }
-                    let mut left = item.count.min(640);
-                    while left > 0 {
-                        let n = left.min(64);
-                        left -= n;
-                        let line = format!("execute in {dim} run summon minecraft:item {:.2} {:.2} {:.2} {{Item:{{id:\"minecraft:{}\",count:{n}}}}}", at.x, at.y, at.z, item.id);
-                        self.server.execute_command(&line, ServerSender::Console);
-                    }
-                }
-            }
-            Fx::Equip => {
-                for p in self.players_of(arg(0)) {
-                    for item in arg(1).clone().flat() {
-                        let Value::Item(item) = item else { continue };
-                        let stack = Some(stack_of(&item, 1));
-                        let inv = p.get_inventory();
-                        match item.id.rsplit('_').next().unwrap_or_default() {
-                            "helmet" | "cap" | "head" | "skull" | "pumpkin" => inv.set_helmet(stack),
-                            "chestplate" | "tunic" | "elytra" => inv.set_chestplate(stack),
-                            "leggings" | "pants" => inv.set_leggings(stack),
-                            "boots" => inv.set_boots(stack),
-                            _ => p.set_inventory_item(p.get_selected_slot(), stack),
-                        }
-                    }
-                }
-            }
-            Fx::Shoot => {
-                let kind = match to_text(arg(1)).as_str() {
-                    "arrow" => ProjectileType::Arrow,
-                    "snowball" => ProjectileType::Snowball,
-                    "egg" => ProjectileType::Egg,
-                    "ender_pearl" => ProjectileType::EnderPearl,
-                    "splash_potion" => ProjectileType::SplashPotion,
-                    "fireball" => ProjectileType::Fireball,
-                    "small_fireball" => ProjectileType::SmallFireball,
-                    "trident" => ProjectileType::Trident,
-                    _ => ProjectileType::WindCharge,
-                };
-                for p in self.players_of(arg(0)) {
-                    p.launch_projectile(kind);
-                }
-            }
-            Fx::Give => {
-                let mut left = 0;
-                for p in self.players_of(arg(1)) {
-                    for item in arg(0).clone().flat() {
-                        if let Value::Item(item) = item {
-                            left += self.give(&p, &item);
-                        }
-                    }
-                }
-                if left > 0 {
-                    return Err(format!("inventory full: {left} items were not given"));
-                }
-            }
-            Fx::Take => {
-                for p in self.players_of(arg(1)) {
-                    for item in arg(0).clone().flat() {
-                        if let Value::Item(item) = item {
-                            self.take(&p, &item, flags == 1);
-                        }
-                    }
-                }
-            }
-            Fx::ClearInventory => self.players_of(arg(0)).iter().for_each(|p| p.get_inventory().clear_all()),
-            Fx::Kill => {
-                self.players_of(arg(0)).iter().for_each(Player::kill);
-                for e in self.entities_of(arg(0)) {
-                    match e.as_living() {
-                        Some(l) => l.damage(f32::MAX, DamageType::GenericKill),
-                        None => e.remove(),
-                    }
-                }
-            }
-            Fx::Heal => {
-                let amount = arg(1).num();
-                for p in self.players_of(arg(0)) {
-                    match (amount, flags) {
-                        (Some(n), 1) => p.damage(n.clamp(0.0, 10_000.0) as f32, DamageType::Generic),
-                        (Some(n), _) => p.set_health((p.get_health() + n.max(0.0) as f32).min(p.get_max_health())),
-                        (None, _) => p.set_health(p.get_max_health()),
-                    }
-                }
-                for l in self.entities_of(arg(0)).iter().filter_map(Entity::as_living) {
-                    match (amount, flags) {
-                        (Some(n), 1) => l.damage(n.clamp(0.0, 10_000.0) as f32, DamageType::Generic),
-                        (Some(n), _) => l.set_health((l.get_health() + n.max(0.0) as f32).min(l.get_max_health())),
-                        (None, _) => l.set_health(l.get_max_health()),
-                    }
-                }
-            }
-            Fx::Feed => {
-                let amount = arg(1).num();
-                for p in self.players_of(arg(0)) {
-                    match amount {
-                        Some(n) => p.set_food_level((f64::from(p.get_food_level()) + n.max(0.0)).min(20.0) as u8),
-                        None => {
-                            p.set_food_level(20);
-                            p.set_saturation(5.0);
-                        }
-                    }
-                }
-            }
-            Fx::Kick => {
-                let reason = if arg(1).is_none() { "Kicked".to_owned() } else { value::colorize(&to_text(arg(1))) };
-                for p in self.players_of(arg(0)) {
-                    match p.as_java() {
-                        Some(java) => java.kick(JavaKickOptions { reason: c::color(&reason), log_to_console: true, teardown_policy: SocketTeardownPolicy::Graceful }),
-                        None => self.server.execute_command(&format!("kick {} {}", p.get_name(), c::plain(&reason)), ServerSender::Console),
-                    }
-                }
-            }
-            Fx::Ban | Fx::Unban => {
-                for who in arg(0).clone().flat() {
-                    let Value::Player(r) = who else { continue };
-                    let Some(id) = uuid_of(&r.uuid) else { return Err(fill(self.t("no_player"), &[("name", r.name.clone())])) };
-                    if fx == Fx::Unban {
-                        self.server.get_ban_manager().unban_player(id);
-                        continue;
-                    }
-                    let reason = (!arg(1).is_none()).then(|| rich(&(&to_text(arg(1)))));
-                    let options = BanPlayerOptions { reason, source: Some("Scripts".into()), expires_at_utc: None, duration_seconds: None, kick_if_online: true, log_to_console: true };
-                    self.server.get_ban_manager().ban_player(&r.name, id, options);
-                }
-            }
-            Fx::Op | Fx::Deop => {
-                if !self.cfg.allow_console_commands {
-                    return Err(self.t("console_off").to_owned());
-                }
-                for who in arg(0).clone().flat() {
-                    let Value::Player(r) = who else { continue };
-                    if r.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') && !r.name.is_empty() {
-                        self.server.execute_command(&format!("{} {}", if fx == Fx::Op { "op" } else { "deop" }, r.name), ServerSender::Console);
-                    }
-                }
-            }
-            Fx::ConsoleCmd => {
-                for line in arg(0).clone().flat() {
-                    self.console_command(&Value::Console, &to_text(&line))?;
-                }
-            }
-            Fx::PlayerCmd => {
-                for sender in arg(1).clone().flat() {
-                    for line in arg(0).clone().flat() {
-                        self.console_command(&sender, &to_text(&line))?;
-                    }
-                }
-            }
-            Fx::Sound => {
-                let name = to_text(arg(0));
-                let Some(id) = sound_id(&name) else { return Err(format!("unknown sound: {}", name.chars().take(60).collect::<String>())) };
-                let volume = arg(1).num().unwrap_or(1.0).clamp(0.0, 10.0) as f32;
-                let pitch = arg(2).num().unwrap_or(1.0).clamp(0.0, 2.0) as f32;
-                if flags & 2 != 0 {
-                    let at = self.place(arg(4)).ok_or_else(no_target)?;
-                    let world = world_of(self.server, &at.world).ok_or_else(no_target)?;
-                    world.play_custom_sound(&id, SoundCategory::Master, (at.x, at.y, at.z), volume, pitch);
-                } else {
-                    for p in self.players_of(arg(3)) {
-                        p.play_custom_sound(&id, SoundCategory::Master, volume, pitch);
-                    }
-                }
-            }
-            Fx::Lightning => {
-                let at = self.place(arg(0)).ok_or_else(no_target)?;
-                world_of(self.server, &at.world).ok_or_else(no_target)?.strike_lightning((at.x, at.y, at.z), flags & 1 != 0);
-            }
-            Fx::Explosion => {
-                let at = self.place(arg(1)).ok_or_else(no_target)?;
-                let power = arg(0).num().unwrap_or(0.0).clamp(0.0, 16.0) as f32;
-                let how = if flags & 1 != 0 { ExplosionInteraction::None } else { ExplosionInteraction::Tnt };
-                world_of(self.server, &at.world).ok_or_else(no_target)?.create_explosion((at.x, at.y, at.z), power, flags & 2 != 0, how);
-            }
-            Fx::Potion | Fx::Unpotion => {
-                let name = to_text(arg(0));
-                let id = parse::potion_id(&name).map(str::to_owned).unwrap_or_else(|| value::norm_id(&name));
-                let Some(effect) = tables::status_effect(&id) else { return Err(fill(self.t("bad_potion"), &[("name", name)])) };
-                if fx == Fx::Unpotion {
-                    self.players_of(arg(1)).iter().for_each(|p| p.remove_effect(effect));
-                } else {
-                    let tier = arg(1).num().unwrap_or(1.0).clamp(1.0, 255.0) as u8;
-                    let secs = arg(3).num().unwrap_or(15.0).clamp(0.05, 1_000_000.0);
-                    let instance = StatusEffectInstance { effect_type: effect, duration: (secs * 20.0) as u32, amplifier: tier - 1, ambient: false, show_particles: true, show_icon: true };
-                    self.players_of(arg(2)).iter().for_each(|p| p.add_effect(instance));
-                }
-            }
-            Fx::Spawn => {
-                let name = to_text(arg(0));
-                let Some(kind) = tables::entity_type(&name) else { return Err(fill(self.t("bad_entity"), &[("name", name)])) };
-                let at = self.place(arg(1)).ok_or_else(no_target)?;
-                let world = world_of(self.server, &at.world).ok_or_else(no_target)?;
-                for _ in 0..arg(2).num().unwrap_or(1.0).clamp(1.0, 50.0) as u32 {
-                    world.spawn_entity(kind, (at.x, at.y, at.z));
-                }
-            }
-            Fx::Push => {
-                let speed = arg(1).num().unwrap_or(1.0).clamp(-10.0, 10.0);
-                for p in self.players_of(arg(0)) {
-                    let yaw = f64::from(p.get_yaw()).to_radians();
-                    let v = match flags {
-                        1 => (0.0, speed, 0.0),
-                        2 => (0.0, -speed, 0.0),
-                        3 => (0.0, 0.0, -speed),
-                        4 => (0.0, 0.0, speed),
-                        5 => (speed, 0.0, 0.0),
-                        6 => (-speed, 0.0, 0.0),
-                        7 => (-yaw.sin() * speed, 0.0, yaw.cos() * speed),
-                        _ => (yaw.sin() * speed, 0.0, -yaw.cos() * speed),
+                    let id = match v {
+                        Value::Item(i) => i.id.clone(),
+                        Value::None => "air".into(),
+                        other => value::norm_id(&to_text(other)),
                     };
-                    p.set_velocity(v);
+                    let flags = BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS | BlockFlags::SKIP_DROPS;
+                    if world.set_block_by_name(pos, format!("minecraft:{id}"), flags).await { Ok(()) } else { Err(fill(self.t("bad_block"), &[("name", id)])) }
                 }
-            }
-            Fx::Ignite => {
-                let ticks = (arg(1).num().unwrap_or(8.0).clamp(0.0, 3600.0) * 20.0) as i32;
-                self.players_of(arg(0)).iter().for_each(|p| p.as_entity().set_fire_ticks(ticks));
-                self.entities_of(arg(0)).iter().for_each(|e| e.set_fire_ticks(ticks));
-            }
-            Fx::Extinguish => self.players_of(arg(0)).iter().for_each(|p| p.as_entity().set_fire_ticks(0)),
-            Fx::Log => {
-                let line: String = c::plain(&to_text(arg(0))).chars().filter(|c| !c.is_control()).take(1000).collect();
-                if arg(1).is_none() {
-                    c::log_info(&line);
-                    return Ok(());
-                }
-                let name = to_text(arg(1));
-                let Some(rel) = cfg::log_file(&name) else { return Err(fill(self.t("bad_file"), &[("name", name.chars().take(60).collect())])) };
-                // a script in a loop must not fill the disk
-                if *self.log_bytes > 64 * 1024 * 1024 {
-                    return Err("log files written this session exceed 64 MB; logging to files is paused until a restart".into());
-                }
-                let path = c::data_path(&rel);
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let stamp = value::fmt_date(now() + self.date_offset(), value::DATE_FORMAT);
-                let text = format!("[{stamp}] {line}\n");
-                *self.log_bytes += text.len() as u64;
-                use std::io::Write;
-                let done = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(text.as_bytes()));
-                done.map_err(|e| format!("cannot write {rel}: {e}"))?;
-            }
-            Fx::Title => {
-                let ticks = |i: usize, default: i32| arg(i).num().map_or(default, |s| (s * 20.0).clamp(0.0, 72_000.0) as i32);
-                for p in self.players_of(arg(2)) {
-                    p.send_title_animation(ticks(4, 10), ticks(3, 70), ticks(5, 20));
-                    if !arg(1).is_none() {
-                        p.show_subtitle(rich(&(&to_text(arg(1)))));
+                Value::World(name) => {
+                    let Some(world) = world_of(self.server, name) else { return Err(fill(self.t("no_world"), &[("name", name.clone())])) };
+                    match prop {
+                        Prop::Time => {
+                            let t = match v {
+                                Value::Text(t) => value::parse_time_of_day(t).map(|t| t as f64),
+                                other => other.num(),
+                            };
+                            world.set_time_of_day(t.ok_or_else(cannot)?.rem_euclid(24_000.0) as u64);
+                        }
+                        Prop::Weather => {
+                            let w = to_text(v).to_lowercase();
+                            let thunder = matches!(w.as_str(), "thunder" | "thunderstorm" | "storm" | "thundering");
+                            let rain = thunder || matches!(w.as_str(), "rain" | "rainy" | "raining");
+                            world.set_raining(rain).await;
+                            world.set_thundering(thunder).await;
+                        }
+                        _ => return Err(cannot()),
                     }
-                    p.show_title(rich(&(&to_text(arg(0)))));
+                    Ok(())
+                }
+                Value::Player(r) if prop == Prop::Balance => {
+                    let amount = v.num().filter(|n| n.is_finite() && *n >= 0.0).ok_or_else(|| self.t("money_amount").to_owned())?;
+                    basics_money("set", &r.name, amount).await.map(|_| ()).map_err(|e| self.money_error(e, &r.name))
+                }
+                Value::Player(_) => {
+                    let Some(p) = self.player(target) else { return Err(self.t("no_target").to_owned()) };
+                    let n = v.num();
+                    let stack = |v: &Value| match v {
+                        Value::Item(i) if i.id != "air" && i.count > 0 => Some(stack_of(i, i.count.min(99) as u8)),
+                        _ => None,
+                    };
+                    match prop {
+                        Prop::Health => {
+                            let max = p.get_max_health();
+                            let h = n.map_or(max, |n| (n as f32).clamp(0.0, max));
+                            if h <= 0.0 {
+                                p.kill().await;
+                            } else {
+                                p.set_health(h);
+                            }
+                        }
+                        Prop::MaxHealth => p.set_max_health(n.map_or(20.0, |n| (n as f32).clamp(1.0, 1024.0))),
+                        Prop::Food => p.set_food_level(n.map_or(20.0, |n| n.clamp(0.0, 20.0)) as u8).await,
+                        Prop::Saturation => p.set_saturation(n.map_or(5.0, |n| n.clamp(0.0, 20.0)) as f32),
+                        Prop::Level => p.set_experience_level(n.map_or(0.0, |n| n.clamp(0.0, 1_000_000.0)) as i32).await,
+                        Prop::Gamemode => {
+                            let mode = match to_text(v).to_lowercase().as_str() {
+                                "survival" | "0" | "<none>" => GameMode::Survival,
+                                "creative" | "1" => GameMode::Creative,
+                                "adventure" | "2" => GameMode::Adventure,
+                                "spectator" | "3" => GameMode::Spectator,
+                                _ => return Err(cannot()),
+                            };
+                            p.set_gamemode(mode).await;
+                        }
+                        Prop::DisplayName => p.set_display_name(c::color(&if v.is_none() { p.get_name() } else { value::colorize(&to_text(v)) })),
+                        Prop::TabName => p.set_tab_list_name(if v.is_none() { None } else { Some(rich(&(&to_text(v)))) }),
+                        Prop::Flight => {
+                            let on = v.truthy();
+                            p.set_allow_flight(on);
+                            if !on {
+                                p.set_flying(false);
+                            }
+                        }
+                        Prop::WalkSpeed => p.set_walk_speed(n.map_or(0.1, |n| n.clamp(0.0, 1.0)) as f32),
+                        Prop::FlySpeed => p.set_fly_speed(n.map_or(0.05, |n| n.clamp(0.0, 1.0)) as f32),
+                        Prop::Tool => p.set_inventory_item(p.get_selected_slot(), stack(v)).await,
+                        Prop::Helmet => p.get_inventory().set_helmet(stack(v)).await,
+                        Prop::Chestplate => p.get_inventory().set_chestplate(stack(v)).await,
+                        Prop::Leggings => p.get_inventory().set_leggings(stack(v)).await,
+                        Prop::Boots => p.get_inventory().set_boots(stack(v)).await,
+                        Prop::FireTicks => p.as_entity().set_fire_ticks(n.unwrap_or(0.0).clamp(0.0, 72_000.0) as i32),
+                        Prop::Location => {
+                            let to = self.place(v).ok_or_else(|| self.t("no_target").to_owned())?;
+                            self.teleport(&p, &to).await?;
+                        }
+                        _ => return Err(cannot()),
+                    }
+                    Ok(())
+                }
+                _ => Err(self.t("no_target").to_owned()),
+            }
+        })
+    }
+
+    fn check<'a>(&'a mut self, check: Check, args: &'a [Value]) -> HostFuture<'a, bool> {
+        Box::pin(async move {
+            let Some(who) = args.first() else { return false };
+            if check == Check::Banned {
+                return matches!(who, Value::Player(r) if uuid_of(&r.uuid).is_some_and(|id| self.server.get_ban_manager().is_player_banned(id)));
+            }
+            let Some(p) = self.player(who) else { return false };
+            match check {
+                Check::Online => true,
+                Check::HasPerm => {
+                    let node = args.get(1).map(to_text).unwrap_or_default();
+                    // Nodes of scripts are not registered with Pumpkin: a rank or /perm grants them, operators have them all
+                    !node.is_empty() && node.len() <= 100 && (p.has_permission(node.clone()).await || p.get_permission_level() as u8 >= PermissionLevel::Two as u8)
+                }
+                Check::IsOp => p.get_permission_level() as u8 >= PermissionLevel::One as u8,
+                Check::Sneaking => p.as_entity().is_sneaking(),
+                Check::Sprinting => p.as_entity().is_sprinting(),
+                Check::Swimming => p.as_entity().is_swimming(),
+                Check::Burning => p.as_entity().is_on_fire(),
+                Check::OnGround => p.as_entity().is_on_ground(),
+                Check::Flying => p.is_flying(),
+                Check::Alive => p.get_health() > 0.0,
+                Check::HasItem => match args.get(1) {
+                    Some(Value::Item(want)) => {
+                        let mut have = 0u32;
+                        for s in (0u8..41).filter_map(|s| p.get_inventory_item(s)) {
+                            if !empty(&s) && value::norm_id(&s.get_registry_key().await) == want.id {
+                                have += u32::from(s.get_count().await);
+                            }
+                        }
+                        have >= want.count.max(1)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            }
+        })
+    }
+
+    fn fx<'a>(&'a mut self, fx: Fx, a: &'a [Value], flags: u32) -> HostFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let none = Value::None;
+            let arg = |i: usize| a.get(i).unwrap_or(&none);
+            let no_target = || self.t("no_target").to_owned();
+            match fx {
+                Fx::Money => {
+                    let amount = arg(1).num().filter(|n| n.is_finite() && *n >= 0.0).ok_or_else(|| self.t("money_amount").to_owned())?;
+                    for who in arg(0).clone().flat() {
+                        let Value::Player(r) = who else { continue };
+                        basics_money(if flags == 1 { "withdraw" } else { "deposit" }, &r.name, amount).await.map_err(|e| self.money_error(e, &r.name))?;
+                    }
+                }
+                Fx::Teleport => {
+                    let to = self.place(arg(1)).ok_or_else(no_target)?;
+                    for p in self.players_of(arg(0)) {
+                        self.teleport(&p, &to).await?;
+                    }
+                    for e in self.entities_of(arg(0)) {
+                        if let Some(world) = world_of(self.server, &to.world) {
+                            e.teleport((to.x, to.y, to.z), world).await;
+                        }
+                    }
+                }
+                Fx::OpenMenu => {
+                    let rows = arg(0).num().unwrap_or(3.0).clamp(1.0, 6.0) as u32;
+                    let screen = [Screen::Generic9x1, Screen::Generic9x2, Screen::Generic9x3, Screen::Generic9x4, Screen::Generic9x5, Screen::Generic9x6][rows as usize - 1];
+                    let title: String = if arg(1).is_none() { String::new() } else { to_text(arg(1)).chars().take(64).collect() };
+                    for p in self.players_of(arg(2)) {
+                        let gui = Gui::new(screen, rich(&title));
+                        // a menu is for clicking: nothing can be taken out or put in
+                        gui.set_allow_grab_items(false).await;
+                        gui.set_allow_put_items(false).await;
+                        let slots = gui.get_inventory().await;
+                        let key = uuid_text(&p.get_id());
+                        self.closed.remove(&key);
+                        self.menus.insert(key, Menu { title: title.clone(), size: rows * 9, slots, actions: HashMap::new() });
+                        p.open_gui(gui).await;
+                    }
+                }
+                Fx::SetSlot => {
+                    let slot = arg(0).num().filter(|n| (0.0..=53.0).contains(n)).ok_or_else(no_target)? as u32;
+                    let stack = |v: &Value| match v {
+                        Value::Item(i) if i.id != "air" && i.count > 0 => Some(stack_of(i, i.count.min(99) as u8)),
+                        _ => None,
+                    };
+                    for p in self.players_of(arg(1)) {
+                        if flags & 1 == 0 {
+                            if slot < 41 {
+                                p.set_inventory_item(slot as u8, stack(arg(2))).await;
+                            }
+                            continue;
+                        }
+                        let Some(menu) = self.menus.get_mut(&uuid_text(&p.get_id())).filter(|m| slot < m.size) else { return Err(self.t("no_menu").to_owned()) };
+                        menu.slots.set_item(slot, stack(arg(2))).await;
+                        menu.actions.remove(&slot);
+                        if flags & 48 != 0 {
+                            let command = (flags & 32 != 0 && !arg(3).is_none()).then(|| to_text(arg(3)).chars().take(256).collect());
+                            menu.actions.insert(slot, (flags & 16 != 0, command));
+                        }
+                    }
+                }
+                Fx::CloseMenu => {
+                    for p in self.players_of(arg(0)) {
+                        self.close_menu(&p).await;
+                    }
+                }
+                Fx::Drop => {
+                    // the one way Pumpkin 0.2.2 makes an item entity with a stack: the summon command with NBT
+                    let at = self.place(arg(1)).ok_or_else(no_target)?;
+                    let dim = value::world_dimension(&at.world);
+                    for item in arg(0).clone().flat() {
+                        let Value::Item(item) = item else { continue };
+                        if item.id == "air" || !item.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                            continue;
+                        }
+                        let mut left = item.count.min(640);
+                        while left > 0 {
+                            let n = left.min(64);
+                            left -= n;
+                            let line = format!("execute in {dim} run summon minecraft:item {:.2} {:.2} {:.2} {{Item:{{id:\"minecraft:{}\",count:{n}}}}}", at.x, at.y, at.z, item.id);
+                            self.server.execute_command(line, ServerSender::Console).await;
+                        }
+                    }
+                }
+                Fx::Equip => {
+                    for p in self.players_of(arg(0)) {
+                        for item in arg(1).clone().flat() {
+                            let Value::Item(item) = item else { continue };
+                            let stack = Some(stack_of(&item, 1));
+                            let inv = p.get_inventory();
+                            match item.id.rsplit('_').next().unwrap_or_default() {
+                                "helmet" | "cap" | "head" | "skull" | "pumpkin" => inv.set_helmet(stack).await,
+                                "chestplate" | "tunic" | "elytra" => inv.set_chestplate(stack).await,
+                                "leggings" | "pants" => inv.set_leggings(stack).await,
+                                "boots" => inv.set_boots(stack).await,
+                                _ => p.set_inventory_item(p.get_selected_slot(), stack).await,
+                            }
+                        }
+                    }
+                }
+                Fx::Shoot => {
+                    let kind = match to_text(arg(1)).as_str() {
+                        "arrow" => ProjectileType::Arrow,
+                        "snowball" => ProjectileType::Snowball,
+                        "egg" => ProjectileType::Egg,
+                        "ender_pearl" => ProjectileType::EnderPearl,
+                        "splash_potion" => ProjectileType::SplashPotion,
+                        "fireball" => ProjectileType::Fireball,
+                        "small_fireball" => ProjectileType::SmallFireball,
+                        "trident" => ProjectileType::Trident,
+                        _ => ProjectileType::WindCharge,
+                    };
+                    for p in self.players_of(arg(0)) {
+                        p.launch_projectile(kind);
+                    }
+                }
+                Fx::Give => {
+                    let mut left = 0;
+                    for p in self.players_of(arg(1)) {
+                        for item in arg(0).clone().flat() {
+                            if let Value::Item(item) = item {
+                                left += self.give(&p, &item).await;
+                            }
+                        }
+                    }
+                    if left > 0 {
+                        return Err(format!("inventory full: {left} items were not given"));
+                    }
+                }
+                Fx::Take => {
+                    for p in self.players_of(arg(1)) {
+                        for item in arg(0).clone().flat() {
+                            if let Value::Item(item) = item {
+                                self.take(&p, &item, flags == 1).await;
+                            }
+                        }
+                    }
+                }
+                Fx::ClearInventory => {
+                    for p in self.players_of(arg(0)) {
+                        p.get_inventory().clear_all().await;
+                    }
+                }
+                Fx::Kill => {
+                    for p in self.players_of(arg(0)) {
+                        p.kill().await;
+                    }
+                    for e in self.entities_of(arg(0)) {
+                        match e.as_living() {
+                            Some(l) => l.damage(f32::MAX, DamageType::GenericKill).await,
+                            None => e.remove(),
+                        }
+                    }
+                }
+                Fx::Heal => {
+                    let amount = arg(1).num();
+                    for p in self.players_of(arg(0)) {
+                        match (amount, flags) {
+                            (Some(n), 1) => p.damage(n.clamp(0.0, 10_000.0) as f32, DamageType::Generic).await,
+                            (Some(n), _) => p.set_health((p.get_health() + n.max(0.0) as f32).min(p.get_max_health())),
+                            (None, _) => p.set_health(p.get_max_health()),
+                        }
+                    }
+                    for l in self.entities_of(arg(0)).iter().filter_map(Entity::as_living) {
+                        match (amount, flags) {
+                            (Some(n), 1) => l.damage(n.clamp(0.0, 10_000.0) as f32, DamageType::Generic).await,
+                            (Some(n), _) => l.set_health((l.get_health() + n.max(0.0) as f32).min(l.get_max_health())),
+                            (None, _) => l.set_health(l.get_max_health()),
+                        }
+                    }
+                }
+                Fx::Feed => {
+                    let amount = arg(1).num();
+                    for p in self.players_of(arg(0)) {
+                        match amount {
+                            Some(n) => p.set_food_level((f64::from(p.get_food_level()) + n.max(0.0)).min(20.0) as u8).await,
+                            None => {
+                                p.set_food_level(20).await;
+                                p.set_saturation(5.0);
+                            }
+                        }
+                    }
+                }
+                Fx::Kick => {
+                    let reason = if arg(1).is_none() { "Kicked".to_owned() } else { value::colorize(&to_text(arg(1))) };
+                    for p in self.players_of(arg(0)) {
+                        match p.as_java() {
+                            Some(java) => java.kick(JavaKickOptions { reason: c::color(&reason), log_to_console: true, teardown_policy: SocketTeardownPolicy::Graceful }).await,
+                            None => self.server.execute_command(format!("kick {} {}", p.get_name(), c::plain(&reason)), ServerSender::Console).await,
+                        }
+                    }
+                }
+                Fx::Ban | Fx::Unban => {
+                    for who in arg(0).clone().flat() {
+                        let Value::Player(r) = who else { continue };
+                        let Some(id) = uuid_of(&r.uuid) else { return Err(fill(self.t("no_player"), &[("name", r.name.clone())])) };
+                        if fx == Fx::Unban {
+                            self.server.get_ban_manager().unban_player(id);
+                            continue;
+                        }
+                        let reason = (!arg(1).is_none()).then(|| rich(&(&to_text(arg(1)))));
+                        let options = BanPlayerOptions { reason, source: Some("Scripts".into()), expires_at_utc: None, duration_seconds: None, kick_if_online: true, log_to_console: true };
+                        self.server.get_ban_manager().ban_player(r.name.clone(), id, options).await;
+                    }
+                }
+                Fx::Op | Fx::Deop => {
+                    if !self.cfg.allow_console_commands {
+                        return Err(self.t("console_off").to_owned());
+                    }
+                    for who in arg(0).clone().flat() {
+                        let Value::Player(r) = who else { continue };
+                        if r.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') && !r.name.is_empty() {
+                            self.server.execute_command(format!("{} {}", if fx == Fx::Op { "op" } else { "deop" }, r.name), ServerSender::Console).await;
+                        }
+                    }
+                }
+                Fx::ConsoleCmd => {
+                    for line in arg(0).clone().flat() {
+                        self.console_command(&Value::Console, &to_text(&line)).await?;
+                    }
+                }
+                Fx::PlayerCmd => {
+                    for sender in arg(1).clone().flat() {
+                        for line in arg(0).clone().flat() {
+                            self.console_command(&sender, &to_text(&line)).await?;
+                        }
+                    }
+                }
+                Fx::Sound => {
+                    let name = to_text(arg(0));
+                    let Some(id) = sound_id(&name) else { return Err(format!("unknown sound: {}", name.chars().take(60).collect::<String>())) };
+                    let volume = arg(1).num().unwrap_or(1.0).clamp(0.0, 10.0) as f32;
+                    let pitch = arg(2).num().unwrap_or(1.0).clamp(0.0, 2.0) as f32;
+                    if flags & 2 != 0 {
+                        let at = self.place(arg(4)).ok_or_else(no_target)?;
+                        let world = world_of(self.server, &at.world).ok_or_else(no_target)?;
+                        world.play_custom_sound(&id, SoundCategory::Master, (at.x, at.y, at.z), volume, pitch);
+                    } else {
+                        for p in self.players_of(arg(3)) {
+                            p.play_custom_sound(&id, SoundCategory::Master, volume, pitch);
+                        }
+                    }
+                }
+                Fx::Lightning => {
+                    let at = self.place(arg(0)).ok_or_else(no_target)?;
+                    world_of(self.server, &at.world).ok_or_else(no_target)?.strike_lightning((at.x, at.y, at.z), flags & 1 != 0).await;
+                }
+                Fx::Explosion => {
+                    let at = self.place(arg(1)).ok_or_else(no_target)?;
+                    let power = arg(0).num().unwrap_or(0.0).clamp(0.0, 16.0) as f32;
+                    let how = if flags & 1 != 0 { ExplosionInteraction::None } else { ExplosionInteraction::Tnt };
+                    world_of(self.server, &at.world).ok_or_else(no_target)?.create_explosion((at.x, at.y, at.z), power, flags & 2 != 0, how).await;
+                }
+                Fx::Potion | Fx::Unpotion => {
+                    let name = to_text(arg(0));
+                    let id = parse::potion_id(&name).map(str::to_owned).unwrap_or_else(|| value::norm_id(&name));
+                    let Some(effect) = tables::status_effect(&id) else { return Err(fill(self.t("bad_potion"), &[("name", name)])) };
+                    if fx == Fx::Unpotion {
+                        self.players_of(arg(1)).iter().for_each(|p| p.remove_effect(effect));
+                    } else {
+                        let tier = arg(1).num().unwrap_or(1.0).clamp(1.0, 255.0) as u8;
+                        let secs = arg(3).num().unwrap_or(15.0).clamp(0.05, 1_000_000.0);
+                        let instance = StatusEffectInstance { effect_type: effect, duration: (secs * 20.0) as u32, amplifier: tier - 1, ambient: false, show_particles: true, show_icon: true };
+                        for p in self.players_of(arg(2)) {
+                            p.add_effect(instance).await;
+                        }
+                    }
+                }
+                Fx::Spawn => {
+                    let name = to_text(arg(0));
+                    let Some(kind) = tables::entity_type(&name) else { return Err(fill(self.t("bad_entity"), &[("name", name)])) };
+                    let at = self.place(arg(1)).ok_or_else(no_target)?;
+                    let world = world_of(self.server, &at.world).ok_or_else(no_target)?;
+                    for _ in 0..arg(2).num().unwrap_or(1.0).clamp(1.0, 50.0) as u32 {
+                        world.spawn_entity(kind, (at.x, at.y, at.z)).await;
+                    }
+                }
+                Fx::Push => {
+                    let speed = arg(1).num().unwrap_or(1.0).clamp(-10.0, 10.0);
+                    for p in self.players_of(arg(0)) {
+                        let yaw = f64::from(p.get_yaw()).to_radians();
+                        let v = match flags {
+                            1 => (0.0, speed, 0.0),
+                            2 => (0.0, -speed, 0.0),
+                            3 => (0.0, 0.0, -speed),
+                            4 => (0.0, 0.0, speed),
+                            5 => (speed, 0.0, 0.0),
+                            6 => (-speed, 0.0, 0.0),
+                            7 => (-yaw.sin() * speed, 0.0, yaw.cos() * speed),
+                            _ => (yaw.sin() * speed, 0.0, -yaw.cos() * speed),
+                        };
+                        p.set_velocity(v);
+                    }
+                }
+                Fx::Ignite => {
+                    let ticks = (arg(1).num().unwrap_or(8.0).clamp(0.0, 3600.0) * 20.0) as i32;
+                    self.players_of(arg(0)).iter().for_each(|p| p.as_entity().set_fire_ticks(ticks));
+                    self.entities_of(arg(0)).iter().for_each(|e| e.set_fire_ticks(ticks));
+                }
+                Fx::Extinguish => self.players_of(arg(0)).iter().for_each(|p| p.as_entity().set_fire_ticks(0)),
+                Fx::Log => {
+                    let line: String = c::plain(&to_text(arg(0))).chars().filter(|c| !c.is_control()).take(1000).collect();
+                    if arg(1).is_none() {
+                        c::log_info(&line);
+                        return Ok(());
+                    }
+                    let name = to_text(arg(1));
+                    let Some(rel) = cfg::log_file(&name) else { return Err(fill(self.t("bad_file"), &[("name", name.chars().take(60).collect())])) };
+                    // a script in a loop must not fill the disk
+                    if *self.log_bytes > 64 * 1024 * 1024 {
+                        return Err("log files written this session exceed 64 MB; logging to files is paused until a restart".into());
+                    }
+                    let path = c::data_path(&rel);
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let stamp = value::fmt_date(now() + self.date_offset(), value::DATE_FORMAT);
+                    let text = format!("[{stamp}] {line}\n");
+                    *self.log_bytes += text.len() as u64;
+                    use std::io::Write;
+                    let done = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(text.as_bytes()));
+                    done.map_err(|e| format!("cannot write {rel}: {e}"))?;
+                }
+                Fx::Title => {
+                    let ticks = |i: usize, default: i32| arg(i).num().map_or(default, |s| (s * 20.0).clamp(0.0, 72_000.0) as i32);
+                    for p in self.players_of(arg(2)) {
+                        p.send_title_animation(ticks(4, 10), ticks(3, 70), ticks(5, 20));
+                        if !arg(1).is_none() {
+                            p.show_subtitle(rich(&(&to_text(arg(1)))));
+                        }
+                        p.show_title(rich(&(&to_text(arg(0)))));
+                    }
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn send(&mut self, to: &Value, text: &str, kind: SendKind) {
@@ -1231,15 +1276,24 @@ fn active(kind: EventKind) -> bool {
     ACTIVE.load(Ordering::Relaxed) & (1 << kind as u64) != 0
 }
 
-/// Runs `f` with the engine and the server behind it.
-fn with<R>(st: &mut State, server: &Server, f: impl FnOnce(&mut Engine, &mut W) -> R) -> R {
+/// The engine and the server behind it.
+fn split<'a>(st: &'a mut State, server: &'a Server) -> (&'a mut Engine, W<'a>) {
     let State { cfg, eng, seen, labels, rng, ticks, tp_guard, tp_queue, log_bytes, money_noticed, menus, closed, .. } = st;
-    let mut w = W { server, cfg, rng, labels, seen, tick: *ticks, tp_guard, tp_queue, log_bytes, money_noticed, menus, closed };
-    f(eng, &mut w)
+    (eng, W { server, cfg, rng, labels, seen, tick: *ticks, tp_guard, tp_queue, log_bytes, money_noticed, menus, closed })
+}
+
+/// Runs `body` with the engine (`eng`) and the server behind it (`w`).
+macro_rules! with {
+    ($st:expr, $server:expr, |$eng:pat_param, $w:ident| $body:expr) => {{
+        let (eng, mut w) = split($st, $server);
+        let $eng = eng;
+        let $w = &mut w;
+        $body
+    }};
 }
 
 /// Work that could not run while the engine was busy runs now, after it (it can no longer cancel anything).
-fn drain(st: &mut State, server: &Server) {
+async fn drain(st: &mut State, server: &Server) {
     for _ in 0..64 {
         let next = {
             let mut q = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1248,11 +1302,11 @@ fn drain(st: &mut State, server: &Server) {
         let Some(next) = next else { break };
         match next {
             Pending::Event(kind, ctx) => {
-                let ctx = with(st, server, |eng, w| eng.fire(w, kind, ctx));
+                let ctx = with!(st, server, |eng, w| eng.fire(w, kind, ctx).await);
                 after_event(server, kind, &ctx);
             }
             Pending::Command(label, sender, args) => {
-                with(st, server, |eng, w| eng.run_command(w, &label, sender, &args));
+                with!(st, server, |eng, w| eng.run_command(w, &label, sender, &args).await);
             }
         }
     }
@@ -1275,15 +1329,15 @@ fn after_event(server: &Server, kind: EventKind, ctx: &Ctx) {
 }
 
 /// Fires an event now, or queues it when the engine is busy. `None` = it could not run now.
-fn fire(server: &Server, kind: EventKind, ctx: Ctx) -> Option<Ctx> {
-    let Some(mut guard) = try_lock() else {
+async fn fire(server: &Server, kind: EventKind, ctx: Ctx) -> Option<Ctx> {
+    let Some(mut st) = take() else {
         pend(Pending::Event(kind, ctx));
         return None;
     };
-    let st = guard.as_mut()?;
-    let ctx = with(st, server, |eng, w| eng.fire(w, kind, ctx));
+    let st = &mut *st;
+    let ctx = with!(st, server, |eng, w| eng.fire(w, kind, ctx).await);
     after_event(server, kind, &ctx);
-    drain(st, server);
+    drain(st, server).await;
     Some(ctx)
 }
 
@@ -1334,18 +1388,18 @@ fn script_files() -> Vec<(String, String, bool)> {
     out
 }
 
-fn register_command(ctx: &Context, name: &str, aliases: &[String]) {
+async fn register_command(ctx: &Context, name: &str, aliases: &[String]) {
     let mut names = vec![name.to_owned()];
     names.extend(aliases.iter().cloned());
     let handler = || ScriptCmd { name: name.to_owned() };
     let cmd = Command::new(&names, "Scripts command").execute(handler()).then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(handler()));
-    ctx.register_command(cmd, &format!("{NS}:script"));
+    ctx.register_command(cmd, format!("{NS}:script")).await;
 }
 
 /// Tells Pumpkin about script commands it does not know yet. Returns the new labels.
-fn register_new(st: &mut State) -> Vec<String> {
-    let guard = CONTEXT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(ctx) = guard.as_ref() else { return Vec::new() };
+async fn register_new(st: &mut State) -> Vec<String> {
+    // out of the mutex while Pumpkin registers: no guard is held across a wait
+    let Some(ctx) = CONTEXT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { return Vec::new() };
     let mut fresh = Vec::new();
     let mut names: Vec<String> = st.eng.command_labels();
     names.sort();
@@ -1355,11 +1409,12 @@ fn register_new(st: &mut State) -> Vec<String> {
             continue;
         }
         let aliases: Vec<String> = def.aliases.iter().filter(|a| !st.registered.contains(*a)).cloned().collect();
-        register_command(ctx, &def.name, &aliases);
+        register_command(&ctx, &def.name, &aliases).await;
         st.registered.insert(def.name.clone());
         st.registered.extend(aliases);
         fresh.push(def.name.clone());
     }
+    *CONTEXT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ctx);
     fresh
 }
 
@@ -1389,13 +1444,13 @@ fn load_file(st: &mut State, file: &str, name: &str, registry: &Registry) -> (Ve
 }
 
 /// (Re)loads every enabled script. Scripts whose file is gone or disabled are unloaded first.
-fn load_all(st: &mut State, server: Option<&Server>) -> (Vec<String>, usize, usize) {
+async fn load_all(st: &mut State, server: Option<&Server>) -> (Vec<String>, usize, usize) {
     let files = script_files();
     let registry = Registry::default();
     let keep: HashSet<&String> = files.iter().filter(|f| f.2).map(|f| &f.1).collect();
     let gone: Vec<String> = st.eng.scripts.keys().filter(|k| !keep.contains(k)).cloned().collect();
     for name in gone {
-        unload(st, server, &name);
+        unload(st, server, &name).await;
     }
     // functions of every file are known before the first one is parsed
     st.eng.extra_functions.clear();
@@ -1412,7 +1467,7 @@ fn load_all(st: &mut State, server: Option<&Server>) -> (Vec<String>, usize, usi
             continue;
         }
         if let Some(server) = server {
-            with(st, server, |eng, w| eng.fire_script(w, name, EventKind::Unload));
+            with!(st, server, |eng, w| eng.fire_script(w, name, EventKind::Unload).await);
         }
         let (mut l, e) = load_file(st, file, name, &registry);
         // one summary line per clean file is noise on a reload of everything
@@ -1423,7 +1478,7 @@ fn load_all(st: &mut State, server: Option<&Server>) -> (Vec<String>, usize, usi
         errors += e;
         count += 1;
         if let Some(server) = server {
-            with(st, server, |eng, w| eng.fire_script(w, name, EventKind::Load));
+            with!(st, server, |eng, w| eng.fire_script(w, name, EventKind::Load).await);
         }
     }
     st.eng.extra_functions.clear();
@@ -1431,10 +1486,10 @@ fn load_all(st: &mut State, server: Option<&Server>) -> (Vec<String>, usize, usi
     (lines, errors, count)
 }
 
-fn unload(st: &mut State, server: Option<&Server>, name: &str) {
+async fn unload(st: &mut State, server: Option<&Server>, name: &str) {
     match server {
         Some(server) => {
-            with(st, server, |eng, w| eng.unload(w, name));
+            with!(st, server, |eng, w| eng.unload(w, name).await);
         }
         None => {
             st.eng.scripts.remove(name);
@@ -1456,28 +1511,28 @@ fn save(st: &mut State, force: bool) {
 
 // ---- tick ------------------------------------------------------------------------------------
 
-fn on_tick(server: Server) {
-    let Some(mut guard) = try_lock() else { return };
-    let Some(st) = guard.as_mut() else { return };
+async fn on_tick(server: Server) {
+    let Some(mut st) = take() else { return };
+    let st = &mut *st;
     st.ticks += 1;
     if !st.loaded_fired {
         // `on load` runs here: the worlds do not exist yet while the plugin is being loaded
         st.loaded_fired = true;
         let names: Vec<String> = st.eng.scripts.keys().cloned().collect();
         for name in names {
-            with(st, &server, |eng, w| eng.fire_script(w, &name, EventKind::Load));
+            with!(st, &server, |eng, w| eng.fire_script(w, &name, EventKind::Load).await);
         }
     }
-    with(st, &server, |eng, w| eng.tick(w));
+    with!(st, &server, |eng, w| eng.tick(w).await);
     // teleports that waited for the client to confirm an earlier one
     if st.tp_queue.iter().any(|(due, ..)| *due <= st.ticks) {
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut st.tp_queue).into_iter().partition(|(due, ..)| *due <= st.ticks);
         st.tp_queue = later;
         for (_, who, to) in due {
             st.tp_guard.remove(&who.uuid);
-            with(st, &server, |_, w| {
+            with!(st, &server, |_, w| {
                 if let Some(p) = w.player(&Value::Player(who.clone())) {
-                    let _ = w.teleport(&p, &to);
+                    let _ = w.teleport(&p, &to).await;
                 }
             });
         }
@@ -1491,7 +1546,7 @@ fn on_tick(server: Server) {
             }
             for kind in [EventKind::FirstJoin, EventKind::Join] {
                 if active(kind) && (first || kind == EventKind::Join) {
-                    let ctx = with(st, &server, |eng, w| eng.fire(w, kind, player_ctx(&p)));
+                    let ctx = with!(st, &server, |eng, w| eng.fire(w, kind, player_ctx(&p)).await);
                     after_event(&server, kind, &ctx);
                 }
             }
@@ -1503,7 +1558,7 @@ fn on_tick(server: Server) {
         for id in late {
             if let Some(hit) = st.hits.remove(&id) {
                 let ctx = damage_ctx(&server, &hit, Value::None);
-                with(st, &server, |eng, w| eng.fire(w, EventKind::Damage, ctx));
+                with!(st, &server, |eng, w| eng.fire(w, EventKind::Damage, ctx).await);
             }
         }
     }
@@ -1514,7 +1569,7 @@ fn on_tick(server: Server) {
                 let (key, level) = (uuid_text(&p.get_id()), p.get_experience_level());
                 if st.levels.insert(key, level).is_some_and(|old| old != level) && !hidden(&p) {
                     let ctx = player_ctx(&p).with("level", Value::Num(f64::from(level)));
-                    with(st, &server, |eng, w| eng.fire(w, EventKind::LevelChange, ctx));
+                    with!(st, &server, |eng, w| eng.fire(w, EventKind::LevelChange, ctx).await);
                 }
             }
         }
@@ -1525,16 +1580,28 @@ fn on_tick(server: Server) {
             st.tp_guard.retain(|_, t| st.ticks.saturating_sub(*t) < 100);
         }
     }
-    drain(st, &server);
+    drain(st, &server).await;
 }
 
 // ---- events ----------------------------------------------------------------------------------
 
-type Data<E> = <E as FromIntoEvent>::Data;
+/// The handlers below take the event record and give it back (`run`); this writes it back.
+macro_rules! sync_handler {
+    ($handler:ident, $event:ty) => {
+        impl EventHandler<$event> for $handler {
+            async fn handle(&self, server: Server, ev: EventRef<'_, $event>) {
+                let Ok(e) = ev.get() else { return };
+                let e = self.run(server, e).await;
+                let _ = ev.set(e);
+            }
+        }
+    };
+}
 
 struct OnJoin;
-impl EventHandler<PlayerJoinEvent> for OnJoin {
-    fn handle(&self, server: Server, e: Data<PlayerJoinEvent>) -> Data<PlayerJoinEvent> {
+sync_handler!(OnJoin, PlayerJoinEvent);
+impl OnJoin {
+    async fn run(&self, server: Server, e: PlayerJoinEvent) -> PlayerJoinEvent {
         let who = pref(&e.player);
         let first = match try_lock().as_mut().and_then(|g| g.as_mut()) {
             Some(st) => {
@@ -1560,20 +1627,21 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
             return e;
         }
         if first && active(EventKind::FirstJoin) {
-            fire(&server, EventKind::FirstJoin, player_ctx(&e.player));
+            fire(&server, EventKind::FirstJoin, player_ctx(&e.player)).await;
         }
         if active(EventKind::Join) {
-            fire(&server, EventKind::Join, player_ctx(&e.player));
+            fire(&server, EventKind::Join, player_ctx(&e.player)).await;
         }
         e
     }
 }
 
 struct OnLeave;
-impl EventHandler<PlayerLeaveEvent> for OnLeave {
-    fn handle(&self, server: Server, e: Data<PlayerLeaveEvent>) -> Data<PlayerLeaveEvent> {
+sync_handler!(OnLeave, PlayerLeaveEvent);
+impl OnLeave {
+    async fn run(&self, server: Server, e: PlayerLeaveEvent) -> PlayerLeaveEvent {
         if active(EventKind::Quit) {
-            fire(&server, EventKind::Quit, player_ctx(&e.player));
+            fire(&server, EventKind::Quit, player_ctx(&e.player)).await;
         }
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             let key = uuid_text(&e.player.get_id());
@@ -1588,13 +1656,14 @@ impl EventHandler<PlayerLeaveEvent> for OnLeave {
 }
 
 struct OnChat;
-impl EventHandler<PlayerChatEvent> for OnChat {
-    fn handle(&self, server: Server, mut e: Data<PlayerChatEvent>) -> Data<PlayerChatEvent> {
+sync_handler!(OnChat, PlayerChatEvent);
+impl OnChat {
+    async fn run(&self, server: Server, mut e: PlayerChatEvent) -> PlayerChatEvent {
         if e.cancelled || !active(EventKind::Chat) || hidden(&e.player) {
             return e;
         }
         let ctx = player_ctx(&e.player).with("message", Value::Text(e.message.clone()));
-        if let Some(ctx) = fire(&server, EventKind::Chat, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::Chat, ctx).await {
             e.cancelled |= ctx.cancelled;
             if let Some(Value::Text(new)) = ctx.vals.get("message") {
                 if *new != e.message {
@@ -1629,59 +1698,62 @@ fn command_ctx(base: Ctx, label: &str, rest: &str) -> Ctx {
 }
 
 struct OnCommand;
-impl EventHandler<PlayerCommandSendEvent> for OnCommand {
-    fn handle(&self, server: Server, mut e: Data<PlayerCommandSendEvent>) -> Data<PlayerCommandSendEvent> {
+sync_handler!(OnCommand, PlayerCommandPreprocessEvent);
+impl OnCommand {
+    async fn run(&self, server: Server, mut e: PlayerCommandPreprocessEvent) -> PlayerCommandPreprocessEvent {
         if e.cancelled || hidden(&e.player) {
             return e;
         }
         let Some((label, rest)) = split_command(&e.command) else { return e };
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
+        let Some(mut st) = take() else { return e };
+        let st = &mut *st;
         let sender = pval(&e.player);
         if active(EventKind::Command) {
             let ctx = command_ctx(player_ctx(&e.player).with("sender", sender.clone()), &label, &rest);
-            if with(st, &server, |eng, w| eng.fire(w, EventKind::Command, ctx)).cancelled {
+            if with!(st, &server, |eng, w| eng.fire(w, EventKind::Command, ctx).await).cancelled {
                 e.cancelled = true;
             }
         }
         // A script command wins over a command of the same name from the game or another plugin
         if !e.cancelled && st.labels.contains(&label) {
             e.cancelled = true;
-            with(st, &server, |eng, w| eng.run_command(w, &label, sender, &rest));
+            with!(st, &server, |eng, w| eng.run_command(w, &label, sender, &rest).await);
         }
-        drain(st, &server);
+        drain(st, &server).await;
         e
     }
 }
 
 struct OnConsoleCommand;
-impl EventHandler<ServerCommandEvent> for OnConsoleCommand {
-    fn handle(&self, server: Server, mut e: Data<ServerCommandEvent>) -> Data<ServerCommandEvent> {
+sync_handler!(OnConsoleCommand, ServerCommandEvent);
+impl OnConsoleCommand {
+    async fn run(&self, server: Server, mut e: ServerCommandEvent) -> ServerCommandEvent {
         if e.cancelled {
             return e;
         }
         let Some((label, rest)) = split_command(&e.command) else { return e };
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
+        let Some(mut st) = take() else { return e };
+        let st = &mut *st;
         if active(EventKind::Command) {
             let ctx = command_ctx(Ctx::default().with("sender", Value::Console), &label, &rest);
-            if with(st, &server, |eng, w| eng.fire(w, EventKind::Command, ctx)).cancelled {
+            if with!(st, &server, |eng, w| eng.fire(w, EventKind::Command, ctx).await).cancelled {
                 e.cancelled = true;
             }
         }
         // Commands Pumpkin could not be told about still work from the console
         if !e.cancelled && st.labels.contains(&label) && !st.registered.contains(&label) {
             e.cancelled = true;
-            with(st, &server, |eng, w| eng.run_command(w, &label, Value::Console, &rest));
+            with!(st, &server, |eng, w| eng.run_command(w, &label, Value::Console, &rest).await);
         }
-        drain(st, &server);
+        drain(st, &server).await;
         e
     }
 }
 
 struct OnDeath;
-impl EventHandler<PlayerDeathEvent> for OnDeath {
-    fn handle(&self, server: Server, mut e: Data<PlayerDeathEvent>) -> Data<PlayerDeathEvent> {
+sync_handler!(OnDeath, PlayerDeathEvent);
+impl OnDeath {
+    async fn run(&self, server: Server, mut e: PlayerDeathEvent) -> PlayerDeathEvent {
         if e.cancelled || !active(EventKind::Death) {
             return e;
         }
@@ -1696,7 +1768,7 @@ impl EventHandler<PlayerDeathEvent> for OnDeath {
             .with("filter", Value::text("player"))
             .with("attacker", attacker)
             .with("death message", Value::Text(before.clone()));
-        if let Some(ctx) = fire(&server, EventKind::Death, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::Death, ctx).await {
             e.cancelled |= ctx.cancelled;
             if let Some(Value::Text(new)) = ctx.vals.get("death message") {
                 if *new != before {
@@ -1709,21 +1781,23 @@ impl EventHandler<PlayerDeathEvent> for OnDeath {
 }
 
 struct OnRespawn;
-impl EventHandler<PlayerRespawnEvent> for OnRespawn {
-    fn handle(&self, server: Server, e: Data<PlayerRespawnEvent>) -> Data<PlayerRespawnEvent> {
+sync_handler!(OnRespawn, PlayerRespawnEvent);
+impl OnRespawn {
+    async fn run(&self, server: Server, e: PlayerRespawnEvent) -> PlayerRespawnEvent {
         if active(EventKind::Respawn) {
             let (x, y, z) = e.position;
             let world = value::world_name(&e.respawned_world.get_dimension());
             let ctx = Ctx::default().with("player", pval(&e.player)).with("world", Value::World(world.clone())).with("location", Value::Loc(Loc { x, y, z, world, yaw: e.yaw, pitch: e.pitch }));
-            fire(&server, EventKind::Respawn, ctx);
+            fire(&server, EventKind::Respawn, ctx).await;
         }
         e
     }
 }
 
 struct OnBreak;
-impl EventHandler<BlockBreakEvent> for OnBreak {
-    fn handle(&self, server: Server, mut e: Data<BlockBreakEvent>) -> Data<BlockBreakEvent> {
+sync_handler!(OnBreak, BlockBreakEvent);
+impl OnBreak {
+    async fn run(&self, server: Server, mut e: BlockBreakEvent) -> BlockBreakEvent {
         if e.cancelled || !active(EventKind::Break) {
             return e;
         }
@@ -1732,7 +1806,7 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
             return e;
         }
         let ctx = block_ctx(p, &e.block, &e.block_pos).with("tool", held(p).map_or(Value::None, Value::Item));
-        if let Some(ctx) = fire(&server, EventKind::Break, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::Break, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -1740,13 +1814,14 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
 }
 
 struct OnPlace;
-impl EventHandler<BlockPlaceEvent> for OnPlace {
-    fn handle(&self, server: Server, mut e: Data<BlockPlaceEvent>) -> Data<BlockPlaceEvent> {
+sync_handler!(OnPlace, BlockPlaceEvent);
+impl OnPlace {
+    async fn run(&self, server: Server, mut e: BlockPlaceEvent) -> BlockPlaceEvent {
         if e.cancelled || !active(EventKind::Place) || hidden(&e.player) {
             return e;
         }
         let ctx = block_ctx(&e.player, &e.block_placed, &e.block_pos).with("tool", held(&e.player).map_or(Value::None, Value::Item));
-        if let Some(ctx) = fire(&server, EventKind::Place, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::Place, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -1754,8 +1829,9 @@ impl EventHandler<BlockPlaceEvent> for OnPlace {
 }
 
 struct OnInteract;
-impl EventHandler<PlayerInteractEvent> for OnInteract {
-    fn handle(&self, server: Server, mut e: Data<PlayerInteractEvent>) -> Data<PlayerInteractEvent> {
+sync_handler!(OnInteract, PlayerInteractEvent);
+impl OnInteract {
+    async fn run(&self, server: Server, mut e: PlayerInteractEvent) -> PlayerInteractEvent {
         if e.cancelled || !active(EventKind::Click) || hidden(&e.player) {
             return e;
         }
@@ -1769,7 +1845,7 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
             None => player_ctx(&e.player).with("block type", Value::Item(Item::new("air", 1))),
         };
         let ctx = base.with("filter", Value::text(side)).with("tool", tool.clone()).with("item", tool);
-        if let Some(ctx) = fire(&server, EventKind::Click, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::Click, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -1818,8 +1894,9 @@ fn victim_of(server: &Server, entity_id: i32, entities: bool) -> Option<(Value, 
 }
 
 struct OnDamage;
-impl EventHandler<EntityDamageEvent> for OnDamage {
-    fn handle(&self, server: Server, mut e: Data<EntityDamageEvent>) -> Data<EntityDamageEvent> {
+sync_handler!(OnDamage, EntityDamageEvent);
+impl OnDamage {
+    async fn run(&self, server: Server, mut e: EntityDamageEvent) -> EntityDamageEvent {
         if e.cancelled || !active(EventKind::Damage) {
             return e;
         }
@@ -1834,7 +1911,7 @@ impl EventHandler<EntityDamageEvent> for OnDamage {
             }
             return e;
         }
-        if let Some(ctx) = fire(&server, EventKind::Damage, damage_ctx(&server, &hit, Value::None)) {
+        if let Some(ctx) = fire(&server, EventKind::Damage, damage_ctx(&server, &hit, Value::None)).await {
             e.cancelled |= ctx.cancelled;
             if let Some(n) = ctx.vals.get("damage").and_then(Value::num) {
                 e.damage = (n as f32).max(0.0);
@@ -1845,13 +1922,14 @@ impl EventHandler<EntityDamageEvent> for OnDamage {
 }
 
 struct OnDamageBy;
-impl EventHandler<EntityDamageByEntityEvent> for OnDamageBy {
-    fn handle(&self, server: Server, mut e: Data<EntityDamageByEntityEvent>) -> Data<EntityDamageByEntityEvent> {
+sync_handler!(OnDamageBy, EntityDamageByEntityEvent);
+impl OnDamageBy {
+    async fn run(&self, server: Server, mut e: EntityDamageByEntityEvent) -> EntityDamageByEntityEvent {
         if e.cancelled || !(active(EventKind::Damage) || active(EventKind::Death)) {
             return e;
         }
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
+        let Some(mut st) = take() else { return e };
+        let st = &mut *st;
         let pending = st.hits.remove(&e.entity_id);
         if pending.is_none() && !active(EventKind::Death) {
             return e;
@@ -1863,32 +1941,33 @@ impl EventHandler<EntityDamageByEntityEvent> for OnDamageBy {
         // without a pending hit the trigger already ran from the first event of this hit
         if let Some(mut hit) = pending {
             hit.damage = e.damage;
-            let ctx = with(st, &server, |eng, w| eng.fire(w, EventKind::Damage, damage_ctx(&server, &hit, attacker)));
+            let ctx = with!(st, &server, |eng, w| eng.fire(w, EventKind::Damage, damage_ctx(&server, &hit, attacker)).await);
             e.cancelled |= ctx.cancelled;
             if let Some(n) = ctx.vals.get("damage").and_then(Value::num) {
                 e.damage = (n as f32).max(0.0);
             }
-            drain(st, &server);
+            drain(st, &server).await;
         }
         e
     }
 }
 
 struct OnEntityDeath;
-impl EventHandler<EntityDeathEvent> for OnEntityDeath {
-    fn handle(&self, server: Server, e: Data<EntityDeathEvent>) -> Data<EntityDeathEvent> {
+sync_handler!(OnEntityDeath, EntityDeathEvent);
+impl OnEntityDeath {
+    async fn run(&self, server: Server, e: EntityDeathEvent) -> EntityDeathEvent {
         // players die through `PlayerDeathEvent`
         if !active(EventKind::Death) || ENTITIES.load(Ordering::Relaxed) & 2 == 0 || player_by_entity(&server, e.entity_id).is_some() {
             return e;
         }
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
+        let Some(mut st) = take() else { return e };
+        let st = &mut *st;
         let Some((victim, kind)) = victim_of(&server, e.entity_id, true) else { return e };
         let attacker = st.last_hit.remove(&e.entity_id).map_or(Value::None, |(a, _)| a);
         let hit = Hit { tick: 0, victim, kind, damage: 0.0, cause: String::new() };
         let ctx = damage_ctx(&server, &hit, attacker);
-        with(st, &server, |eng, w| eng.fire(w, EventKind::Death, ctx));
-        drain(st, &server);
+        with!(st, &server, |eng, w| eng.fire(w, EventKind::Death, ctx).await);
+        drain(st, &server).await;
         e
     }
 }
@@ -1910,13 +1989,14 @@ fn click_name(kind: &ClickType) -> &'static str {
 }
 
 struct OnInvClick;
-impl EventHandler<InventoryClickEvent> for OnInvClick {
-    fn handle(&self, server: Server, mut e: Data<InventoryClickEvent>) -> Data<InventoryClickEvent> {
+sync_handler!(OnInvClick, InventoryClickEvent);
+impl OnInvClick {
+    async fn run(&self, server: Server, mut e: InventoryClickEvent) -> InventoryClickEvent {
         if hidden(&e.player) {
             return e;
         }
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
+        let Some(mut st) = take() else { return e };
+        let st = &mut *st;
         let key = uuid_text(&e.player.get_id());
         let (title, action) = match st.menus.get(&key) {
             Some(menu) => {
@@ -1935,30 +2015,31 @@ impl EventHandler<InventoryClickEvent> for OnInvClick {
                 .with("item", item)
                 .with("inventory", Value::Text(title))
                 .with("click type", Value::text(click_name(&e.click_type)));
-            e.cancelled |= with(st, &server, |eng, w| eng.fire(w, EventKind::InvClick, ctx)).cancelled;
+            e.cancelled |= with!(st, &server, |eng, w| eng.fire(w, EventKind::InvClick, ctx).await).cancelled;
         }
         if let Some((close, command)) = action {
             let who = pval(&e.player);
-            with(st, &server, |_, w| {
+            with!(st, &server, |_, w| {
                 if close {
-                    w.close_menu(&e.player);
+                    w.close_menu(&e.player).await;
                 }
                 if let Some(command) = command {
-                    let _ = w.console_command(&who, &command);
+                    let _ = w.console_command(&who, &command).await;
                 }
             });
         }
-        drain(st, &server);
+        drain(st, &server).await;
         e
     }
 }
 
 struct OnInvClose;
-impl EventHandler<InventoryCloseEvent> for OnInvClose {
-    fn handle(&self, server: Server, e: Data<InventoryCloseEvent>) -> Data<InventoryCloseEvent> {
+sync_handler!(OnInvClose, InventoryCloseEvent);
+impl OnInvClose {
+    async fn run(&self, server: Server, e: InventoryCloseEvent) -> InventoryCloseEvent {
         // busy = one of our own effects is replacing the window: that effect looks after the menu
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
+        let Some(mut st) = take() else { return e };
+        let st = &mut *st;
         let key = uuid_text(&e.player.get_id());
         // the script closed this one already and its trigger ran then
         if st.closed.remove(&key) && !st.menus.contains_key(&key) {
@@ -1967,22 +2048,23 @@ impl EventHandler<InventoryCloseEvent> for OnInvClose {
         let title = st.menus.remove(&key).map(|m| m.title).unwrap_or_default();
         if active(EventKind::InvClose) && !hidden(&e.player) {
             let ctx = player_ctx(&e.player).with("inventory", Value::Text(title));
-            with(st, &server, |eng, w| eng.fire(w, EventKind::InvClose, ctx));
-            drain(st, &server);
+            with!(st, &server, |eng, w| eng.fire(w, EventKind::InvClose, ctx).await);
+            drain(st, &server).await;
         }
         e
     }
 }
 
 struct OnHeld;
-impl EventHandler<PlayerItemHeldEvent> for OnHeld {
-    fn handle(&self, server: Server, mut e: Data<PlayerItemHeldEvent>) -> Data<PlayerItemHeldEvent> {
+sync_handler!(OnHeld, PlayerItemHeldEvent);
+impl OnHeld {
+    async fn run(&self, server: Server, mut e: PlayerItemHeldEvent) -> PlayerItemHeldEvent {
         if e.cancelled || !active(EventKind::ToolChange) || hidden(&e.player) {
             return e;
         }
         let item = e.player.get_inventory_item(e.new_slot).filter(|s| !empty(s)).map_or(Value::None, |s| Value::Item(item_of(&s)));
         let ctx = player_ctx(&e.player).with("slot", Value::Num(f64::from(e.new_slot))).with("item", item);
-        if let Some(ctx) = fire(&server, EventKind::ToolChange, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::ToolChange, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -1990,13 +2072,14 @@ impl EventHandler<PlayerItemHeldEvent> for OnHeld {
 }
 
 struct OnDrop;
-impl EventHandler<PlayerDropItemEvent> for OnDrop {
-    fn handle(&self, server: Server, mut e: Data<PlayerDropItemEvent>) -> Data<PlayerDropItemEvent> {
+sync_handler!(OnDrop, PlayerDropItemEvent);
+impl OnDrop {
+    async fn run(&self, server: Server, mut e: PlayerDropItemEvent) -> PlayerDropItemEvent {
         if e.cancelled || !active(EventKind::Drop) || hidden(&e.player) {
             return e;
         }
         let ctx = player_ctx(&e.player).with("item", Value::Item(Item::new(&e.item_name, u32::from(e.count))));
-        if let Some(ctx) = fire(&server, EventKind::Drop, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::Drop, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -2004,8 +2087,9 @@ impl EventHandler<PlayerDropItemEvent> for OnDrop {
 }
 
 struct OnPickup;
-impl EventHandler<EntityPickupItemEvent> for OnPickup {
-    fn handle(&self, server: Server, mut e: Data<EntityPickupItemEvent>) -> Data<EntityPickupItemEvent> {
+sync_handler!(OnPickup, EntityPickupItemEvent);
+impl OnPickup {
+    async fn run(&self, server: Server, mut e: EntityPickupItemEvent) -> EntityPickupItemEvent {
         if e.cancelled || !active(EventKind::Pickup) {
             return e;
         }
@@ -2015,7 +2099,7 @@ impl EventHandler<EntityPickupItemEvent> for OnPickup {
         }
         // Pumpkin 0.2.2 passes the entity type here, not the item: scripts get the amount only
         let ctx = player_ctx(&p).with("amount", Value::Num(f64::from(e.count)));
-        if let Some(ctx) = fire(&server, EventKind::Pickup, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::Pickup, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -2023,13 +2107,14 @@ impl EventHandler<EntityPickupItemEvent> for OnPickup {
 }
 
 struct OnConsume;
-impl EventHandler<PlayerItemConsumeEvent> for OnConsume {
-    fn handle(&self, server: Server, mut e: Data<PlayerItemConsumeEvent>) -> Data<PlayerItemConsumeEvent> {
+sync_handler!(OnConsume, PlayerItemConsumeEvent);
+impl OnConsume {
+    async fn run(&self, server: Server, mut e: PlayerItemConsumeEvent) -> PlayerItemConsumeEvent {
         if e.cancelled || !active(EventKind::Consume) || hidden(&e.player) {
             return e;
         }
         let ctx = player_ctx(&e.player).with("item", Value::Item(Item::new(&e.item_name, 1)));
-        if let Some(ctx) = fire(&server, EventKind::Consume, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::Consume, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -2040,12 +2125,13 @@ impl EventHandler<PlayerItemConsumeEvent> for OnConsume {
 macro_rules! simple_event {
     ($handler:ident, $event:ty, $kind:expr) => {
         struct $handler;
-        impl EventHandler<$event> for $handler {
-            fn handle(&self, server: Server, mut e: Data<$event>) -> Data<$event> {
+        sync_handler!($handler, $event);
+        impl $handler {
+            async fn run(&self, server: Server, mut e: $event) -> $event {
                 if e.cancelled || !active($kind) || hidden(&e.player) {
                     return e;
                 }
-                if let Some(ctx) = fire(&server, $kind, player_ctx(&e.player)) {
+                if let Some(ctx) = fire(&server, $kind, player_ctx(&e.player)).await {
                     e.cancelled |= ctx.cancelled;
                 }
                 e
@@ -2059,13 +2145,14 @@ simple_event!(OnSprint, PlayerToggleSprintEvent, EventKind::Sprint);
 simple_event!(OnFlight, PlayerToggleFlightEvent, EventKind::Flight);
 
 struct OnWorldChange;
-impl EventHandler<PlayerChangeWorldEvent> for OnWorldChange {
-    fn handle(&self, server: Server, mut e: Data<PlayerChangeWorldEvent>) -> Data<PlayerChangeWorldEvent> {
+sync_handler!(OnWorldChange, PlayerChangeWorldEvent);
+impl OnWorldChange {
+    async fn run(&self, server: Server, mut e: PlayerChangeWorldEvent) -> PlayerChangeWorldEvent {
         if e.cancelled || !active(EventKind::WorldChange) || hidden(&e.player) {
             return e;
         }
         let ctx = Ctx::default().with("player", pval(&e.player)).with("world", world_value(&e.new_world)).with("past world", world_value(&e.previous_world));
-        if let Some(ctx) = fire(&server, EventKind::WorldChange, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::WorldChange, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -2073,14 +2160,15 @@ impl EventHandler<PlayerChangeWorldEvent> for OnWorldChange {
 }
 
 struct OnGamemode;
-impl EventHandler<PlayerGamemodeChangeEvent> for OnGamemode {
-    fn handle(&self, server: Server, mut e: Data<PlayerGamemodeChangeEvent>) -> Data<PlayerGamemodeChangeEvent> {
+sync_handler!(OnGamemode, PlayerGamemodeChangeEvent);
+impl OnGamemode {
+    async fn run(&self, server: Server, mut e: PlayerGamemodeChangeEvent) -> PlayerGamemodeChangeEvent {
         if e.cancelled || !active(EventKind::GamemodeChange) || hidden(&e.player) {
             return e;
         }
         let mode = gamemode_name(&e.new_gamemode);
         let ctx = player_ctx(&e.player).with("gamemode", Value::text(mode)).with("filter", Value::text(mode));
-        if let Some(ctx) = fire(&server, EventKind::GamemodeChange, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::GamemodeChange, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -2088,14 +2176,15 @@ impl EventHandler<PlayerGamemodeChangeEvent> for OnGamemode {
 }
 
 struct OnBedEnter;
-impl EventHandler<PlayerBedEnterEvent> for OnBedEnter {
-    fn handle(&self, server: Server, mut e: Data<PlayerBedEnterEvent>) -> Data<PlayerBedEnterEvent> {
+sync_handler!(OnBedEnter, PlayerBedEnterEvent);
+impl OnBedEnter {
+    async fn run(&self, server: Server, mut e: PlayerBedEnterEvent) -> PlayerBedEnterEvent {
         if e.cancelled || !active(EventKind::BedEnter) || hidden(&e.player) {
             return e;
         }
         let world = value::world_name(&e.player.get_world().get_dimension());
         let ctx = player_ctx(&e.player).with("block", Value::Block(block_loc(&e.bed_pos, &world)));
-        if let Some(ctx) = fire(&server, EventKind::BedEnter, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::BedEnter, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -2103,19 +2192,21 @@ impl EventHandler<PlayerBedEnterEvent> for OnBedEnter {
 }
 
 struct OnBedLeave;
-impl EventHandler<PlayerBedLeaveEvent> for OnBedLeave {
-    fn handle(&self, server: Server, e: Data<PlayerBedLeaveEvent>) -> Data<PlayerBedLeaveEvent> {
+sync_handler!(OnBedLeave, PlayerBedLeaveEvent);
+impl OnBedLeave {
+    async fn run(&self, server: Server, e: PlayerBedLeaveEvent) -> PlayerBedLeaveEvent {
         if active(EventKind::BedLeave) && !hidden(&e.player) {
             let world = value::world_name(&e.player.get_world().get_dimension());
-            fire(&server, EventKind::BedLeave, player_ctx(&e.player).with("block", Value::Block(block_loc(&e.bed_pos, &world))));
+            fire(&server, EventKind::BedLeave, player_ctx(&e.player).with("block", Value::Block(block_loc(&e.bed_pos, &world)))).await;
         }
         e
     }
 }
 
 struct OnTeleport;
-impl EventHandler<PlayerTeleportEvent> for OnTeleport {
-    fn handle(&self, server: Server, mut e: Data<PlayerTeleportEvent>) -> Data<PlayerTeleportEvent> {
+sync_handler!(OnTeleport, PlayerTeleportEvent);
+impl OnTeleport {
+    async fn run(&self, server: Server, mut e: PlayerTeleportEvent) -> PlayerTeleportEvent {
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             st.tp_guard.insert(uuid_text(&e.player.get_id()), st.ticks);
         }
@@ -2125,7 +2216,7 @@ impl EventHandler<PlayerTeleportEvent> for OnTeleport {
         let world = value::world_name(&e.player.get_world().get_dimension());
         let at = |(x, y, z): (f64, f64, f64)| Value::Loc(Loc { x, y, z, world: world.clone(), yaw: 0.0, pitch: 0.0 });
         let ctx = player_ctx(&e.player).with("location", at(e.to_position)).with("past location", at(e.from_position));
-        if let Some(ctx) = fire(&server, EventKind::Teleport, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::Teleport, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -2133,15 +2224,16 @@ impl EventHandler<PlayerTeleportEvent> for OnTeleport {
 }
 
 struct OnMove;
-impl EventHandler<PlayerMoveEvent> for OnMove {
-    fn handle(&self, server: Server, mut e: Data<PlayerMoveEvent>) -> Data<PlayerMoveEvent> {
+sync_handler!(OnMove, PlayerMoveEvent);
+impl OnMove {
+    async fn run(&self, server: Server, mut e: PlayerMoveEvent) -> PlayerMoveEvent {
         if e.cancelled || !active(EventKind::Move) {
             return e;
         }
         let (x, y, z) = e.to_position;
         let at = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
+        let Some(mut st) = take() else { return e };
+        let st = &mut *st;
         // only a step onto another block counts: this event comes twenty times a second per player
         let key = uuid_text(&e.player.get_id());
         if st.last_block.insert(key, at) == Some(at) || hidden(&e.player) {
@@ -2154,23 +2246,24 @@ impl EventHandler<PlayerMoveEvent> for OnMove {
             let below = BlockPos { x: at.0, y: (y - 0.05).floor() as i32, z: at.2 };
             ctx = ctx.with("block type", Value::Item(Item::new(&world.get_block(below).name, 1))).with("block", Value::Block(block_loc(&below, &name)));
         }
-        if with(st, &server, |eng, w| eng.fire(w, EventKind::Move, ctx)).cancelled {
+        if with!(st, &server, |eng, w| eng.fire(w, EventKind::Move, ctx).await).cancelled {
             e.cancelled = true;
         }
-        drain(st, &server);
+        drain(st, &server).await;
         e
     }
 }
 
 struct OnWeather;
-impl EventHandler<WeatherChangeEvent> for OnWeather {
-    fn handle(&self, server: Server, mut e: Data<WeatherChangeEvent>) -> Data<WeatherChangeEvent> {
+sync_handler!(OnWeather, WeatherChangeEvent);
+impl OnWeather {
+    async fn run(&self, server: Server, mut e: WeatherChangeEvent) -> WeatherChangeEvent {
         if e.cancelled || !active(EventKind::WeatherChange) {
             return e;
         }
         let weather = if e.to_weather_state { "rain" } else { "clear" };
         let ctx = Ctx::default().with("world", world_value(&e.target_world)).with("weather", Value::text(weather)).with("filter", Value::text(weather));
-        if let Some(ctx) = fire(&server, EventKind::WeatherChange, ctx) {
+        if let Some(ctx) = fire(&server, EventKind::WeatherChange, ctx).await {
             e.cancelled |= ctx.cancelled;
         }
         e
@@ -2183,7 +2276,8 @@ fn hook_move(st: &mut State) {
         return;
     }
     if let Some(ctx) = CONTEXT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
-        st.move_hooked = ctx.register_event_handler(OnMove, EventPriority::Normal, true).is_ok();
+        ctx.register_event_handler(OnMove, EventPriority::Normal, true);
+        st.move_hooked = true;
     }
 }
 
@@ -2206,21 +2300,21 @@ struct ScriptCmd {
 }
 
 impl CommandHandler for ScriptCmd {
-    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let who = sender_value(&sender);
         let rest = greedy(&args);
         if c::sender_player(&sender).is_some_and(|p| hidden(&p)) {
             return Ok(0);
         }
-        let Some(mut guard) = try_lock() else {
+        let Some(mut st) = take() else {
             pend(Pending::Command(self.name.clone(), who, rest));
             return Ok(1);
         };
-        let Some(st) = guard.as_mut() else { return Ok(0) };
-        if !with(st, &server, |eng, w| eng.run_command(w, &self.name, who, &rest)) {
+        let st = &mut *st;
+        if !with!(st, &server, |eng, w| eng.run_command(w, &self.name, who, &rest).await) {
             c::reply(&sender, &format!("{PREFIX}{}", tr(st.cfg.th(), "gone_command")));
         }
-        drain(st, &server);
+        drain(st, &server).await;
         Ok(1)
     }
 }
@@ -2228,13 +2322,13 @@ impl CommandHandler for ScriptCmd {
 struct Admin;
 
 impl CommandHandler for Admin {
-    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let words = c::words(&args, "args");
-        let Some(mut guard) = try_lock() else {
+        let Some(mut st) = take() else {
             c::reply(&sender, &format!("{PREFIX}{}", tr(true, "busy")));
             return Ok(0);
         };
-        let Some(st) = guard.as_mut() else { return Ok(0) };
+        let st = &mut *st;
         let th = st.cfg.th();
         let console = c::sender_player(&sender).is_none();
         // players see the lines; the console always gets them too
@@ -2251,7 +2345,7 @@ impl CommandHandler for Admin {
                     st.cfg = c::load_config::<Config>("config.toml").cleaned();
                     st.eng.limits = st.cfg.limits();
                     st.eng.msgs = st.cfg.messages();
-                    let (lines, errors, files) = load_all(st, Some(&server));
+                    let (lines, errors, files) = load_all(st, Some(&server)).await;
                     lines.iter().for_each(|l| say(l));
                     say(&fill(tr(th, "reload_all"), &[("files", files.to_string()), ("errors", errors.to_string())]));
                 } else {
@@ -2263,15 +2357,15 @@ impl CommandHandler for Admin {
                         None => say(&fill(tr(th, "not_found"), &[("name", want)])),
                         Some((_, name, false)) => say(&fill(tr(th, "is_disabled"), &[("name", name)])),
                         Some((file, name, true)) => {
-                            with(st, &server, |eng, w| eng.fire_script(w, &name, EventKind::Unload));
+                            with!(st, &server, |eng, w| eng.fire_script(w, &name, EventKind::Unload).await);
                             let (lines, _) = load_file(st, &file, &name, &Registry::default());
                             refresh(st);
-                            with(st, &server, |eng, w| eng.fire_script(w, &name, EventKind::Load));
+                            with!(st, &server, |eng, w| eng.fire_script(w, &name, EventKind::Load).await);
                             lines.iter().for_each(|l| say(l));
                         }
                     }
                 }
-                for name in register_new(st) {
+                for name in register_new(st).await {
                     say(&fill(tr(th, "new_command"), &[("name", name)]));
                 }
                 hook_move(st);
@@ -2300,14 +2394,14 @@ impl CommandHandler for Admin {
                         if enable {
                             let (lines, _) = load_file(st, &to, &name, &Registry::default());
                             refresh(st);
-                            with(st, &server, |eng, w| eng.fire_script(w, &name, EventKind::Load));
+                            with!(st, &server, |eng, w| eng.fire_script(w, &name, EventKind::Load).await);
                             lines.iter().for_each(|l| say(l));
-                            for name in register_new(st) {
+                            for name in register_new(st).await {
                                 say(&fill(tr(th, "new_command"), &[("name", name)]));
                             }
                             hook_move(st);
                         } else {
-                            unload(st, Some(&server), &name);
+                            unload(st, Some(&server), &name).await;
                         }
                         say(&fill(tr(th, if enable { "enabled" } else { "disabled" }), &[("name", name)]));
                     }
@@ -2354,7 +2448,7 @@ impl CommandHandler for Admin {
             Some("version") => say(&fill(tr(th, "version"), &[("version", VERSION.to_owned())])),
             _ => say(tr(th, "help")),
         }
-        drain(st, &server);
+        drain(st, &server).await;
         Ok(1)
     }
 }
@@ -2379,7 +2473,7 @@ impl Plugin for Scripts {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<(), String> {
+    async fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         let cfg = c::load_config::<Config>("config.toml").cleaned();
         // first run: the scripts folder with examples that are switched off
@@ -2427,40 +2521,40 @@ impl Plugin for Scripts {
         }
         // No `.suggest()`: Pumpkin 0.2.2 panics when a console that is a TTY asks a WASM plugin for suggestions
         let admin = Command::new(&["sk".to_owned(), "skript".to_owned(), NS.to_owned()], "Scripts").execute(Admin).then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Admin));
-        context.register_command(admin, &format!("{NS}:admin"));
+        context.register_command(admin, format!("{NS}:admin")).await;
 
         // Blocking handlers run first and may cancel or change the event; `EventPriority` is ignored by Pumpkin 0.2.2
         let p = EventPriority::Normal;
-        context.register_event_handler(OnJoin, p, true)?;
-        context.register_event_handler(OnLeave, p, true)?;
-        context.register_event_handler(OnChat, p, true)?;
-        context.register_event_handler(OnCommand, p, true)?;
-        context.register_event_handler(OnConsoleCommand, p, true)?;
-        context.register_event_handler(OnDeath, p, true)?;
-        context.register_event_handler(OnRespawn, p, true)?;
-        context.register_event_handler(OnBreak, p, true)?;
-        context.register_event_handler(OnPlace, p, true)?;
-        context.register_event_handler(OnInteract, p, true)?;
-        context.register_event_handler(OnDamage, p, true)?;
-        context.register_event_handler(OnDamageBy, p, true)?;
-        context.register_event_handler(OnEntityDeath, p, true)?;
-        context.register_event_handler(OnInvClick, p, true)?;
-        context.register_event_handler(OnInvClose, p, true)?;
-        context.register_event_handler(OnHeld, p, true)?;
-        context.register_event_handler(OnDrop, p, true)?;
-        context.register_event_handler(OnPickup, p, true)?;
-        context.register_event_handler(OnConsume, p, true)?;
-        context.register_event_handler(OnSneak, p, true)?;
-        context.register_event_handler(OnSprint, p, true)?;
-        context.register_event_handler(OnFlight, p, true)?;
-        context.register_event_handler(OnWorldChange, p, true)?;
-        context.register_event_handler(OnGamemode, p, true)?;
-        context.register_event_handler(OnBedEnter, p, true)?;
-        context.register_event_handler(OnBedLeave, p, true)?;
-        context.register_event_handler(OnTeleport, p, true)?;
-        context.register_event_handler(OnWeather, p, true)?;
+        context.register_event_handler(OnJoin, p, true);
+        context.register_event_handler(OnLeave, p, true);
+        context.register_event_handler(OnChat, p, true);
+        context.register_event_handler(OnCommand, p, true);
+        context.register_event_handler(OnConsoleCommand, p, true);
+        context.register_event_handler(OnDeath, p, true);
+        context.register_event_handler(OnRespawn, p, true);
+        context.register_event_handler(OnBreak, p, true);
+        context.register_event_handler(OnPlace, p, true);
+        context.register_event_handler(OnInteract, p, true);
+        context.register_event_handler(OnDamage, p, true);
+        context.register_event_handler(OnDamageBy, p, true);
+        context.register_event_handler(OnEntityDeath, p, true);
+        context.register_event_handler(OnInvClick, p, true);
+        context.register_event_handler(OnInvClose, p, true);
+        context.register_event_handler(OnHeld, p, true);
+        context.register_event_handler(OnDrop, p, true);
+        context.register_event_handler(OnPickup, p, true);
+        context.register_event_handler(OnConsume, p, true);
+        context.register_event_handler(OnSneak, p, true);
+        context.register_event_handler(OnSprint, p, true);
+        context.register_event_handler(OnFlight, p, true);
+        context.register_event_handler(OnWorldChange, p, true);
+        context.register_event_handler(OnGamemode, p, true);
+        context.register_event_handler(OnBedEnter, p, true);
+        context.register_event_handler(OnBedLeave, p, true);
+        context.register_event_handler(OnTeleport, p, true);
+        context.register_event_handler(OnWeather, p, true);
 
-        let (lines, errors, files) = load_all(&mut st, None);
+        let (lines, errors, files) = load_all(&mut st, None).await;
         for line in &lines {
             c::log_info(&c::plain(line));
         }
@@ -2468,7 +2562,7 @@ impl Plugin for Scripts {
 
         // The context is kept: commands and the move hook are added later, when scripts are reloaded
         *CONTEXT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(context);
-        register_new(&mut st);
+        register_new(&mut st).await;
         hook_move(&mut st);
         *STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(st);
 
@@ -2478,14 +2572,15 @@ impl Plugin for Scripts {
         Ok(())
     }
 
-    fn on_unload(&self, context: Context) -> Result<(), String> {
-        if let Some(mut guard) = try_lock() {
-            if let Some(st) = guard.as_mut() {
+    async fn on_unload(&self, context: Context) -> Result<(), String> {
+        if let Some(mut st) = take() {
+            {
+                let st = &mut *st;
                 let server = context.get_server();
                 let names: Vec<String> = st.eng.scripts.keys().cloned().collect();
                 for name in names {
                     // also drops the triggers that were waiting
-                    with(st, &server, |eng, w| eng.unload(w, &name));
+                    with!(st, &server, |eng, w| eng.unload(w, &name).await);
                 }
                 save(st, true);
             }

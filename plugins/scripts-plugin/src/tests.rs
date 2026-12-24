@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Check, EventKind, Fx, Prop, SendKind};
 use crate::cfg;
-use crate::engine::{Ctx, Engine, Host, Limits, Messages, VarStore};
+use crate::engine::{Ctx, Engine, Host, HostFuture, Limits, Messages, VarStore};
 use crate::parse::Names;
 use crate::value::{self, Item, Loc, PlayerRef, Value};
 
@@ -88,50 +88,34 @@ impl Mock {
     }
 }
 
-impl Host for Mock {
-    fn now(&mut self) -> f64 {
-        self.now
-    }
-    fn random(&mut self) -> f64 {
-        self.rand
-    }
-    fn players(&mut self) -> Vec<PlayerRef> {
-        self.players.iter().map(|p| p.me.clone()).collect()
-    }
-    fn find_player(&mut self, name: &str) -> Option<PlayerRef> {
-        self.players.iter().find(|p| p.me.name.eq_ignore_ascii_case(name)).map(|p| p.me.clone())
-    }
-    fn offline_player(&mut self, name: &str) -> PlayerRef {
-        self.find_player(name).unwrap_or(PlayerRef { uuid: format!("offline-{}", name.to_lowercase()), name: name.to_owned() })
-    }
-    fn item(&mut self, text: &str) -> Option<Item> {
-        Reg.item(&value::norm_id(text)).then(|| Item::new(text, 1))
-    }
-    fn get(&mut self, target: &Value, prop: Prop) -> Value {
-        if let Value::Block(l) = target {
-            return Value::Item(Item::new(self.blocks.get(&l.block()).map_or("air", String::as_str), 1));
-        }
-        if let (Value::World(_), Prop::Time) = (target, prop) {
-            return Value::Num(self.time);
-        }
-        if let (Value::Player(r), Prop::Balance) = (target, prop) {
-            return self.bank.as_ref().and_then(|b| b.get(&r.name)).map_or(Value::None, |n| Value::Num(*n));
-        }
-        let Some(p) = self.who(target) else { return Value::None };
-        match prop {
-            Prop::Health => Value::Num(p.health),
-            Prop::MaxHealth => Value::Num(20.0),
-            Prop::Food => Value::Num(p.food),
-            Prop::Level => Value::Num(p.level),
-            Prop::Gamemode => Value::Text(p.gamemode.clone()),
-            Prop::Location => Value::Loc(p.loc.clone()),
-            Prop::World => Value::World(p.loc.world.clone()),
-            Prop::Tool => p.items.first().cloned().map_or(Value::None, Value::Item),
-            Prop::DisplayName => Value::Text(p.me.name.clone()),
-            _ => Value::None,
+/// The mock answers at once; `block` runs the engine's futures to the end.
+fn block<F: std::future::Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
         }
     }
-    fn set(&mut self, target: &Value, prop: Prop, value: &Value) -> Result<(), String> {
+}
+
+impl Mock {
+    fn check_now(&mut self, check: Check, args: &[Value]) -> bool {
+        let extra = args.get(1).cloned().unwrap_or(Value::None);
+        let Some(p) = self.who(&args[0]) else { return false };
+        match check {
+            Check::HasPerm => p.op || p.perms.contains(&value::to_text(&extra)),
+            Check::IsOp => p.op,
+            Check::Online | Check::Alive => true,
+            Check::Sneaking => p.sneaking,
+            Check::HasItem => match extra {
+                Value::Item(want) => p.items.iter().filter(|i| i.id == want.id).map(|i| i.count).sum::<u32>() >= want.count,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    fn set_now(&mut self, target: &Value, prop: Prop, value: &Value) -> Result<(), String> {
         if let Value::Block(l) = target {
             let id = match value {
                 Value::Item(i) => i.id.clone(),
@@ -155,22 +139,7 @@ impl Host for Mock {
         }
         Ok(())
     }
-    fn check(&mut self, check: Check, args: &[Value]) -> bool {
-        let extra = args.get(1).cloned().unwrap_or(Value::None);
-        let Some(p) = self.who(&args[0]) else { return false };
-        match check {
-            Check::HasPerm => p.op || p.perms.contains(&value::to_text(&extra)),
-            Check::IsOp => p.op,
-            Check::Online | Check::Alive => true,
-            Check::Sneaking => p.sneaking,
-            Check::HasItem => match extra {
-                Value::Item(want) => p.items.iter().filter(|i| i.id == want.id).map(|i| i.count).sum::<u32>() >= want.count,
-                _ => false,
-            },
-            _ => false,
-        }
-    }
-    fn fx(&mut self, fx: Fx, args: &[Value], flags: u32) -> Result<(), String> {
+    fn fx_now(&mut self, fx: Fx, args: &[Value], flags: u32) -> Result<(), String> {
         match fx {
             Fx::Money => {
                 let bank = self.bank.as_mut().ok_or("no economy")?;
@@ -239,6 +208,60 @@ impl Host for Mock {
         self.out.push(format!("fx {fx:?} {} #{flags}", shown.join(" | ")));
         Ok(())
     }
+}
+
+impl Host for Mock {
+    fn set<'a>(&'a mut self, target: &'a Value, prop: Prop, value: &'a Value) -> HostFuture<'a, Result<(), String>> {
+        Box::pin(async move { self.set_now(target, prop, value) })
+    }
+    fn fx<'a>(&'a mut self, fx: Fx, args: &'a [Value], flags: u32) -> HostFuture<'a, Result<(), String>> {
+        Box::pin(async move { self.fx_now(fx, args, flags) })
+    }
+    fn now(&mut self) -> f64 {
+        self.now
+    }
+    fn random(&mut self) -> f64 {
+        self.rand
+    }
+    fn players(&mut self) -> Vec<PlayerRef> {
+        self.players.iter().map(|p| p.me.clone()).collect()
+    }
+    fn find_player(&mut self, name: &str) -> Option<PlayerRef> {
+        self.players.iter().find(|p| p.me.name.eq_ignore_ascii_case(name)).map(|p| p.me.clone())
+    }
+    fn offline_player(&mut self, name: &str) -> PlayerRef {
+        self.find_player(name).unwrap_or(PlayerRef { uuid: format!("offline-{}", name.to_lowercase()), name: name.to_owned() })
+    }
+    fn item(&mut self, text: &str) -> Option<Item> {
+        Reg.item(&value::norm_id(text)).then(|| Item::new(text, 1))
+    }
+    fn get(&mut self, target: &Value, prop: Prop) -> Value {
+        if let Value::Block(l) = target {
+            return Value::Item(Item::new(self.blocks.get(&l.block()).map_or("air", String::as_str), 1));
+        }
+        if let (Value::World(_), Prop::Time) = (target, prop) {
+            return Value::Num(self.time);
+        }
+        if let (Value::Player(r), Prop::Balance) = (target, prop) {
+            return self.bank.as_ref().and_then(|b| b.get(&r.name)).map_or(Value::None, |n| Value::Num(*n));
+        }
+        let Some(p) = self.who(target) else { return Value::None };
+        match prop {
+            Prop::Health => Value::Num(p.health),
+            Prop::MaxHealth => Value::Num(20.0),
+            Prop::Food => Value::Num(p.food),
+            Prop::Level => Value::Num(p.level),
+            Prop::Gamemode => Value::Text(p.gamemode.clone()),
+            Prop::Location => Value::Loc(p.loc.clone()),
+            Prop::World => Value::World(p.loc.world.clone()),
+            Prop::Tool => p.items.first().cloned().map_or(Value::None, Value::Item),
+            Prop::DisplayName => Value::Text(p.me.name.clone()),
+            _ => Value::None,
+        }
+    }
+    fn check<'a>(&'a mut self, check: Check, args: &'a [Value]) -> HostFuture<'a, bool> {
+        Box::pin(async move { self.check_now(check, args) })
+    }
     fn send(&mut self, to: &Value, text: &str, kind: SendKind) {
         let kind = if kind == SendKind::ActionBar { "bar" } else { "send" };
         self.out.push(format!("{kind} {}: {text}", value::to_text(to)));
@@ -277,7 +300,7 @@ fn run(body: &str) -> Vec<String> {
     let body: String = body.lines().map(|l| format!("\t\t{l}\n")).collect();
     let (mut eng, mut m) = load(&format!("command /t:\n\ttrigger:\n{body}"));
     let alice = m.p("Alice");
-    assert!(eng.run_command(&mut m, "t", alice, ""));
+    assert!(block(eng.run_command(&mut m, "t", alice, "")));
     m.take()
 }
 
@@ -532,7 +555,7 @@ fn global_lists_keyed_by_player() {
     for name in ["Alice", "Bob", "Alice"] {
         {
  let c0 = ctx(&m, name);
- eng.fire(&mut m, EventKind::Join, c0)
+ block(eng.fire(&mut m, EventKind::Join, c0))
 };
     }
     assert_eq!(m.out, ["send Alice: joined 1 times, 1 seen", "send Bob: joined 1 times, 2 seen", "send Alice: joined 2 times, 3 seen"]);
@@ -554,7 +577,7 @@ fn player_text_is_data_not_code() {
     let evil = "%{coins::*}% {x} \" on quit: {@a}";
     {
  let c0 = ctx(&m, "Bob").with("message", Value::text(evil));
- eng.fire(&mut m, EventKind::Chat, c0)
+ block(eng.fire(&mut m, EventKind::Chat, c0))
 };
     assert_eq!(m.out, [format!("send Bob: {evil}")]);
     assert_eq!(eng.vars.get("said::bob"), Value::text(evil));
@@ -591,19 +614,19 @@ fn fixture_welcome() {
     let (mut eng, mut m) = load(WELCOME);
     {
  let c0 = ctx(&m, "Bob");
- eng.fire(&mut m, EventKind::FirstJoin, c0)
+ block(eng.fire(&mut m, EventKind::FirstJoin, c0))
 };
     {
  let c0 = ctx(&m, "Bob");
- eng.fire(&mut m, EventKind::Join, c0)
+ block(eng.fire(&mut m, EventKind::Join, c0))
 };
     {
  let c0 = ctx(&m, "Alice");
- eng.fire(&mut m, EventKind::Join, c0)
+ block(eng.fire(&mut m, EventKind::Join, c0))
 };
     {
  let c0 = ctx(&m, "Bob");
- eng.fire(&mut m, EventKind::Quit, c0)
+ block(eng.fire(&mut m, EventKind::Quit, c0))
 };
     assert_eq!(
         m.out,
@@ -679,29 +702,29 @@ fn fixture_commands_permission_cooldown_arguments() {
     let (mut eng, mut m) = load(COMMANDS);
     let (alice, bob) = (m.p("Alice"), m.p("Bob"));
     // not permitted
-    assert!(eng.run_command(&mut m, "heal", bob.clone(), ""));
+    assert!(block(eng.run_command(&mut m, "heal", bob.clone(), "")));
     assert_eq!(m.take(), ["send Bob: &cNo permission!"]);
     // permitted, heals self, then the cooldown answers
     m.players[1].perms.insert("server.heal".into());
-    eng.run_command(&mut m, "heal", bob.clone(), "");
+    block(eng.run_command(&mut m, "heal", bob.clone(), ""));
     assert_eq!(m.players[1].health, 20.0);
     m.now += 10.0;
-    eng.run_command(&mut m, "h", bob.clone(), "");
+    block(eng.run_command(&mut m, "h", bob.clone(), ""));
     assert_eq!(m.take()[2], "send Bob: &cWait 20 seconds!");
     m.now += 21.0;
-    eng.run_command(&mut m, "hp", bob.clone(), "alice");
+    block(eng.run_command(&mut m, "hp", bob.clone(), "alice"));
     assert_eq!(m.take()[2..], ["send Bob: &aHealed Alice", "send Alice: &aYou were healed by Bob"]);
     // operators bypass (they have every node)
-    eng.run_command(&mut m, "heal", alice.clone(), "");
-    eng.run_command(&mut m, "heal", alice.clone(), "");
+    block(eng.run_command(&mut m, "heal", alice.clone(), ""));
+    block(eng.run_command(&mut m, "heal", alice.clone(), ""));
     assert_eq!(m.sent("&aHealed"), 2);
     m.take();
     // usage and wrong arguments
-    eng.run_command(&mut m, "heal", alice.clone(), "Nobody");
-    eng.run_command(&mut m, "heal", alice.clone(), "Bob extra");
-    eng.run_command(&mut m, "give", alice.clone(), "Bob");
-    eng.run_command(&mut m, "give", alice.clone(), "Bob unobtainium");
-    eng.run_command(&mut m, "give", alice.clone(), "Bob diamond lots");
+    block(eng.run_command(&mut m, "heal", alice.clone(), "Nobody"));
+    block(eng.run_command(&mut m, "heal", alice.clone(), "Bob extra"));
+    block(eng.run_command(&mut m, "give", alice.clone(), "Bob"));
+    block(eng.run_command(&mut m, "give", alice.clone(), "Bob unobtainium"));
+    block(eng.run_command(&mut m, "give", alice.clone(), "Bob diamond lots"));
     assert_eq!(
         m.take(),
         [
@@ -713,16 +736,16 @@ fn fixture_commands_permission_cooldown_arguments() {
         ]
     );
     // defaults and typed arguments
-    eng.run_command(&mut m, "give", alice.clone(), "Bob diamond");
-    eng.run_command(&mut m, "give", alice.clone(), "Bob oak_log 12");
+    block(eng.run_command(&mut m, "give", alice.clone(), "Bob diamond"));
+    block(eng.run_command(&mut m, "give", alice.clone(), "Bob oak_log 12"));
     assert_eq!(m.take(), ["fx Give diamond | Bob #0", "send Alice: gave 1 diamond to Bob", "fx Give 12 oak log | Bob #0", "send Alice: gave 12 oak log to Bob"]);
     // spawn: players only, set then teleport
-    eng.run_command(&mut m, "spawn", Value::Console, "");
-    eng.run_command(&mut m, "spawn", bob.clone(), "");
-    eng.run_command(&mut m, "setspawn", bob.clone(), "");
+    block(eng.run_command(&mut m, "spawn", Value::Console, ""));
+    block(eng.run_command(&mut m, "spawn", bob.clone(), ""));
+    block(eng.run_command(&mut m, "setspawn", bob.clone(), ""));
     m.players[0].loc.x = 100.0;
-    eng.run_command(&mut m, "setspawn", alice.clone(), "");
-    eng.run_command(&mut m, "spawn", bob.clone(), "");
+    block(eng.run_command(&mut m, "setspawn", alice.clone(), ""));
+    block(eng.run_command(&mut m, "spawn", bob.clone(), ""));
     assert_eq!(m.players[1].loc.x, 100.0);
     let out = m.take();
     assert_eq!(out[0], "send console: &cOnly players can use this command.");
@@ -730,15 +753,15 @@ fn fixture_commands_permission_cooldown_arguments() {
     assert_eq!(out[2], "send Bob: &cYou don't have permission to use this command.");
     assert_eq!(out[3], "send Alice: &aSpawn set at x: 100, y: 64, z: -3.5 in world");
     // console only, greedy text
-    eng.run_command(&mut m, "say", alice.clone(), "hi");
-    eng.run_command(&mut m, "say", Value::Console, "hello   big world");
+    block(eng.run_command(&mut m, "say", alice.clone(), "hi"));
+    block(eng.run_command(&mut m, "say", Value::Console, "hello   big world"));
     assert_eq!(m.take(), ["send Alice: &cOnly the console can use this command.", "broadcast: [Server] hello big world"]);
     // named arguments with defaults
-    eng.run_command(&mut m, "greet", bob.clone(), "you");
+    block(eng.run_command(&mut m, "greet", bob.clone(), "you"));
     assert_eq!(m.take(), ["send Bob: hi you from Bob", "send Bob: hi you from Bob", "send Bob: you 2 Bob|you|2|you|2"]);
-    eng.run_command(&mut m, "greet", bob, "x 1 Alice");
+    block(eng.run_command(&mut m, "greet", bob, "x 1 Alice"));
     assert_eq!(m.take()[0], "send Alice: hi x from Alice");
-    assert!(!eng.run_command(&mut m, "nosuch", alice, ""));
+    assert!(!block(eng.run_command(&mut m, "nosuch", alice, "")));
 }
 
 const ECONOMY: &str = r#"
@@ -789,20 +812,20 @@ fn fixture_economy_with_variables() {
     let (alice, bob) = (m.p("Alice"), m.p("Bob"));
     {
  let c0 = ctx(&m, "Alice");
- eng.fire(&mut m, EventKind::Join, c0)
+ block(eng.fire(&mut m, EventKind::Join, c0))
 };
     {
  let c0 = ctx(&m, "Bob");
- eng.fire(&mut m, EventKind::Join, c0)
+ block(eng.fire(&mut m, EventKind::Join, c0))
 };
-    eng.run_command(&mut m, "pay", alice.clone(), "Bob 30.5");
-    eng.run_command(&mut m, "pay", alice.clone(), "Bob 500");
-    eng.run_command(&mut m, "pay", alice.clone(), "Alice 5");
-    eng.run_command(&mut m, "pay", alice.clone(), "Bob -5");
-    eng.run_command(&mut m, "bal", alice.clone(), "");
-    eng.run_command(&mut m, "money", alice.clone(), "bob");
-    eng.run_command(&mut m, "bal", alice.clone(), "Stranger");
-    eng.run_command(&mut m, "baltop", bob, "");
+    block(eng.run_command(&mut m, "pay", alice.clone(), "Bob 30.5"));
+    block(eng.run_command(&mut m, "pay", alice.clone(), "Bob 500"));
+    block(eng.run_command(&mut m, "pay", alice.clone(), "Alice 5"));
+    block(eng.run_command(&mut m, "pay", alice.clone(), "Bob -5"));
+    block(eng.run_command(&mut m, "bal", alice.clone(), ""));
+    block(eng.run_command(&mut m, "money", alice.clone(), "bob"));
+    block(eng.run_command(&mut m, "bal", alice.clone(), "Stranger"));
+    block(eng.run_command(&mut m, "baltop", bob, ""));
     assert_eq!(
         m.out,
         [
@@ -820,7 +843,7 @@ fn fixture_economy_with_variables() {
     // joining again keeps the balance
     {
  let c0 = ctx(&m, "Alice");
- eng.fire(&mut m, EventKind::Join, c0)
+ block(eng.fire(&mut m, EventKind::Join, c0))
 };
     assert_eq!(eng.vars.get("money::uuid-alice"), Value::Num(69.5));
 }
@@ -853,7 +876,7 @@ fn fixture_chat_filter_cancels_and_rewrites() {
     let (mut eng, mut m) = load(CHAT);
     let chat = |eng: &mut Engine, m: &mut Mock, who: &str, text: &str| {
  let c0 = ctx(m, who).with("message", Value::text(text));
- eng.fire(m, EventKind::Chat, c0)
+ block(eng.fire(m, EventKind::Chat, c0))
 };
     let c = chat(&mut eng, &mut m, "Bob", "what the HECK");
     assert!(c.cancelled);
@@ -867,7 +890,7 @@ fn fixture_chat_filter_cancels_and_rewrites() {
     // on command with a filter
     let cmd = |eng: &mut Engine, m: &mut Mock, who: &str, label: &str| {
  let c0 = ctx(m, who).with("command", Value::text(label)).with("filter", Value::text(label));
- eng.fire(m, EventKind::Command, c0)
+ block(eng.fire(m, EventKind::Command, c0))
 };
     assert!(cmd(&mut eng, &mut m, "Bob", "plugins").cancelled);
     assert!(!cmd(&mut eng, &mut m, "Alice", "plugins").cancelled);
@@ -915,30 +938,30 @@ fn fixture_block_events() {
     let (mut eng, mut m) = load(BLOCKS);
     let c = {
  let c0 = block_ctx(&m, "Bob", "diamond_ore", (1, 2, 3));
- eng.fire(&mut m, EventKind::Break, c0)
+ block(eng.fire(&mut m, EventKind::Break, c0))
 };
     assert!(!c.cancelled);
     assert_eq!(eng.vars.get("coins::uuid-bob"), Value::Num(10.0));
     assert_eq!(eng.vars.get("mined::uuid-bob"), Value::Num(1.0));
     let c = {
  let c0 = block_ctx(&m, "Bob", "minecraft:bedrock", (1, 2, 3));
- eng.fire(&mut m, EventKind::Break, c0)
+ block(eng.fire(&mut m, EventKind::Break, c0))
 };
     assert!(c.cancelled);
     assert_eq!(m.take(), ["bar Bob: &b+10 coins", "send Bob: &cYou can't break bedrock!"]);
     // place: TNT refused for Bob, allowed for an operator
     assert!({
  let c0 = block_ctx(&m, "Bob", "tnt", (7, 70, 9));
- eng.fire(&mut m, EventKind::Place, c0)
+ block(eng.fire(&mut m, EventKind::Place, c0))
 }.cancelled);
     assert!(!{
  let c0 = block_ctx(&m, "Alice", "tnt", (7, 70, 9));
- eng.fire(&mut m, EventKind::Place, c0)
+ block(eng.fire(&mut m, EventKind::Place, c0))
 }.cancelled);
     assert_eq!(m.take(), ["send Bob: &cTNT is disabled at 7, 70."]);
     {
  let c0 = block_ctx(&m, "Bob", "torch", (0, 65, 0));
- eng.fire(&mut m, EventKind::Place, c0)
+ block(eng.fire(&mut m, EventKind::Place, c0))
 };
     assert_eq!(m.blocks.get(&(0, 64, 0)).map(String::as_str), Some("stone"));
     // click filters: side, block and held item
@@ -946,15 +969,15 @@ fn fixture_block_events() {
     let click = |m: &Mock, side: &str, tool: &str| block_ctx(m, "Bob", "stone", (4, 5, 6)).with("filter", Value::text(side)).with("tool", Value::Item(Item::new(tool, 1)));
     {
  let c0 = click(&m, "right", "stick");
- eng.fire(&mut m, EventKind::Click, c0)
+ block(eng.fire(&mut m, EventKind::Click, c0))
 };
     {
  let c0 = click(&m, "right", "apple");
- eng.fire(&mut m, EventKind::Click, c0)
+ block(eng.fire(&mut m, EventKind::Click, c0))
 };
     {
  let c0 = click(&m, "left", "stick");
- eng.fire(&mut m, EventKind::Click, c0)
+ block(eng.fire(&mut m, EventKind::Click, c0))
 };
     assert_eq!(m.take(), ["send Bob: magic at stone", "send Bob: left"]);
     assert_eq!(m.blocks.get(&(4, 5, 6)).map(String::as_str), Some("dirt"));
@@ -998,12 +1021,12 @@ on unload:
 fn fixture_wait_countdown_function_and_timer() {
     let (mut eng, mut m) = load(COUNTDOWN);
     let alice = m.p("Alice");
-    eng.run_command(&mut m, "start", alice.clone(), "");
+    block(eng.run_command(&mut m, "start", alice.clone(), ""));
     assert_eq!(m.take(), ["broadcast: &eStarting", "broadcast: &eStarting", "send Alice: returned 4", "send Alice: &e3..."]);
     assert_eq!(eng.waiting(), 1);
     let mut seen = Vec::new();
     for _ in 0..70 {
-        eng.tick(&mut m);
+        block(eng.tick(&mut m));
         for line in m.take() {
             seen.push((eng.tick, line));
         }
@@ -1021,22 +1044,22 @@ fn fixture_wait_countdown_function_and_timer() {
     // `every 5 seconds` ran at tick 100 only once so far? 70 ticks: not yet
     assert_eq!(eng.vars.get("ticks"), Value::None);
     for _ in 0..140 {
-        eng.tick(&mut m);
+        block(eng.tick(&mut m));
     }
     assert_eq!(eng.vars.get("ticks"), Value::Num(2.0));
     // waits survive in order and a reload drops them
-    eng.run_command(&mut m, "delay", alice.clone(), "");
+    block(eng.run_command(&mut m, "delay", alice.clone(), ""));
     for _ in 0..45 {
-        eng.tick(&mut m);
+        block(eng.tick(&mut m));
     }
     assert_eq!(m.take(), ["send Alice: now", "send Alice: later Alice"]);
-    eng.run_command(&mut m, "delay", alice, "");
+    block(eng.run_command(&mut m, "delay", alice, ""));
     assert_eq!(eng.waiting(), 2);
-    assert!(eng.unload(&mut m, "test.sk"));
+    assert!(block(eng.unload(&mut m, "test.sk")));
     assert_eq!(eng.waiting(), 0);
     assert_eq!(eng.vars.get("unloaded"), Value::Bool(true));
     for _ in 0..100 {
-        eng.tick(&mut m);
+        block(eng.tick(&mut m));
     }
     assert_eq!(m.take(), ["send Alice: now"]);
 }
@@ -1067,28 +1090,28 @@ command /recurse:
     eng.limits.run_ops = 5000;
     eng.limits.tick_ops = 12_000;
     let alice = m.p("Alice");
-    eng.run_command(&mut m, "hang", alice.clone(), "");
+    block(eng.run_command(&mut m, "hang", alice.clone(), ""));
     let out = m.take();
     assert!(out.len() == 1 && out[0].starts_with("log: test.sk line ") && out[0].ends_with("stopped after 5000 instructions without a wait (endless loop?)"), "{out:?}");
     // a loop with a wait may run forever
-    eng.run_command(&mut m, "spin", alice.clone(), "");
+    block(eng.run_command(&mut m, "spin", alice.clone(), ""));
     for _ in 0..50 {
-        eng.tick(&mut m);
+        block(eng.tick(&mut m));
     }
     assert_eq!(eng.vars.get("spins"), Value::Num(51.0));
     assert!(m.take().is_empty());
     // the tick budget stops a third heavy trigger in the same tick
-    eng.run_command(&mut m, "hang", alice.clone(), "");
-    eng.run_command(&mut m, "hang", alice.clone(), "");
-    eng.run_command(&mut m, "hang", alice.clone(), "");
-    eng.run_command(&mut m, "hang", alice.clone(), "");
+    block(eng.run_command(&mut m, "hang", alice.clone(), ""));
+    block(eng.run_command(&mut m, "hang", alice.clone(), ""));
+    block(eng.run_command(&mut m, "hang", alice.clone(), ""));
+    block(eng.run_command(&mut m, "hang", alice.clone(), ""));
     let out = m.take();
     assert_eq!(out.len(), 4);
     assert!(out[2].contains("tick's budget"), "{out:?}");
     assert!(out[3].contains("tick's budget"), "{out:?}");
-    eng.tick(&mut m);
+    block(eng.tick(&mut m));
     m.take();
-    eng.run_command(&mut m, "recurse", alice, "");
+    block(eng.run_command(&mut m, "recurse", alice, ""));
     let out = m.take();
     assert!(out[0].contains("too deeply"), "{out:?}");
     assert_eq!(out.last().map(String::as_str), Some("send Alice: <none>"));
@@ -1109,11 +1132,11 @@ command /sleep:
     eng.limits.max_variables = 20;
     eng.limits.max_waits = 3;
     let alice = m.p("Alice");
-    eng.run_command(&mut m, "fill", alice.clone(), "");
+    block(eng.run_command(&mut m, "fill", alice.clone(), ""));
     assert_eq!(eng.vars.len(), 20);
     assert!(m.take()[0].contains("variable limit"));
     for _ in 0..5 {
-        eng.run_command(&mut m, "sleep", alice.clone(), "");
+        block(eng.run_command(&mut m, "sleep", alice.clone(), ""));
     }
     assert_eq!(eng.waiting(), 3);
     assert!(eng.runtime_errors.iter().any(|l| l.contains("too many waiting")));
@@ -1125,7 +1148,7 @@ fn timers_at_a_time_of_day() {
     m.time = 11_000.0;
     for i in 0..200 {
         m.time = 11_000.0 + f64::from(i) * 10.0;
-        eng.tick(&mut m);
+        block(eng.tick(&mut m));
     }
     assert_eq!(m.sent("evening in world"), 1);
     assert_eq!(eng.vars.get("n"), Value::Num(5.0));
@@ -1195,7 +1218,7 @@ on quit:
     assert_eq!((loaded.commands.len(), loaded.triggers.len()), (1, 0));
     let mut m = Mock::new();
     let alice = m.p("Alice");
-    assert!(eng.run_command(&mut m, "ok", alice, ""));
+    assert!(block(eng.run_command(&mut m, "ok", alice, "")));
     assert_eq!(m.out, ["send Alice: works"]);
     // Thai wording
     let th = cfg::format_error(true, &eng.scripts["test.sk"].errors[0]);
@@ -1389,11 +1412,11 @@ fn money_goes_through_the_host() {
     let (mut eng, mut m) = load(SHOP);
     m.bank = Some(HashMap::from([("Alice".to_owned(), 50.0), ("Bob".to_owned(), 5.0)]));
     let (alice, bob) = (m.p("Alice"), m.p("Bob"));
-    eng.run_command(&mut m, "buy", alice.clone(), "");
-    eng.run_command(&mut m, "buy", alice.clone(), "");
-    eng.run_command(&mut m, "pay", alice.clone(), "Bob 15.5");
-    eng.run_command(&mut m, "pay", bob.clone(), "Alice 100");
-    eng.run_command(&mut m, "grant", alice.clone(), "Zed 7");
+    block(eng.run_command(&mut m, "buy", alice.clone(), ""));
+    block(eng.run_command(&mut m, "buy", alice.clone(), ""));
+    block(eng.run_command(&mut m, "pay", alice.clone(), "Bob 15.5"));
+    block(eng.run_command(&mut m, "pay", bob.clone(), "Alice 100"));
+    block(eng.run_command(&mut m, "grant", alice.clone(), "Zed 7"));
     assert_eq!(
         m.take(),
         [
@@ -1409,15 +1432,15 @@ fn money_goes_through_the_host() {
         ]
     );
     // a withdrawal that does not fit changes nothing and is reported once, however often it happens
-    eng.run_command(&mut m, "fine", alice.clone(), "");
-    eng.run_command(&mut m, "fine", alice.clone(), "");
+    block(eng.run_command(&mut m, "fine", alice.clone(), ""));
+    block(eng.run_command(&mut m, "fine", alice.clone(), ""));
     assert_eq!(m.take(), ["log: test.sk line 27: Alice does not have enough money", "send Alice: after fine: 4.5", "send Alice: after fine: 4.5"]);
     // no economy plugin: the balance is not set, nobody can afford anything, changes are reported once
     m.bank = None;
     eng.load("test.sk", SHOP, &Reg);
-    eng.run_command(&mut m, "buy", alice.clone(), "");
-    eng.run_command(&mut m, "fine", alice.clone(), "");
-    eng.run_command(&mut m, "fine", alice, "");
+    block(eng.run_command(&mut m, "buy", alice.clone(), ""));
+    block(eng.run_command(&mut m, "fine", alice.clone(), ""));
+    block(eng.run_command(&mut m, "fine", alice, ""));
     assert_eq!(
         m.take(),
         ["send Alice: &cYou need $30, you have $<none>.", "log: test.sk line 27: no economy", "send Alice: after fine: <none>", "send Alice: after fine: <none>"]
@@ -1461,26 +1484,26 @@ command /hold:
 "#,
     );
     let alice = m.p("Alice");
-    eng.run_command(&mut m, "shop", alice.clone(), "");
+    block(eng.run_command(&mut m, "shop", alice.clone(), ""));
     assert_eq!(m.take(), ["fx OpenMenu 2 | &8Shop | Alice #0", "fx SetSlot 0 | Alice | diamond sword | <none> #1", "fx SetSlot 8 | Alice | tnt | say bye #49"]);
     let click = |m: &Mock, slot: f64| ctx(m, "Alice").with("slot", Value::Num(slot)).with("inventory", Value::text("&8Shop")).with("item", Value::Item(Item::new("diamond_sword", 1))).with("click type", Value::text("left"));
     let c0 = click(&m, 0.0);
-    assert!(eng.fire(&mut m, EventKind::InvClick, c0).cancelled);
+    assert!(block(eng.fire(&mut m, EventKind::InvClick, c0)).cancelled);
     let c1 = click(&m, 5.0).with("inventory", Value::text("Other"));
-    assert!(!eng.fire(&mut m, EventKind::InvClick, c1).cancelled);
+    assert!(!block(eng.fire(&mut m, EventKind::InvClick, c1)).cancelled);
     let c2 = ctx(&m, "Alice").with("inventory", Value::text("&8Shop"));
-    eng.fire(&mut m, EventKind::InvClose, c2);
+    block(eng.fire(&mut m, EventKind::InvClose, c2));
     assert_eq!(m.take(), ["send Alice: bought diamond sword with left click", "fx CloseMenu Alice #0", "send Alice: closed &8Shop"]);
-    eng.run_command(&mut m, "scan", alice.clone(), "");
+    block(eng.run_command(&mut m, "scan", alice.clone(), ""));
     assert_eq!(m.take(), ["send Alice: near zombie", "send Alice: near cow", "send Alice: 7 blocks, 3 entities"]);
     // wait until: looked at every tick, costs nothing while it waits
-    eng.run_command(&mut m, "hold", alice, "");
+    block(eng.run_command(&mut m, "hold", alice, ""));
     for _ in 0..50 {
-        eng.tick(&mut m);
+        block(eng.tick(&mut m));
     }
     assert_eq!((m.take(), eng.waiting()), (vec!["send Alice: waiting".to_owned()], 1));
     m.players[0].sneaking = true;
-    eng.tick(&mut m);
+    block(eng.tick(&mut m));
     assert_eq!((m.take(), eng.waiting()), (vec!["send Alice: sneaked".to_owned()], 0));
 }
 
@@ -1509,17 +1532,17 @@ on death:
     };
     // a zombie hits Alice: the plain trigger runs and cancels; the entity triggers do not
     let c = hurt(&m, m.p("Alice"), "player", "player", zombie.clone());
-    assert!(eng.fire(&mut m, EventKind::Damage, c).cancelled);
+    assert!(block(eng.fire(&mut m, EventKind::Damage, c)).cancelled);
     // Bob hits a zombie: only `of zombie` runs; a pig is nobody's business
     let c = hurt(&m, zombie.clone(), "zombie", "entity", m.p("Bob"));
-    assert!(!eng.fire(&mut m, EventKind::Damage, c).cancelled);
+    assert!(!block(eng.fire(&mut m, EventKind::Damage, c)).cancelled);
     let pig = Value::Entity(value::EntityRef { id: 8, kind: "pig".into(), world: "world".into() });
     let c = hurt(&m, pig.clone(), "pig", "entity", m.p("Bob"));
-    eng.fire(&mut m, EventKind::Damage, c);
+    block(eng.fire(&mut m, EventKind::Damage, c));
     let c = hurt(&m, pig, "pig", "entity", m.p("Bob"));
-    eng.fire(&mut m, EventKind::Death, c);
+    block(eng.fire(&mut m, EventKind::Death, c));
     let c = hurt(&m, m.p("Alice"), "player", "player", Value::None);
-    eng.fire(&mut m, EventKind::Death, c);
+    block(eng.fire(&mut m, EventKind::Death, c));
     assert_eq!(
         m.take(),
         ["send Alice: hurt by zombie", "send Bob: you hit a zombie for 3", "broadcast: pig died, killer Bob", "broadcast: Alice died, killer <none>", "broadcast: player Alice died"]
@@ -1552,7 +1575,7 @@ fn join_message_is_a_warning_not_an_error() {
     let mut m = Mock::new();
     let c = {
  let c0 = ctx(&m, "Bob");
- eng.fire(&mut m, EventKind::Join, c0)
+ block(eng.fire(&mut m, EventKind::Join, c0))
 };
     assert_eq!(c.get("join message"), Value::text("&a+ Bob"));
 }
@@ -1565,11 +1588,11 @@ fn scripts_replace_and_share_functions() {
     assert!(eng.load("a.sk", "command /a:\n\ttrigger:\n\t\tsend \"%double(4)%\"\n", &Reg).errors.is_empty());
     assert!(eng.load("b.sk", "function double(n: number) :: number:\n\treturn {_n} * 2\n", &Reg).errors.is_empty());
     let alice = m.p("Alice");
-    eng.run_command(&mut m, "a", alice.clone(), "");
+    block(eng.run_command(&mut m, "a", alice.clone(), ""));
     // editing a.sk replaces its command and removes the old one
     assert!(eng.load("a.sk", "command /c:\n\ttrigger:\n\t\tsend \"new\"\n", &Reg).errors.is_empty());
-    assert!(!eng.run_command(&mut m, "a", alice.clone(), ""));
-    eng.run_command(&mut m, "c", alice, "");
+    assert!(!block(eng.run_command(&mut m, "a", alice.clone(), "")));
+    block(eng.run_command(&mut m, "c", alice, ""));
     assert_eq!(m.out, ["send Alice: 8", "send Alice: new"]);
     assert_eq!(eng.command_labels(), ["c"]);
 }

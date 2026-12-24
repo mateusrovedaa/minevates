@@ -1,6 +1,6 @@
 //! Pumpkin WASM glue for Login.
 //!
-//! The password never reaches the command dispatcher: `PlayerCommandSendEvent` is where
+//! The password never reaches the command dispatcher: `PlayerCommandPreprocessEvent` is where
 //! `/login` and friends are handled and cancelled, so Pumpkin neither runs nor logs them
 //! ("Player (x): executed command /login …" is written only for commands that were not cancelled).
 use std::collections::{HashMap, HashSet};
@@ -11,15 +11,15 @@ use pumpkin_plugin_api::command::{ArgumentType, Command, CommandError, CommandNo
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::common::GameMode;
 use pumpkin_plugin_api::events::{
-    BlockBreakEvent, BlockPlaceEvent, EventHandler, EventPriority, FromIntoEvent, InventoryClickEvent, PlayerChatEvent,
-    PlayerCommandSendEvent, PlayerDropItemEvent, PlayerInteractEntityEvent, PlayerInteractEvent, PlayerJoinEvent,
+    BlockBreakEvent, BlockPlaceEvent, EventHandler, EventPriority, EventRef, InventoryClickEvent, PlayerChatEvent,
+    PlayerCommandPreprocessEvent, PlayerDropItemEvent, PlayerInteractEntityEvent, PlayerInteractEvent, PlayerJoinEvent,
     PlayerLeaveEvent, PlayerLoginEvent,
 };
 use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
 use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA};
-use pumpkin_plugin_api::persistent_data::PersistentDataHolder;
+use pumpkin_plugin_api::persistent_data::long_tree;
 use pumpkin_plugin_api::player::Player;
-use pumpkin_plugin_api::scheduler::SchedulerExt;
+use pumpkin_plugin_api::scheduler::schedule_repeating_task;
 use pumpkin_plugin_api::wit::pumpkin::plugin::server::CommandSender as ServerSender;
 use pumpkin_plugin_api::{Context, Plugin, PluginMetadata, Server, register_plugin};
 
@@ -95,13 +95,13 @@ fn say(p: &Player, thai: bool, key: &'static str) {
     c::tell(p, &format!("{PREFIX}{}", t(thai, key)));
 }
 
-fn kick(server: &Server, name: &str, reason: &str) {
-    server.execute_command(&format!("kick {name} {reason}"), ServerSender::Console);
+async fn kick(server: &Server, name: &str, reason: &str) {
+    server.execute_command(format!("kick {name} {reason}"), ServerSender::Console).await;
 }
 
-fn run(server: &Server, after: After) {
+async fn run(server: &Server, after: After) {
     if let After::Kick(name, reason) = after {
-        kick(server, &name, &reason);
+        kick(server, &name, &reason).await;
     }
 }
 
@@ -123,7 +123,7 @@ fn hold(st: &mut State, p: &Player) {
     p.set_movement_locked(true);
     p.set_invulnerable(true);
     // Other plugins read this to stay out of the way (`mcsv_common::awaiting_login`)
-    p.set_long(c::LOGIN_NS, c::LOGIN_KEY, (now + st.cfg.login_timeout + 5) as i64);
+    p.as_entity().set_custom_data(c::LOGIN_NS, c::LOGIN_KEY, &long_tree((now + st.cfg.login_timeout + 5) as i64));
     let registered = st.accounts.contains_key(&auth::key_of(&name));
     let k = key(p);
     st.passed.remove(&k);
@@ -135,7 +135,7 @@ fn hold(st: &mut State, p: &Player) {
 fn release(p: &Player) {
     p.set_movement_locked(false);
     p.set_invulnerable(matches!(p.get_gamemode(), GameMode::Creative | GameMode::Spectator));
-    p.remove_custom_data(c::LOGIN_NS, c::LOGIN_KEY);
+    p.as_entity().remove_custom_data(c::LOGIN_NS, c::LOGIN_KEY);
 }
 
 /// The player is through: free them and remember the visit.
@@ -181,7 +181,8 @@ fn account(name: &str, hash: String, ip: &str) -> Account {
 }
 
 /// A command typed by a player. Returns whether to swallow it (never run, never logged).
-fn on_command(st: &mut State, server: &Server, p: &Player, raw: &str) -> (bool, After) {
+/// `is_admin`: whether the player holds `login:admin`, asked before the state lock is taken.
+fn on_command(st: &mut State, server: &Server, p: &Player, raw: &str, is_admin: bool) -> (bool, After) {
     let words: Vec<&str> = raw.trim_start_matches('/').split_whitespace().collect();
     let Some(first) = words.first().map(|w| w.to_lowercase()) else { return (false, After::Nothing) };
     let th = st.cfg.thai();
@@ -318,7 +319,7 @@ fn on_command(st: &mut State, server: &Server, p: &Player, raw: &str) -> (bool, 
         }
         // An admin setting someone's password in game: keep that out of the console log too
         "auth" | "authme" if !waiting && matches!(words.get(1).map(|w| w.to_lowercase()).as_deref(), Some("setpassword" | "register")) => {
-            if !p.has_permission(&format!("{NS}:admin")) {
+            if !is_admin {
                 return (false, After::Nothing);
             }
             let (line, after) = admin(st, server, &words[1..]);
@@ -472,7 +473,7 @@ fn admin(st: &mut State, server: &Server, w: &[&str]) -> (String, After) {
 }
 
 /// Once a second: reminders, the countdown, timeouts, housekeeping.
-fn on_tick(server: Server) {
+async fn on_tick(server: Server) {
     let mut kicks = Vec::new();
     {
         let Some(mut guard) = try_lock() else { return };
@@ -511,17 +512,16 @@ fn on_tick(server: Server) {
         }
     }
     for (name, reason) in kicks {
-        kick(&server, &name, &reason);
+        kick(&server, &name, &reason).await;
     }
 }
 
-type Data<E> = <E as FromIntoEvent>::Data;
-
 struct OnLogin;
 impl EventHandler<PlayerLoginEvent> for OnLogin {
-    fn handle(&self, server: Server, mut e: Data<PlayerLoginEvent>) -> Data<PlayerLoginEvent> {
-        let Some(guard) = try_lock() else { return e };
-        let Some(st) = guard.as_ref() else { return e };
+    async fn handle(&self, server: Server, ev: EventRef<'_, PlayerLoginEvent>) {
+        let Ok(mut e) = ev.get() else { return };
+        let Some(guard) = try_lock() else { return };
+        let Some(st) = guard.as_ref() else { return };
         let th = st.cfg.thai();
         let name = e.player.get_name();
         let lower = auth::key_of(&name);
@@ -541,16 +541,17 @@ impl EventHandler<PlayerLoginEvent> for OnLogin {
         if let Some(reason) = refuse {
             e.kick_message = c::color(&reason);
             e.cancelled = true;
+            let _ = ev.set(e);
         }
-        e
     }
 }
 
 struct OnJoin;
 impl EventHandler<PlayerJoinEvent> for OnJoin {
-    fn handle(&self, _server: Server, e: Data<PlayerJoinEvent>) -> Data<PlayerJoinEvent> {
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerJoinEvent>) {
+        let Ok(e) = ev.get() else { return };
+        let Some(mut guard) = try_lock() else { return };
+        let Some(st) = guard.as_mut() else { return };
         let p = &e.player;
         let th = st.cfg.thai();
         let lower = auth::key_of(&p.get_name());
@@ -567,13 +568,13 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
         } else {
             hold(st, p);
         }
-        e
     }
 }
 
 struct OnLeave;
 impl EventHandler<PlayerLeaveEvent> for OnLeave {
-    fn handle(&self, _server: Server, e: Data<PlayerLeaveEvent>) -> Data<PlayerLeaveEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerLeaveEvent>) {
+        let Ok(e) = ev.get() else { return };
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             let k = key(&e.player);
             if st.waiting.remove(&k).is_some() {
@@ -583,37 +584,43 @@ impl EventHandler<PlayerLeaveEvent> for OnLeave {
             st.passed.remove(&k);
             st.last_try.remove(&k);
         }
-        e
     }
 }
 
 struct OnChat;
 impl EventHandler<PlayerChatEvent> for OnChat {
-    fn handle(&self, _server: Server, mut e: Data<PlayerChatEvent>) -> Data<PlayerChatEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerChatEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         if let Some(st) = try_lock().as_ref().and_then(|g| g.as_ref()) {
             if st.waiting.contains_key(&key(&e.player)) {
                 e.cancelled = true;
                 prompt(st, &e.player, st.accounts.contains_key(&auth::key_of(&e.player.get_name())));
+                let _ = ev.set(e);
             }
         }
-        e
     }
 }
 
 struct OnCommand;
-impl EventHandler<PlayerCommandSendEvent> for OnCommand {
-    fn handle(&self, server: Server, mut e: Data<PlayerCommandSendEvent>) -> Data<PlayerCommandSendEvent> {
+impl EventHandler<PlayerCommandPreprocessEvent> for OnCommand {
+    async fn handle(&self, server: Server, ev: EventRef<'_, PlayerCommandPreprocessEvent>) {
+        let Ok(mut e) = ev.get() else { return };
+        // Asked before the lock: the permission check is async
+        let first = e.command.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_lowercase();
+        let is_admin = matches!(first.as_str(), "auth" | "authme") && e.player.has_permission(format!("{NS}:admin")).await;
         let after = {
-            let Some(mut guard) = try_lock() else { return e };
-            let Some(st) = guard.as_mut() else { return e };
-            let (swallow, after) = on_command(st, &server, &e.player, &e.command);
+            let Some(mut guard) = try_lock() else { return };
+            let Some(st) = guard.as_mut() else { return };
+            let (swallow, after) = on_command(st, &server, &e.player, &e.command, is_admin);
             if swallow {
                 e.cancelled = true;
             }
             after
         };
-        run(&server, after);
-        e
+        if e.cancelled {
+            let _ = ev.set(e);
+        }
+        run(&server, after).await;
     }
 }
 
@@ -621,12 +628,13 @@ macro_rules! block_while_waiting {
     ($handler:ident, $event:ty, $player:expr) => {
         struct $handler;
         impl EventHandler<$event> for $handler {
-            fn handle(&self, _server: Server, mut e: Data<$event>) -> Data<$event> {
-                let get: fn(&Data<$event>) -> Option<&Player> = $player;
+            async fn handle(&self, _server: Server, ev: EventRef<'_, $event>) {
+                let Ok(mut e) = ev.get() else { return };
+                let get: fn(&$event) -> Option<&Player> = $player;
                 if get(&e).is_some_and(is_waiting) {
                     e.cancelled = true;
+                    let _ = ev.set(e);
                 }
-                e
             }
         }
     };
@@ -642,7 +650,7 @@ block_while_waiting!(OnEntity, PlayerInteractEntityEvent, |e| Some(&e.player));
 /// `/auth …`: the plugin id `login` is the players' own command, so the admin root is `auth`
 struct Admin;
 impl CommandHandler for Admin {
-    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let words = c::words(&args, "args");
         let refs: Vec<&str> = words.iter().map(String::as_str).collect();
         let (line, after) = {
@@ -654,7 +662,7 @@ impl CommandHandler for Admin {
             }
         };
         c::reply(&sender, &format!("{PREFIX}{line}"));
-        run(&server, after);
+        run(&server, after).await;
         Ok(1)
     }
 }
@@ -663,7 +671,7 @@ impl CommandHandler for Admin {
 /// because the command event handles and swallows them first.
 struct Verb;
 impl CommandHandler for Verb {
-    fn handle(&self, sender: CommandSender, _server: Server, _args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, _server: Server, _args: ConsumedArgs) -> Result<i32, CommandError> {
         let (th, active) = match try_lock().as_ref().map(|g| g.as_ref().map(|st| st.cfg.thai())) {
             Some(Some(th)) => (th, true),
             _ => (true, false),
@@ -698,7 +706,7 @@ impl Plugin for Login {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<(), String> {
+    async fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         let _ = context.register_permission(&Permission {
             node: format!("{NS}:admin"),
@@ -717,10 +725,10 @@ impl Plugin for Login {
         // No `.suggest()`: Pumpkin 0.2.2 panics when a console that is a TTY asks a WASM plugin for suggestions
         let greedy = || CommandNode::argument("args", &ArgumentType::String(StringType::Greedy));
         let cmd = Command::new(&["auth".to_owned(), "authme".to_owned()], "Login").execute(Admin).then(greedy().execute(Admin));
-        context.register_command(cmd, &format!("{NS}:admin"));
+        context.register_command(cmd, format!("{NS}:admin")).await;
         for verb in PLAYER_VERBS {
             let cmd = Command::new(&[(*verb).to_owned()], "Login").execute(Verb).then(greedy().execute(Verb));
-            context.register_command(cmd, &format!("{NS}:player"));
+            context.register_command(cmd, format!("{NS}:player")).await;
         }
 
         // With online mode Mojang has verified every Java player: nothing for us to do
@@ -745,22 +753,22 @@ impl Plugin for Login {
             secs: 0,
         });
         // Blocking handlers: only those may cancel (Pumpkin ignores the priority)
-        context.register_event_handler(OnLogin, EventPriority::Highest, true)?;
-        context.register_event_handler(OnJoin, EventPriority::Highest, true)?;
-        context.register_event_handler(OnLeave, EventPriority::Normal, false)?;
-        context.register_event_handler(OnChat, EventPriority::Highest, true)?;
-        context.register_event_handler(OnCommand, EventPriority::Highest, true)?;
-        context.register_event_handler(OnBreak, EventPriority::Highest, true)?;
-        context.register_event_handler(OnPlace, EventPriority::Highest, true)?;
-        context.register_event_handler(OnInteract, EventPriority::Highest, true)?;
-        context.register_event_handler(OnDrop, EventPriority::Highest, true)?;
-        context.register_event_handler(OnClick, EventPriority::Highest, true)?;
-        context.register_event_handler(OnEntity, EventPriority::Highest, true)?;
-        context.schedule_repeating_task(20, 20, on_tick);
+        context.register_event_handler(OnLogin, EventPriority::Highest, true);
+        context.register_event_handler(OnJoin, EventPriority::Highest, true);
+        context.register_event_handler(OnLeave, EventPriority::Normal, false);
+        context.register_event_handler(OnChat, EventPriority::Highest, true);
+        context.register_event_handler(OnCommand, EventPriority::Highest, true);
+        context.register_event_handler(OnBreak, EventPriority::Highest, true);
+        context.register_event_handler(OnPlace, EventPriority::Highest, true);
+        context.register_event_handler(OnInteract, EventPriority::Highest, true);
+        context.register_event_handler(OnDrop, EventPriority::Highest, true);
+        context.register_event_handler(OnClick, EventPriority::Highest, true);
+        context.register_event_handler(OnEntity, EventPriority::Highest, true);
+        schedule_repeating_task(20, 20, on_tick);
         Ok(())
     }
 
-    fn on_unload(&self, _context: Context) -> Result<(), String> {
+    async fn on_unload(&self, _context: Context) -> Result<(), String> {
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             if st.dirty {
                 save(st);

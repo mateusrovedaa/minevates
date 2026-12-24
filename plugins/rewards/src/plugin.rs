@@ -5,17 +5,18 @@
 //! minute. `players.json` keeps rows and time played.
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mcsv_common as c;
 use pumpkin_plugin_api::command::{ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType};
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::data_components::DataComponent;
-use pumpkin_plugin_api::events::{EventHandler, EventPriority, FromIntoEvent, InventoryClickEvent, InventoryCloseEvent, PlayerJoinEvent};
+use pumpkin_plugin_api::events::{EventHandler, EventPriority, EventRef, InventoryClickEvent, InventoryCloseEvent, PlayerJoinEvent};
 use pumpkin_plugin_api::gui::Gui;
 use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
 use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA};
 use pumpkin_plugin_api::player::Player;
-use pumpkin_plugin_api::scheduler::SchedulerExt;
+use pumpkin_plugin_api::scheduler::schedule_repeating_task;
 use pumpkin_plugin_api::screens_wit::Screen;
 use pumpkin_plugin_api::text::TextComponent;
 use pumpkin_plugin_api::wit::pumpkin::plugin::server::CommandSender as ServerSender;
@@ -42,6 +43,8 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// A tick still suspended at an await: the next one waits for it.
+static TICKING: AtomicBool = AtomicBool::new(false);
 
 fn try_lock() -> Option<std::sync::MutexGuard<'static, Option<State>>> {
     match STATE.try_lock() {
@@ -49,6 +52,12 @@ fn try_lock() -> Option<std::sync::MutexGuard<'static, Option<State>>> {
         Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
         Err(std::sync::TryLockError::WouldBlock) => None,
     }
+}
+
+/// Runs `f` on the state under the lock. Never await inside `f`.
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    let mut g = try_lock()?;
+    g.as_mut().map(f)
 }
 
 fn msg(th: bool, thai: &str, english: &str) -> String {
@@ -89,22 +98,23 @@ fn reward_name(r: &Reward, th: bool) -> String {
     parts.join(" + ")
 }
 
-/// Give a reward. False when it gives items and there is no room (nothing is given then).
-fn give(st: &mut State, p: &Player, r: &Reward) -> bool {
-    if r.item.is_some() && c::game::empty_slots(p) == 0 {
-        return false;
-    }
+/// Room for a reward: one that gives items needs an empty slot (nothing is given otherwise).
+async fn has_room(p: &Player, r: &Reward) -> bool {
+    r.item.is_none() || c::game::empty_slots(p).await > 0
+}
+
+/// Give a reward (room checked before with `has_room`). Its commands run at the end of a tick.
+async fn hand_out(p: &Player, r: &Reward) {
     let name = p.get_name();
     if let Some(item) = &r.item
-        && !c::game::give_item(p, item, r.count)
+        && !c::game::give_item(p, item, r.count).await
     {
         c::log_info(&format!("could not give {item} x{} to {name} (CustomItems did not answer)", r.count));
     }
-    if r.money > 0.0 && c::game::money::deposit(&name, r.money).is_none() {
+    if r.money > 0.0 && c::game::money::deposit(&name, r.money).await.is_none() {
         c::log_info(&format!("could not pay {} to {name} (Basics did not answer)", r.money));
     }
-    st.after.extend(r.commands.iter().map(|cmd| cmd.replace("{player}", &name)));
-    true
+    with(|st| st.after.extend(r.commands.iter().map(|cmd| cmd.replace("{player}", &name))));
 }
 
 fn record<'a>(st: &'a mut State, p: &Player) -> &'a mut Record {
@@ -113,83 +123,119 @@ fn record<'a>(st: &'a mut State, p: &Player) -> &'a mut Record {
     r
 }
 
-fn claim(st: &mut State, p: &Player) -> String {
+/// Today's reward for a player, or the line saying why there is none.
+fn peek(st: &mut State, p: &Player) -> Result<(u32, Reward), String> {
     let th = st.cfg.thai();
     if st.rules.days.is_empty() {
-        return msg(th, "&7ยังไม่มีรางวัลรายวัน", "&7Nenhuma recompensa diaria configurada");
+        return Err(msg(th, "&7ยังไม่มีรางวัลรายวัน", "&7Nenhuma recompensa diaria configurada"));
     }
     let now = c::now_secs();
     let days = st.rules.days.len();
     let rec = record(st, p).clone();
     let Today::Open(n) = defs::today(&st.cfg, &rec, days, now) else {
-        return msg(th, &format!("&7รับของวันนี้แล้ว รับได้อีกในอีก {} ชม.", st.cfg.until_tomorrow(now) / 3600 + 1), &format!("&7Ja coletada hoje; a proxima em {}h", st.cfg.until_tomorrow(now) / 3600 + 1));
+        return Err(msg(th, &format!("&7รับของวันนี้แล้ว รับได้อีกในอีก {} ชม.", st.cfg.until_tomorrow(now) / 3600 + 1), &format!("&7Ja coletada hoje; a proxima em {}h", st.cfg.until_tomorrow(now) / 3600 + 1)));
     };
-    let r = st.rules.days[(n as usize - 1).min(days - 1)].clone();
-    if !give(st, p, &r) {
+    Ok((n, st.rules.days[(n as usize - 1).min(days - 1)].clone()))
+}
+
+async fn claim(p: &Player) -> String {
+    let Some(first) = with(|st| peek(st, p).map(|x| (x, st.cfg.thai()))) else { return String::new() };
+    let ((n, r), th) = match first {
+        Ok(x) => x,
+        Err(line) => return line,
+    };
+    if !has_room(p, &r).await {
         return msg(th, "&cกระเป๋าเต็ม ต้องมีช่องว่างก่อน", "&cSeu inventario esta cheio: libere espaco primeiro");
     }
-    let mut rec = rec;
-    defs::claim(&st.cfg, &mut rec, days, now);
-    st.players.insert(c::game::key(p), rec);
-    st.dirty = true;
+    // Written down before the items go out, so a second claim in the meantime finds it taken
+    let taken = with(|st| {
+        let (n2, _) = peek(st, p)?;
+        if n2 != n {
+            return Err(String::new());
+        }
+        let mut rec = record(st, p).clone();
+        defs::claim(&st.cfg, &mut rec, st.rules.days.len(), c::now_secs());
+        st.players.insert(c::game::key(p), rec);
+        st.dirty = true;
+        Ok(())
+    });
+    match taken {
+        Some(Ok(())) => {}
+        Some(Err(line)) => return line,
+        None => return String::new(),
+    }
+    hand_out(p, &r).await;
     p.play_custom_sound("minecraft:entity.player.levelup", SoundCategory::Players, 0.6, 1.3);
     msg(th, &format!("&aรางวัลวันที่ {n}: &f{}", reward_name(&r, th)), &format!("&aDia {n}: &f{}", reward_name(&r, th)))
 }
 
-fn open(st: &mut State, p: &Player) {
-    let th = st.cfg.thai();
-    let now = c::now_secs();
-    let days = st.rules.days.len();
-    let rec = record(st, p).clone();
-    let state = defs::today(&st.cfg, &rec, days, now);
-    let rows = if days <= 9 { Screen::Generic9x1 } else if days <= 18 { Screen::Generic9x2 } else { Screen::Generic9x3 };
-    let gui = Gui::new(rows, c::color(if th { "&8รางวัลรายวัน" } else { "&8Recompensas diarias" }));
-    gui.set_allow_grab_items(false);
-    gui.set_allow_put_items(false);
-    let inv = gui.get_inventory();
-    // Days of the row already claimed: before today's
-    let (today_n, claimed_today) = match state {
-        Today::Open(n) => (n as usize, false),
-        Today::Claimed => (((rec.streak as usize).saturating_sub(1)) % days.max(1) + 1, true),
-    };
-    for (i, r) in st.rules.days.iter().enumerate() {
-        let n = i + 1;
-        let (material, line) = if n < today_n || (n == today_n && claimed_today) {
-            ("minecraft:lime_stained_glass_pane", if th { "&aรับแล้ว" } else { "&aColetada" })
-        } else if n == today_n {
-            ("minecraft:chest", if th { "&eวันนี้ &7| คลิกเพื่อรับ" } else { "&eHoje &7| clique para coletar" })
-        } else {
-            ("minecraft:gray_stained_glass_pane", if th { "&8ยังไม่ถึง" } else { "&8Ainda nao" })
+async fn open(p: &Player) {
+    let Some((th, rows, buttons)) = with(|st| {
+        let th = st.cfg.thai();
+        let now = c::now_secs();
+        let days = st.rules.days.len();
+        let rec = record(st, p).clone();
+        let state = defs::today(&st.cfg, &rec, days, now);
+        let rows = if days <= 9 { Screen::Generic9x1 } else if days <= 18 { Screen::Generic9x2 } else { Screen::Generic9x3 };
+        // Days of the row already claimed: before today's
+        let (today_n, claimed_today) = match state {
+            Today::Open(n) => (n as usize, false),
+            Today::Claimed => (((rec.streak as usize).saturating_sub(1)) % days.max(1) + 1, true),
         };
-        let stack = c::game::button(material, &format!("&f{} {n}", if th { "วันที่" } else { "Dia" }), &[format!("&7{}", reward_name(r, th)), line.to_owned()]);
-        if n == today_n && !claimed_today {
-            stack.set_component(DataComponent::EnchantmentGlintOverride, &[1]);
+        let mut buttons = Vec::new();
+        for (i, r) in st.rules.days.iter().enumerate() {
+            let n = i + 1;
+            let (material, line) = if n < today_n || (n == today_n && claimed_today) {
+                ("minecraft:lime_stained_glass_pane", if th { "&aรับแล้ว" } else { "&aColetada" })
+            } else if n == today_n {
+                ("minecraft:chest", if th { "&eวันนี้ &7| คลิกเพื่อรับ" } else { "&eHoje &7| clique para coletar" })
+            } else {
+                ("minecraft:gray_stained_glass_pane", if th { "&8ยังไม่ถึง" } else { "&8Ainda nao" })
+            };
+            buttons.push((material, format!("&f{} {n}", if th { "วันที่" } else { "Dia" }), [format!("&7{}", reward_name(r, th)), line.to_owned()], n == today_n && !claimed_today));
         }
-        inv.set_item(i as u32, Some(stack));
+        (th, rows, buttons)
+    }) else {
+        return;
+    };
+    let gui = Gui::new(rows, c::color(if th { "&8รางวัลรายวัน" } else { "&8Recompensas diarias" }));
+    gui.set_allow_grab_items(false).await;
+    gui.set_allow_put_items(false).await;
+    let inv = gui.get_inventory().await;
+    for (i, (material, name, lore, glint)) in buttons.into_iter().enumerate() {
+        let stack = c::game::button(material, &name, &lore).await;
+        if glint {
+            stack.set_component(DataComponent::EnchantmentGlintOverride, vec![1]).await;
+        }
+        inv.set_item(i as u32, Some(stack)).await;
     }
-    st.wins.insert(c::game::key(p));
-    p.open_gui(gui);
+    with(|st| st.wins.insert(c::game::key(p)));
+    p.open_gui(gui).await;
 }
 
-fn count_minute(st: &mut State, server: &Server) {
-    let th = st.cfg.thai();
+async fn count_minute(server: &Server) {
     for p in server.get_all_players() {
-        let rec = record(st, &p);
-        rec.played_secs += 60;
-        let rec = rec.clone();
-        let due = defs::due(&st.rules, &rec);
-        st.dirty = true;
-        for (i, times) in due {
-            let t = st.rules.playtime[i].clone();
+        let Some((th, due)) = with(|st| {
+            let rec = record(st, &p);
+            rec.played_secs += 60;
+            let rec = rec.clone();
+            st.dirty = true;
+            let due: Vec<_> = defs::due(&st.rules, &rec).into_iter().map(|(i, times)| (st.rules.playtime[i].clone(), times)).collect();
+            (st.cfg.thai(), due)
+        }) else {
+            continue;
+        };
+        for (t, times) in due {
             let mut given = 0;
             for _ in 0..times.min(10) {
-                if !give(st, &p, &t.reward) {
+                if !has_room(&p, &t.reward).await {
                     break;
                 }
+                hand_out(&p, &t.reward).await;
                 given += 1;
             }
             if given > 0 {
-                *record(st, &p).given.entry(t.id.clone()).or_default() += given;
+                with(|st| *record(st, &p).given.entry(t.id.clone()).or_default() += given);
                 c::tell(&p, &msg(th, &format!("&aรางวัลเวลาเล่น: &f{}", reward_name(&t.reward, th)), &format!("&aRecompensa por tempo de jogo: &f{}", reward_name(&t.reward, th))));
             } else {
                 c::action_bar(&p, &msg(th, "&cมีรางวัลเวลาเล่นรออยู่ แต่กระเป๋าเต็ม", "&cHa uma recompensa por tempo de jogo esperando: seu inventario esta cheio"));
@@ -198,102 +244,116 @@ fn count_minute(st: &mut State, server: &Server) {
     }
 }
 
-fn on_tick(server: Server) {
-    let jobs = {
-        let Some(mut guard) = try_lock() else { return };
-        let Some(st) = guard.as_mut() else { return };
+async fn on_tick(server: Server) {
+    if TICKING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    tick(&server).await;
+    TICKING.store(false, Ordering::Relaxed);
+}
+
+async fn tick(server: &Server) {
+    let Some((now_tick, claims)) = with(|st| {
         st.tick += 1;
         let th = st.cfg.thai();
-        for player in std::mem::take(&mut st.claims) {
-            if let Some(p) = c::game::online(&server, &player) {
-                let line = claim(st, &p);
-                c::tell(&p, &line);
-                if st.wins.contains(&player) {
-                    open(st, &p);
-                }
-            }
-        }
         for player in std::mem::take(&mut st.joins) {
-            let Some(p) = c::game::online(&server, &player) else { continue };
+            let Some(p) = c::game::online(server, &player) else { continue };
             let rec = record(st, &p).clone();
             if !st.rules.days.is_empty() && matches!(defs::today(&st.cfg, &rec, st.rules.days.len(), c::now_secs()), Today::Open(_)) {
                 let button = c::color(if th { "&a[รับรางวัลวันนี้]" } else { "&a[Coletar recompensa de hoje]" }).click_run_command("/daily claim");
                 p.send_system_message(TextComponent::text("").add_child(c::color(&msg(th, "&fรางวัลรายวันรออยู่ ", "&fUma recompensa diaria esta esperando "))).add_child(button), false);
             }
         }
-        if st.tick % 1200 == 0 {
-            count_minute(st, &server);
+        (st.tick, std::mem::take(&mut st.claims))
+    }) else {
+        return;
+    };
+    for player in claims {
+        if let Some(p) = c::game::online(server, &player) {
+            let line = claim(&p).await;
+            c::tell(&p, &line);
+            if with(|st| st.wins.contains(&player)) == Some(true) {
+                open(&p).await;
+            }
         }
-        if st.dirty && st.tick % 1200 == 600 && c::save_json(FILE, &st.players) {
+    }
+    if now_tick % 1200 == 0 {
+        count_minute(server).await;
+    }
+    let jobs = with(|st| {
+        if st.dirty && now_tick % 1200 == 600 && c::save_json(FILE, &st.players) {
             st.dirty = false;
         }
         std::mem::take(&mut st.after)
-    };
+    })
+    .unwrap_or_default();
     for cmd in jobs {
-        server.execute_command(&cmd, ServerSender::Console);
+        server.execute_command(cmd, ServerSender::Console).await;
     }
 }
 
-type Data<E> = <E as FromIntoEvent>::Data;
-
 struct OnClick;
 impl EventHandler<InventoryClickEvent> for OnClick {
-    fn handle(&self, _server: Server, mut e: Data<InventoryClickEvent>) -> Data<InventoryClickEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, InventoryClickEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.window_type.is_none() {
-            return e;
+            return;
         }
-        if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
-            let me = c::game::key(&e.player);
-            if st.wins.contains(&me) {
-                e.cancelled = true;
-                if (0..defs::MAX_DAYS as i16).contains(&e.raw_slot) && !st.claims.contains(&me) {
-                    st.claims.push(me);
-                }
+        let me = c::game::key(&e.player);
+        let mine = with(|st| {
+            let mine = st.wins.contains(&me);
+            if mine && (0..defs::MAX_DAYS as i16).contains(&e.raw_slot) && !st.claims.contains(&me) {
+                st.claims.push(me.clone());
             }
+            mine
+        });
+        if mine == Some(true) {
+            let _ = ev.update(|e| e.cancelled = true);
         }
-        e
     }
 }
 
 struct OnClose;
 impl EventHandler<InventoryCloseEvent> for OnClose {
-    fn handle(&self, _server: Server, e: Data<InventoryCloseEvent>) -> Data<InventoryCloseEvent> {
-        if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
-            st.wins.remove(&c::game::key(&e.player));
-        }
-        e
+    async fn handle(&self, _server: Server, ev: EventRef<'_, InventoryCloseEvent>) {
+        let Ok(e) = ev.get() else { return };
+        with(|st| st.wins.remove(&c::game::key(&e.player)));
     }
 }
 
 struct OnJoin;
 impl EventHandler<PlayerJoinEvent> for OnJoin {
-    fn handle(&self, _server: Server, e: Data<PlayerJoinEvent>) -> Data<PlayerJoinEvent> {
-        if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut())
-            && st.cfg.remind_on_join
-        {
-            st.joins.push(c::game::key(&e.player));
-        }
-        e
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerJoinEvent>) {
+        let Ok(e) = ev.get() else { return };
+        with(|st| {
+            if st.cfg.remind_on_join {
+                st.joins.push(c::game::key(&e.player));
+            }
+        });
     }
 }
 
-fn run(st: &mut State, sender: &CommandSender, w: &[String]) -> Vec<String> {
+/// What a command does after the state is let go.
+enum Then {
+    Nothing,
+    Open(Player),
+    Claim(Player),
+}
+
+fn run(st: &mut State, me: Option<Player>, admin: bool, w: &[String]) -> (Vec<String>, Then) {
     let th = st.cfg.thai();
-    let me = c::sender_player(sender);
-    let admin = c::has_perm(sender, &format!("{NS}:admin"));
     let in_game = || vec![msg(th, "&cใช้ได้ในเกมเท่านั้น", "&cSo dentro do jogo")];
-    match w.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+    let lines = match w.first().map(|s| s.to_ascii_lowercase()).as_deref() {
         None => {
-            let Some(p) = me else { return in_game() };
-            open(st, &p);
-            Vec::new()
+            let Some(p) = me else { return (in_game(), Then::Nothing) };
+            return (Vec::new(), Then::Open(p));
         }
         Some("claim") => {
-            let Some(p) = me else { return in_game() };
-            vec![claim(st, &p)]
+            let Some(p) = me else { return (in_game(), Then::Nothing) };
+            return (Vec::new(), Then::Claim(p));
         }
         Some("playtime") => {
-            let Some(p) = me else { return in_game() };
+            let Some(p) = me else { return (in_game(), Then::Nothing) };
             let rec = record(st, &p).clone();
             let mut out = vec![msg(th, &format!("&fเวลาเล่น {}", c::hms(rec.played_secs)), &format!("&fTempo de jogo {}", c::hms(rec.played_secs)))];
             for t in &st.rules.playtime {
@@ -312,7 +372,7 @@ fn run(st: &mut State, sender: &CommandSender, w: &[String]) -> Vec<String> {
             out
         }
         Some("reset") if admin => {
-            let Some(name) = w.get(1) else { return vec![msg(th, "&f/daily reset <ผู้เล่น>", "&f/daily reset <jogador>")] };
+            let Some(name) = w.get(1) else { return (vec![msg(th, "&f/daily reset <ผู้เล่น>", "&f/daily reset <jogador>")], Then::Nothing) };
             let found = st.players.values_mut().find(|r| r.name.eq_ignore_ascii_case(name));
             match found {
                 Some(r) => {
@@ -332,20 +392,24 @@ fn run(st: &mut State, sender: &CommandSender, w: &[String]) -> Vec<String> {
             }
             out
         }
-    }
+    };
+    (lines, Then::Nothing)
 }
 
 struct Cmd;
 impl CommandHandler for Cmd {
-    fn handle(&self, sender: CommandSender, _server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, _server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let w = c::words(&args, "args");
-        let lines = {
-            let Some(mut guard) = try_lock() else { return Ok(0) };
-            let Some(st) = guard.as_mut() else { return Ok(0) };
-            run(st, &sender, &w)
-        };
+        let admin = c::has_perm(&sender, &format!("{NS}:admin")).await;
+        let me = c::sender_player(&sender);
+        let Some((lines, then)) = with(|st| run(st, me, admin, &w)) else { return Ok(0) };
         for line in lines {
             c::reply(&sender, &line);
+        }
+        match then {
+            Then::Nothing => {}
+            Then::Open(p) => open(&p).await,
+            Then::Claim(p) => c::reply(&sender, &claim(&p).await),
         }
         Ok(1)
     }
@@ -369,7 +433,7 @@ impl Plugin for Rewards {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<(), String> {
+    async fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         let _ = context.register_permission(&Permission { node: format!("{NS}:use"), description: "Claim rewards".into(), default: PermissionDefault::Allow, children: vec![] });
         let _ = context.register_permission(&Permission { node: format!("{NS}:admin"), description: "Manage rewards".into(), default: PermissionDefault::Op(PermissionLevel::Two), children: vec![] });
@@ -378,16 +442,16 @@ impl Plugin for Rewards {
         c::log_info(&format!("{} day(s), {} playtime reward(s){}", rules.days.len(), rules.playtime.len(), if notes.is_empty() { String::new() } else { format!(", {} thing(s) to look at (/daily reload)", notes.len()) }));
         *STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(State { cfg, rules, notes, players, wins: HashSet::new(), claims: Vec::new(), joins: Vec::new(), after: Vec::new(), tick: 0, dirty: false });
         let cmd = Command::new(&["daily".to_owned(), NS.to_owned()], "Rewards").execute(Cmd).then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Cmd));
-        context.register_command(cmd, &format!("{NS}:use"));
-        context.register_event_handler(OnClick, EventPriority::Normal, true)?;
-        context.register_event_handler(OnClose, EventPriority::Normal, false)?;
-        context.register_event_handler(OnJoin, EventPriority::Normal, false)?;
-        context.schedule_repeating_task(1, 1, on_tick);
+        context.register_command(cmd, format!("{NS}:use")).await;
+        context.register_event_handler(OnClick, EventPriority::Normal, true);
+        context.register_event_handler(OnClose, EventPriority::Normal, false);
+        context.register_event_handler(OnJoin, EventPriority::Normal, false);
+        schedule_repeating_task(1, 1, on_tick);
         c::mark_running(VERSION);
         Ok(())
     }
 
-    fn on_unload(&self, _context: Context) -> Result<(), String> {
+    async fn on_unload(&self, _context: Context) -> Result<(), String> {
         c::mark_stopped();
         if let Ok(mut guard) = STATE.lock()
             && let Some(st) = guard.as_mut()
@@ -398,7 +462,7 @@ impl Plugin for Rewards {
     }
 
     /// `%rewards_streak%`, `%rewards_playtime%` (hours) for the Placeholders plugin.
-    fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
+    async fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
         let v: serde_json::Value = serde_json::from_slice(&message).map_err(|e| e.to_string())?;
         let guard = try_lock().ok_or("busy")?;
         let st = guard.as_ref().ok_or("not loaded")?;

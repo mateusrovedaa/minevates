@@ -8,15 +8,16 @@ use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::common::{BlockPos, Hand};
 use pumpkin_plugin_api::events::{
     BlockBreakEvent, BlockBurnEvent, BlockExplodeEvent, BlockFromToEvent, BlockPistonExtendEvent, BlockPistonRetractEvent, BlockPlaceEvent,
-    BlockSpreadEvent, CreatureSpawnEvent, EntityDamageByEntityEvent, EntityExplodeEvent, EventHandler, EventPriority, FromIntoEvent,
-    InteractAction, PlayerBucketEmptyEvent, PlayerBucketFillEvent, PlayerInteractEntityEvent, PlayerInteractEvent, PlayerLeaveEvent,
+    BlockSpreadEvent, CreatureSpawnEvent, EntityDamageByEntityEvent, EntityExplodeEvent, EventHandler, EventPriority, EventRef,
+    PlayerBucketEmptyEvent, PlayerBucketFillEvent, PlayerInteractEntityEvent, PlayerInteractEvent, PlayerLeaveEvent,
     ProjectileLaunchEvent, SignChangeEvent,
 };
+use pumpkin_plugin_api::host::event::InteractAction;
 use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
 use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA};
 use pumpkin_plugin_api::player::Player;
-use pumpkin_plugin_api::wit::pumpkin::plugin::event::EntityInteractionAction;
-use pumpkin_plugin_api::scheduler::SchedulerExt;
+use pumpkin_plugin_api::events_wit::EntityInteractionAction;
+use pumpkin_plugin_api::scheduler::schedule_repeating_task;
 use pumpkin_plugin_api::{Context, Plugin, PluginMetadata, Server, register_plugin};
 
 use crate::land::{self, Book, Claim, Config, Ledger, Problem};
@@ -99,11 +100,12 @@ fn tr<'a>(th: bool, thai: &'a str, english: &'a str) -> &'a str {
     if th { thai } else { english }
 }
 
-fn held(p: &Player) -> String {
-    p.get_inventory_item(p.get_selected_slot())
-        .filter(|s| s.get_count() > 0)
-        .map(|s| land::short(&s.get_registry_key()).to_lowercase())
-        .unwrap_or_default()
+async fn held(p: &Player) -> String {
+    let Some(s) = p.get_inventory_item(p.get_selected_slot()) else { return String::new() };
+    if s.get_count().await == 0 {
+        return String::new();
+    }
+    land::short(&s.get_registry_key().await).to_lowercase()
 }
 
 fn free(st: &State, k: &str) -> i64 {
@@ -162,37 +164,45 @@ fn deny(p: &Player, th: bool, owner: &str) {
 }
 
 /// May this player do something needing `need` at this column? Says why not.
-fn may(p: &Player, x: i32, z: i32, need: u8) -> bool {
-    let Some(mut guard) = try_lock() else { return true };
-    let Some(st) = guard.as_mut() else { return true };
-    let dim = p.get_world().get_dimension();
+async fn may(p: &Player, x: i32, z: i32, need: u8) -> bool {
     let k = key(p);
-    if st.ignoring.contains(&k) {
-        return true;
-    }
-    let name = p.get_name();
-    let lower = name.to_lowercase();
-    // MINEVATES PATCH: a peaceful clan's land and the band around it (issue #103)
-    let pacifico = st.book.pacifico_em(&st.pacificos, &dim, x, z, st.cfg.pacifico_faixa).map(|(pc, cl)| (pc.tag.clone(), pc.membros.contains(&k) || cl.level_of(&k, &lower) >= need));
-    let Some(cl) = st.book.at(&dim, x, z) else {
-        return match pacifico {
-            Some((tag, false)) => {
-                negar_pacifico(st, p, &tag, &dim, x, z);
-                false
-            }
-            _ => true,
+    // (owner of the claim here, whether its clan may, the peaceful clan here, language)
+    let (cl, pacifico, th) = {
+        let Some(mut guard) = try_lock() else { return true };
+        let Some(st) = guard.as_mut() else { return true };
+        let dim = p.get_world().get_dimension();
+        if st.ignoring.contains(&k) {
+            return true;
+        }
+        let lower = p.get_name().to_lowercase();
+        // MINEVATES PATCH: a peaceful clan's land and the band around it (issue #103)
+        let pacifico = st.book.pacifico_em(&st.pacificos, &dim, x, z, st.cfg.pacifico_faixa).map(|(pc, cl)| (pc.tag.clone(), pc.membros.contains(&k) || cl.level_of(&k, &lower) >= need));
+        let Some(cl) = st.book.at(&dim, x, z) else {
+            return match pacifico {
+                Some((tag, false)) => {
+                    negar_pacifico(st, p, &tag, &dim, x, z);
+                    false
+                }
+                _ => true,
+            };
         };
+        if cl.level_of(&k, &lower) >= need || pacifico.as_ref().is_some_and(|(_, ok)| *ok) {
+            return true;
+        }
+        ((cl.owner.clone(), cl.owner_name.clone(), cl.trust.get(land::CLAN).copied().unwrap_or(0)), pacifico.map(|(tag, _)| (tag, dim)), st.cfg.thai())
     };
-    if cl.level_of(&k, &lower) >= need || pacifico.as_ref().is_some_and(|(_, ok)| *ok) {
-        return true;
-    }
-    let (owner, owner_name, clan_level) = (cl.owner.clone(), cl.owner_name.clone(), cl.trust.get(land::CLAN).copied().unwrap_or(0));
-    if clan_level >= need && same_clan(st, &k, &owner) {
+    let (owner, owner_name, clan_level) = cl;
+    if clan_level >= need && same_clan(&k, &owner).await {
         return true;
     }
     match pacifico {
-        Some((tag, _)) => negar_pacifico(st, p, &tag, &dim, x, z),
-        None => deny(p, st.cfg.thai(), &owner_name),
+        // Busy (should not happen: no guard crosses an await): still refused, only the alert is lost
+        Some((tag, dim)) => {
+            if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
+                negar_pacifico(st, p, &tag, &dim, x, z);
+            }
+        }
+        None => deny(p, th, &owner_name),
     }
     false
 }
@@ -210,33 +220,39 @@ fn negar_pacifico(st: &mut State, p: &Player, tag: &str, dim: &str, x: i32, z: i
     st.alertas.push((k, format!("{} tentou mexer no territorio pacifico do [{tag}] ({mundo} {x} {z})", p.get_name())));
 }
 
-/// Both players are in the same clan. Asks the Clans plugin, at most every 30 s per player.
-fn same_clan(st: &mut State, a: &str, b: &str) -> bool {
-    let mut tag = |k: &str| {
-        let now = c::now_secs();
-        if let Some((t, at)) = st.clans.get(k)
-            && now < at + 30
-        {
-            return t.clone();
-        }
-        let t = c::ipc("clans", &serde_json::json!({ "kind": "clan", "player": k })).and_then(|v| v.get("tag")?.as_str().map(str::to_owned));
-        st.clans.insert(k.to_owned(), (t.clone(), now));
-        t
-    };
-    let ta = tag(a);
-    ta.is_some() && ta == tag(b)
-}
-
 /// MINEVATES PATCH: no claim on a region of the server where building is refused (a /claim had made one inside the
 /// spawn: it blocked a Christmas present and the spawn's doors and buttons for everybody). Asked of the regions plugin.
 /// ponytail: no answer (regions not installed, or busy that instant) lets the claim through; refuse then if it matters.
 fn regions_allow(k: &str, dim: &str, a: (i32, i32), b: (i32, i32)) -> Result<(), Problem> {
     let ask = serde_json::json!({ "kind": "area", "flag": "build", "world": dim, "x1": a.0, "z1": a.1, "x2": b.0, "z2": b.1, "player": k });
-    let answer = c::ipc("regions", &ask);
+    // Called with the state held: Regions answers from its own state and never calls back here
+    let answer = c::block_on(c::ipc("regions", &ask));
     match answer.as_ref().and_then(|a| a.get("regions")?.as_array()?.first()) {
         Some(id) => Err(Problem::Protected(id.as_str().unwrap_or_default().to_owned())),
         None => Ok(()),
     }
+}
+
+/// A player's clan tag. Asks the Clans plugin, at most every 30 s per player.
+async fn clan_tag(k: &str) -> Option<String> {
+    let now = c::now_secs();
+    if let Some(st) = try_lock().as_ref().and_then(|g| g.as_ref())
+        && let Some((t, at)) = st.clans.get(k)
+        && now < at + 30
+    {
+        return t.clone();
+    }
+    let t = c::ipc("clans", &serde_json::json!({ "kind": "clan", "player": k })).await.and_then(|v| v.get("tag")?.as_str().map(str::to_owned));
+    if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
+        st.clans.insert(k.to_owned(), (t.clone(), now));
+    }
+    t
+}
+
+/// Both players are in the same clan.
+async fn same_clan(a: &str, b: &str) -> bool {
+    let ta = clan_tag(a).await;
+    ta.is_some() && ta == clan_tag(b).await
 }
 
 /// A right click with the claim tool.
@@ -300,11 +316,12 @@ fn valid_target(name: &str) -> bool {
     name == land::PUBLIC || name == land::CLAN || ((1..=32).contains(&name.len()) && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.'))
 }
 
-fn is_admin(sender: &CommandSender) -> bool {
-    c::has_perm(sender, &format!("{NS}:admin"))
+async fn is_admin(sender: &CommandSender) -> bool {
+    c::has_perm(sender, &format!("{NS}:admin")).await
 }
 
-fn run(st: &mut State, server: &Server, sender: &CommandSender, verb: &str, w: &[String]) -> Vec<String> {
+/// `admin`: the sender has `claims:admin`, asked before the state is locked.
+fn run(st: &mut State, server: &Server, sender: &CommandSender, admin: bool, verb: &str, w: &[String]) -> Vec<String> {
     let th = st.cfg.thai();
     let arg = w.first().map_or("", String::as_str);
     let ingame = || vec![tr(th, "&cคำสั่งนี้ใช้ได้เฉพาะในเกม", "&cEste comando so funciona dentro do jogo").to_owned()];
@@ -337,7 +354,7 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, verb: &str, w: &
             }
         }
         "abandonclaim" | "deleteclaim" => {
-            if verb == "deleteclaim" && !is_admin(sender) {
+            if verb == "deleteclaim" && !admin {
                 return Vec::new();
             }
             let Some((_, dim, x, z)) = &spot else { return ingame() };
@@ -441,7 +458,7 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, verb: &str, w: &
             vec![format!("&a{} {}", tr(th, "ระเบิดในที่ดินนี้:", "Explosoes neste Terreno:"), if on { tr(th, "ทำลายได้", "permitidas") } else { tr(th, "กันไว้", "bloqueadas") })]
         }
         "ignoreclaims" => {
-            if !is_admin(sender) {
+            if !admin {
                 return Vec::new();
             }
             let Some((k, ..)) = &spot else { return ingame() };
@@ -449,7 +466,7 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, verb: &str, w: &
             vec![format!("&e{} {}", tr(th, "ข้ามการป้องกันที่ดิน:", "Ignorando Terrenos:"), if on { tr(th, "เปิด", "ligado") } else { tr(th, "ปิด", "desligado") })]
         }
         "adjustclaimblocks" => {
-            if !is_admin(sender) {
+            if !admin {
                 return Vec::new();
             }
             let (Some(target), Some(amount)) = (w.first(), w.get(1).and_then(|s| s.parse::<i64>().ok())) else {
@@ -469,7 +486,7 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, verb: &str, w: &
             vec![format!("&a{target}: {} &f{}", tr(th, "บล็อกจองเหลือ", "blocos de Terreno restantes"), free(st, &k))]
         }
         "transferclaim" => {
-            if !is_admin(sender) {
+            if !admin {
                 return Vec::new();
             }
             let Some((_, dim, x, z)) = &spot else { return ingame() };
@@ -481,7 +498,7 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, verb: &str, w: &
             vec![format!("&a{} {}", tr(th, "โอนที่ดินให้", "O Terreno agora pertence a"), to.get_name())]
         }
         "reload" => {
-            if !is_admin(sender) {
+            if !admin {
                 return Vec::new();
             }
             st.cfg = load();
@@ -499,17 +516,18 @@ fn run(st: &mut State, server: &Server, sender: &CommandSender, verb: &str, w: &
 struct Cmd(&'static str);
 
 impl CommandHandler for Cmd {
-    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let mut w = c::words(&args, "args");
         let verb = if self.0 == NS {
             if w.is_empty() { String::new() } else { w.remove(0).to_lowercase() }
         } else {
             self.0.to_owned()
         };
+        let admin = is_admin(&sender).await;
         let lines = {
             let Some(mut guard) = try_lock() else { return Ok(0) };
             let Some(st) = guard.as_mut() else { return Ok(0) };
-            run(st, &server, &sender, &verb, &w)
+            run(st, &server, &sender, admin, &verb, &w)
         };
         for line in lines {
             c::reply(&sender, &format!("{PREFIX}{line}"));
@@ -518,8 +536,25 @@ impl CommandHandler for Cmd {
     }
 }
 
+/// MINEVATES PATCH: the peaceful clans, as Clans says them (`None`: no answer, keep what we had).
+async fn pacificos() -> Option<Vec<land::Pacifico>> {
+    let list = c::ipc("clans", &serde_json::json!({ "kind": "pacificos" })).await?.get("clans")?.as_array()?.clone();
+    Some(
+        list.iter()
+            .map(|c| land::Pacifico {
+                tag: c.get("tag").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+                membros: c.get("membros").and_then(serde_json::Value::as_array).map(|m| m.iter().filter_map(|k| k.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
+            })
+            .collect(),
+    )
+}
+
 /// Once a second: take marker blocks back, earn claim blocks, save.
-fn on_tick(server: Server) {
+async fn on_tick(server: Server) {
+    // MINEVATES PATCH: peaceful clans (issue #103), asked every 10 s before the state is locked
+    let ask_now = try_lock().as_ref().and_then(|g| g.as_ref()).is_some_and(|st| (st.secs + 1) % 10 == 1);
+    let pacificos = if ask_now { pacificos().await } else { None };
+    let (alertas, players) = {
     let Some(mut guard) = try_lock() else { return };
     let Some(st) = guard.as_mut() else { return };
     st.secs += 1;
@@ -539,20 +574,8 @@ fn on_tick(server: Server) {
     if !st.arrows.is_empty() {
         st.arrows.retain(|_, (_, until)| *until > now);
     }
-    // MINEVATES PATCH: peaceful clans (issue #103)
-    if st.secs % 10 == 1 {
-        st.pacificos = c::ipc("clans", &serde_json::json!({ "kind": "pacificos" }))
-            .and_then(|v| v.get("clans").cloned())
-            .and_then(|v| serde_json::from_value::<Vec<serde_json::Value>>(v).ok())
-            .map(|list| {
-                list.iter()
-                    .map(|c| land::Pacifico {
-                        tag: c.get("tag").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
-                        membros: c.get("membros").and_then(serde_json::Value::as_array).map(|m| m.iter().filter_map(|k| k.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_else(|| std::mem::take(&mut st.pacificos));
+    if let Some(list) = pacificos {
+        st.pacificos = list;
     }
     for p in &players {
         let k = key(p);
@@ -570,12 +593,6 @@ fn on_tick(server: Server) {
             st.vistos.insert(k, aqui);
         }
     }
-    for (_, texto) in std::mem::take(&mut st.alertas) {
-        for staff in players.iter().filter(|s| s.has_permission(&format!("{NS}:admin"))) {
-            c::tell(staff, &format!("{PREFIX}&c[Alerta] &f{texto}"));
-        }
-        let _ = c::ipc("eventos", &serde_json::json!({ "kind": "discord", "admin": true, "texto": format!("🚨 {texto}") }));
-    }
     if st.secs % 60 == 0 {
         for p in &players {
             let ledger = st.ledgers.entry(key(p)).or_default();
@@ -587,22 +604,32 @@ fn on_tick(server: Server) {
     if st.secs % 30 == 0 && st.dirty {
         save(st);
     }
+    (std::mem::take(&mut st.alertas), players)
+    };
+    for (_, texto) in alertas {
+        for staff in &players {
+            if staff.has_permission(format!("{NS}:admin")).await {
+                c::tell(staff, &format!("{PREFIX}&c[Alerta] &f{texto}"));
+            }
+        }
+        let _ = c::ipc("eventos", &serde_json::json!({ "kind": "discord", "admin": true, "texto": format!("🚨 {texto}") })).await;
+    }
 }
-
-type Data<E> = <E as FromIntoEvent>::Data;
 
 macro_rules! needs_build {
     ($handler:ident, $event:ty, $player:expr, $pos:expr) => {
         struct $handler;
         impl EventHandler<$event> for $handler {
-            fn handle(&self, _server: Server, mut e: Data<$event>) -> Data<$event> {
-                let player: fn(&Data<$event>) -> Option<&Player> = $player;
-                let pos: fn(&Data<$event>) -> (i32, i32) = $pos;
+            async fn handle(&self, _server: Server, ev: EventRef<'_, $event>) {
+                let Ok(e) = ev.get() else { return };
+                let player: fn(&$event) -> Option<&Player> = $player;
+                let pos: fn(&$event) -> (i32, i32) = $pos;
                 let (x, z) = pos(&e);
-                if player(&e).is_some_and(|p| !may(p, x, z, land::BUILD)) {
-                    e.cancelled = true;
+                if let Some(p) = player(&e)
+                    && !may(p, x, z, land::BUILD).await
+                {
+                    let _ = ev.update(|e| e.cancelled = true);
                 }
-                e
             }
         }
     };
@@ -617,27 +644,28 @@ needs_build!(OnSpawnEgg, CreatureSpawnEvent, |e| e.player.as_ref(), |e| (e.posit
 
 struct OnInteract;
 impl EventHandler<PlayerInteractEvent> for OnInteract {
-    fn handle(&self, _server: Server, mut e: Data<PlayerInteractEvent>) -> Data<PlayerInteractEvent> {
-        let (InteractAction::RightClickBlock, Some(at)) = (&e.action, &e.clicked_pos) else { return e };
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerInteractEvent>) {
+        let Ok(e) = ev.get() else { return };
+        let (InteractAction::RightClickBlock, Some(at)) = (&e.action, &e.clicked_pos) else { return };
         let (x, y, z) = (at.x, at.y, at.z);
         let p = &e.player;
-        let item = held(p);
+        let item = held(p).await;
         let (tool, stick) = match try_lock().as_ref().and_then(|g| g.as_ref()) {
             Some(st) => (item == st.cfg.claim_tool, item == st.cfg.inspect_tool),
-            None => return e,
+            None => return,
         };
         if tool || stick {
-            if tool && !p.has_permission(&format!("{NS}:claim")) {
-                return e;
+            if tool && !p.has_permission(format!("{NS}:claim")).await {
+                return;
             }
-            e.cancelled = true;
-            let Some(mut guard) = try_lock() else { return e };
-            let Some(st) = guard.as_mut() else { return e };
+            let _ = ev.update(|e| e.cancelled = true);
+            let Some(mut guard) = try_lock() else { return };
+            let Some(st) = guard.as_mut() else { return };
             // The client sends one click per hand
             let now = now_ms();
             let session = st.sessions.entry(key(p)).or_default();
             if session.last_click.is_some_and(|(pos, at)| pos == (x, y, z) && now.saturating_sub(at) < 300) {
-                return e;
+                return;
             }
             session.last_click = Some(((x, y, z), now));
             if tool {
@@ -653,28 +681,28 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
                     None => c::tell(p, &format!("{PREFIX}&7{}", tr(th, "ตรงนี้ยังไม่มีใครจอง", "Ninguem criou Terreno aqui"))),
                 }
             }
-            return e;
+            return;
         }
         if land::is_bucket(&item) {
             // The fluid lands beside the clicked block: nobody pours across a border
-            if [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| !may(p, x + dx, z + dz, land::BUILD)) {
-                e.cancelled = true;
+            for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if !may(p, x + dx, z + dz, land::BUILD).await {
+                    let _ = ev.update(|e| e.cancelled = true);
+                    break;
+                }
             }
-            return e;
+            return;
         }
         let need = land::block_needs(&e.block).max(if land::item_changes_world(&item) { land::BUILD } else { 0 });
-        if need > 0 && !may(p, x, z, need) {
-            e.cancelled = true;
+        if need > 0 && !may(p, x, z, need).await {
+            let _ = ev.update(|e| e.cancelled = true);
         }
-        e
     }
 }
 
-/// MINEVATES PATCH: only the claims of the explosion's world when Pumpkin says which (patch 0066);
-/// with an older one, a claim at these columns in any dimension counts, as before.
-fn blast_blocked(server: &Server, x: i32, z: i32) -> bool {
-    let dim = c::event_dimension(server);
-    let dim = dim.as_deref();
+/// MINEVATES PATCH: only the claims of the explosion's world (the event says which).
+fn blast_blocked(dim: &str, x: i32, z: i32) -> bool {
+    let dim = Some(dim);
     // MINEVATES PATCH: a peaceful clan's band too (issue #103)
     try_lock().as_ref().and_then(|g| g.as_ref()).is_some_and(|st| {
         st.cfg.protect_explosions && st.book.in_dim(dim).any(|cl| !cl.explosions && cl.distance(x, z) <= 6)
@@ -684,21 +712,21 @@ fn blast_blocked(server: &Server, x: i32, z: i32) -> bool {
 
 struct OnEntityExplode;
 impl EventHandler<EntityExplodeEvent> for OnEntityExplode {
-    fn handle(&self, server: Server, mut e: Data<EntityExplodeEvent>) -> Data<EntityExplodeEvent> {
-        if blast_blocked(&server, e.position.0.floor() as i32, e.position.2.floor() as i32) {
-            e.cancelled = true;
+    async fn handle(&self, _server: Server, ev: EventRef<'_, EntityExplodeEvent>) {
+        let Ok(e) = ev.get() else { return };
+        if blast_blocked(&e.target_world.get_dimension(), e.position.0.floor() as i32, e.position.2.floor() as i32) {
+            let _ = ev.update(|e| e.cancelled = true);
         }
-        e
     }
 }
 
 struct OnBlockExplode;
 impl EventHandler<BlockExplodeEvent> for OnBlockExplode {
-    fn handle(&self, server: Server, mut e: Data<BlockExplodeEvent>) -> Data<BlockExplodeEvent> {
-        if blast_blocked(&server, e.block_pos.x, e.block_pos.z) {
-            e.cancelled = true;
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockExplodeEvent>) {
+        let Ok(e) = ev.get() else { return };
+        if blast_blocked(&e.target_world.get_dimension(), e.block_pos.x, e.block_pos.z) {
+            let _ = ev.update(|e| e.cancelled = true);
         }
-        e
     }
 }
 
@@ -706,17 +734,18 @@ impl EventHandler<BlockExplodeEvent> for OnBlockExplode {
 /// the one where the source block really is a fluid.
 struct OnFlow;
 impl EventHandler<BlockFromToEvent> for OnFlow {
-    fn handle(&self, server: Server, mut e: Data<BlockFromToEvent>) -> Data<BlockFromToEvent> {
-        let Some(guard) = try_lock() else { return e };
-        let Some(st) = guard.as_ref() else { return e };
+    async fn handle(&self, server: Server, ev: EventRef<'_, BlockFromToEvent>) {
+        let Ok(e) = ev.get() else { return };
+        let Some(guard) = try_lock() else { return };
+        let Some(st) = guard.as_ref() else { return };
         if !st.cfg.protect_fluids || st.book.claims.is_empty() {
-            return e;
+            return;
         }
         let (from, to) = ((e.from_pos.x, e.from_pos.z), (e.to_pos.x, e.to_pos.z));
         let mut dims: Vec<&str> = st.book.claims.iter().filter(|cl| cl.covers(to.0, to.1) && !cl.covers(from.0, from.1)).map(|cl| cl.dim.as_str()).collect();
         dims.dedup();
         if dims.is_empty() {
-            return e;
+            return;
         }
         for world in server.get_all_worlds() {
             if !dims.contains(&world.get_dimension().as_str()) {
@@ -724,71 +753,69 @@ impl EventHandler<BlockFromToEvent> for OnFlow {
             }
             let source = world.get_block(BlockPos { x: e.from_pos.x, y: e.from_pos.y, z: e.from_pos.z }).name;
             if source.contains("water") || source.contains("lava") {
-                e.cancelled = true;
+                let _ = ev.update(|e| e.cancelled = true);
                 break;
             }
         }
-        e
     }
 }
 
 /// A piston outside every claim but right beside one could push blocks into it. MINEVATES PATCH:
-/// only claims of the piston's world when Pumpkin says which (patch 0066).
-fn piston_blocked(server: &Server, x: i32, z: i32) -> bool {
-    let dim = c::event_dimension(server);
-    try_lock().as_ref().and_then(|g| g.as_ref()).is_some_and(|st| st.cfg.protect_pistons && st.book.piston_risk(dim.as_deref(), x, z))
+/// only claims of the piston's world.
+fn piston_blocked(dim: &str, x: i32, z: i32) -> bool {
+    try_lock().as_ref().and_then(|g| g.as_ref()).is_some_and(|st| st.cfg.protect_pistons && st.book.piston_risk(Some(dim), x, z))
 }
 
 struct OnPistonOut;
 impl EventHandler<BlockPistonExtendEvent> for OnPistonOut {
-    fn handle(&self, server: Server, mut e: Data<BlockPistonExtendEvent>) -> Data<BlockPistonExtendEvent> {
-        if piston_blocked(&server, e.block_pos.x, e.block_pos.z) {
-            e.cancelled = true;
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockPistonExtendEvent>) {
+        let Ok(e) = ev.get() else { return };
+        if piston_blocked(&e.target_world.get_dimension(), e.block_pos.x, e.block_pos.z) {
+            let _ = ev.update(|e| e.cancelled = true);
         }
-        e
     }
 }
 
 struct OnPistonIn;
 impl EventHandler<BlockPistonRetractEvent> for OnPistonIn {
-    fn handle(&self, server: Server, mut e: Data<BlockPistonRetractEvent>) -> Data<BlockPistonRetractEvent> {
-        if piston_blocked(&server, e.block_pos.x, e.block_pos.z) {
-            e.cancelled = true;
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockPistonRetractEvent>) {
+        let Ok(e) = ev.get() else { return };
+        if piston_blocked(&e.target_world.get_dimension(), e.block_pos.x, e.block_pos.z) {
+            let _ = ev.update(|e| e.cancelled = true);
         }
-        e
     }
 }
 
 struct OnBurn;
 impl EventHandler<BlockBurnEvent> for OnBurn {
-    fn handle(&self, _server: Server, mut e: Data<BlockBurnEvent>) -> Data<BlockBurnEvent> {
-        let Some(guard) = try_lock() else { return e };
-        let Some(st) = guard.as_ref() else { return e };
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockBurnEvent>) {
+        let Ok(e) = ev.get() else { return };
+        let Some(guard) = try_lock() else { return };
+        let Some(st) = guard.as_ref() else { return };
         if st.cfg.protect_fire && !st.book.claims.is_empty() && st.book.at(&e.target_world.get_dimension(), e.block_pos.x, e.block_pos.z).is_some() {
-            e.cancelled = true;
+            let _ = ev.update(|e| e.cancelled = true);
         }
-        e
     }
 }
 
 /// Fire may not spread from outside a claim into it.
 struct OnSpread;
 impl EventHandler<BlockSpreadEvent> for OnSpread {
-    fn handle(&self, _server: Server, mut e: Data<BlockSpreadEvent>) -> Data<BlockSpreadEvent> {
-        let Some(guard) = try_lock() else { return e };
-        let Some(st) = guard.as_ref() else { return e };
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockSpreadEvent>) {
+        let Ok(e) = ev.get() else { return };
+        let Some(guard) = try_lock() else { return };
+        let Some(st) = guard.as_ref() else { return };
         if !st.cfg.protect_fire || st.book.claims.is_empty() {
-            return e;
+            return;
         }
         let dim = e.target_world.get_dimension();
         let target = st.book.at_id(&dim, e.target_pos.x, e.target_pos.z);
         if target.is_some() && target != st.book.at_id(&dim, e.source_pos.x, e.source_pos.z) {
             let source = e.target_world.get_block(BlockPos { x: e.source_pos.x, y: e.source_pos.y, z: e.source_pos.z }).name;
             if source.contains("fire") {
-                e.cancelled = true;
+                let _ = ev.update(|e| e.cancelled = true);
             }
         }
-        e
     }
 }
 
@@ -804,74 +831,74 @@ fn nearby(p: &Player, id: i32, reach: f64) -> Option<(String, i32, i32)> {
 /// Hitting animals, decorations and other players on claimed land.
 struct OnHit;
 impl EventHandler<EntityDamageByEntityEvent> for OnHit {
-    fn handle(&self, server: Server, mut e: Data<EntityDamageByEntityEvent>) -> Data<EntityDamageByEntityEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, EntityDamageByEntityEvent>) {
+        let Ok(e) = ev.get() else { return };
         let (entities, pvp, any) = match try_lock().as_ref().and_then(|g| g.as_ref()) {
             Some(st) => (st.cfg.protect_entities, st.cfg.claim_pvp, !st.book.claims.is_empty()),
-            None => return e,
+            None => return,
         };
         if !any || (!entities && pvp) {
-            return e;
+            return;
         }
         // A player's own hit, or an arrow whose shooter we saw; a mob's hit is not ours to judge
         let shot_by = try_lock().as_ref().and_then(|g| g.as_ref()).and_then(|st| st.arrows.get(&e.damager_id).map(|(shooter, _)| *shooter));
         let damager = shot_by.unwrap_or(e.damager_id);
         let players = server.get_all_players();
-        let Some(attacker) = players.iter().find(|p| p.as_entity().get_id() as i32 == damager) else { return e };
+        let Some(attacker) = players.iter().find(|p| p.as_entity().get_id() as i32 == damager) else { return };
         if let Some(victim) = players.iter().find(|p| p.as_entity().get_id() as i32 == e.entity_id) {
             if pvp {
-                return e;
+                return;
             }
             let (pos, dim) = (victim.get_position(), victim.get_world().get_dimension());
             let on_claim = try_lock().as_ref().and_then(|g| g.as_ref()).is_some_and(|st| st.book.at(&dim, pos.0.floor() as i32, pos.2.floor() as i32).is_some());
             if on_claim {
-                e.cancelled = true;
+                let _ = ev.update(|e| e.cancelled = true);
                 let th = try_lock().as_ref().and_then(|g| g.as_ref()).is_none_or(|st| st.cfg.thai());
                 c::action_bar(attacker, tr(th, "&cในที่ดินที่มีเจ้าของ ผู้เล่นทำร้ายกันไม่ได้", "&cProibido lutar em Terreno com dono"));
             }
-            return e;
+            return;
         }
         if !entities {
-            return e;
+            return;
         }
         // An arrow reaches much further than a hand
         if let Some((kind, x, z)) = nearby(attacker, e.entity_id, if shot_by.is_some() { 96.0 } else { 8.0 }) {
             let need = land::entity_needs(&kind);
-            if need > 0 && !may(attacker, x, z, need) {
-                e.cancelled = true;
+            if need > 0 && !may(attacker, x, z, need).await {
+                let _ = ev.update(|e| e.cancelled = true);
             }
         }
-        e
     }
 }
 
 /// Remember who shot an arrow, so its hit can be judged like the shooter's own.
 struct OnLaunch;
 impl EventHandler<ProjectileLaunchEvent> for OnLaunch {
-    fn handle(&self, _server: Server, e: Data<ProjectileLaunchEvent>) -> Data<ProjectileLaunchEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, ProjectileLaunchEvent>) {
+        let Ok(e) = ev.get() else { return };
         if let (Some(shooter), Some(st)) = (e.shooter_id, try_lock().as_mut().and_then(|g| g.as_mut())) {
             if st.arrows.len() < 4096 {
                 st.arrows.insert(e.entity_id, (shooter, c::now_secs() + 60));
             }
         }
-        e
     }
 }
 
 /// Right-clicking animals, boats, item frames and armor stands on claimed land.
 struct OnUseEntity;
 impl EventHandler<PlayerInteractEntityEvent> for OnUseEntity {
-    fn handle(&self, _server: Server, mut e: Data<PlayerInteractEntityEvent>) -> Data<PlayerInteractEntityEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerInteractEntityEvent>) {
+        let Ok(e) = ev.get() else { return };
         let on = try_lock().as_ref().and_then(|g| g.as_ref()).is_some_and(|st| st.cfg.protect_entities && !st.book.claims.is_empty());
         if !on {
-            return e;
+            return;
         }
         if let Some((kind, x, z)) = nearby(&e.player, e.entity_id, 8.0) {
             let need = land::entity_needs(&kind);
-            if need > 0 && !may(&e.player, x, z, need) {
-                e.cancelled = true;
+            if need > 0 && !may(&e.player, x, z, need).await {
+                let _ = ev.update(|e| e.cancelled = true);
             }
         }
-        e
     }
 }
 
@@ -880,21 +907,22 @@ impl EventHandler<PlayerInteractEntityEvent> for OnUseEntity {
 /// makes Pumpkin tick all entities one after another (`plugins_observe_entity_ticks`).
 struct OnFeed;
 impl EventHandler<PlayerInteractEntityEvent> for OnFeed {
-    fn handle(&self, _server: Server, mut e: Data<PlayerInteractEntityEvent>) -> Data<PlayerInteractEntityEvent> {
-        if matches!(e.action, EntityInteractionAction::Attack) {
-            return e;
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerInteractEntityEvent>) {
+        let Ok(e) = ev.get() else { return };
+        if e.cancelled || matches!(e.action, EntityInteractionAction::Attack) {
+            return;
         }
-        let Some(cfg) = try_lock().as_ref().and_then(|g| g.as_ref()).map(|st| st.cfg.clone()) else { return e };
+        let Some(cfg) = try_lock().as_ref().and_then(|g| g.as_ref()).map(|st| st.cfg.clone()) else { return };
         if !cfg.breed_limit {
-            return e;
+            return;
         }
-        let Some(hand) = e.player.get_inventory().get_item_in_hand(Hand::Right) else { return e };
+        let Some(hand) = e.player.get_inventory().get_item_in_hand(Hand::Right) else { return };
         let Some(animal) = e.player.as_entity().get_nearby_entities(8.0, 8.0, 8.0).into_iter().find(|x| x.get_id() as i32 == e.entity_id) else {
-            return e;
+            return;
         };
         let kind = land::snake(&format!("{:?}", animal.get_type()));
-        if !land::breeding_food(&kind, &hand.get_registry_key()) {
-            return e;
+        if !land::breeding_food(&kind, &hand.get_registry_key().await) {
+            return;
         }
         let r = cfg.breed_radius;
         let (mut same, mut total) = (0, 0);
@@ -906,23 +934,22 @@ impl EventHandler<PlayerInteractEntityEvent> for OnFeed {
             }
         }
         if let Some(why) = land::breed_blocked(&cfg, &kind, same, total) {
-            e.cancelled = true;
+            let _ = ev.update(|e| e.cancelled = true);
             // One packet per right click (26.1+ Java sends only interact-at; Bedrock one action)
             c::tell(&e.player, &why);
         }
-        e
     }
 }
 
 struct OnLeave;
 impl EventHandler<PlayerLeaveEvent> for OnLeave {
-    fn handle(&self, _server: Server, e: Data<PlayerLeaveEvent>) -> Data<PlayerLeaveEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerLeaveEvent>) {
+        let Ok(e) = ev.get() else { return };
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             let k = key(&e.player);
             st.sessions.remove(&k);
             st.ignoring.remove(&k);
         }
-        e
     }
 }
 
@@ -944,7 +971,7 @@ impl Plugin for Claims {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<(), String> {
+    async fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         for (node, default) in [("claim", PermissionDefault::Allow), ("admin", PermissionDefault::Op(PermissionLevel::Three))] {
             let _ = context.register_permission(&Permission { node: format!("{NS}:{node}"), description: "Claims".into(), default, children: vec![] });
@@ -977,34 +1004,34 @@ impl Plugin for Claims {
         // No `.suggest()`: Pumpkin 0.2.2 panics when a console that is a TTY asks a WASM plugin for suggestions
         let greedy = || CommandNode::argument("args", &ArgumentType::String(StringType::Greedy));
         let root = Command::new(&[NS.to_owned()], "Claims").execute(Cmd(NS)).then(greedy().execute(Cmd(NS)));
-        context.register_command(root, &format!("{NS}:claim"));
+        context.register_command(root, format!("{NS}:claim")).await;
         for (verbs, node) in [(PLAYER_VERBS, "claim"), (ADMIN_VERBS, "admin")] {
             for verb in verbs {
                 let cmd = Command::new(&[(*verb).to_owned()], "Claims").execute(Cmd(verb)).then(greedy().execute(Cmd(verb)));
-                context.register_command(cmd, &format!("{NS}:{node}"));
+                context.register_command(cmd, format!("{NS}:{node}")).await;
             }
         }
         // Blocking: these cancel
-        context.register_event_handler(OnBreak, EventPriority::Normal, true)?;
-        context.register_event_handler(OnPlace, EventPriority::Normal, true)?;
-        context.register_event_handler(OnInteract, EventPriority::Normal, true)?;
-        context.register_event_handler(OnBucketEmpty, EventPriority::Normal, true)?;
-        context.register_event_handler(OnBucketFill, EventPriority::Normal, true)?;
-        context.register_event_handler(OnSign, EventPriority::Normal, true)?;
-        context.register_event_handler(OnSpawnEgg, EventPriority::Normal, true)?;
-        context.register_event_handler(OnEntityExplode, EventPriority::Normal, true)?;
-        context.register_event_handler(OnBlockExplode, EventPriority::Normal, true)?;
-        context.register_event_handler(OnFlow, EventPriority::Normal, true)?;
-        context.register_event_handler(OnPistonOut, EventPriority::Normal, true)?;
-        context.register_event_handler(OnPistonIn, EventPriority::Normal, true)?;
-        context.register_event_handler(OnBurn, EventPriority::Normal, true)?;
-        context.register_event_handler(OnSpread, EventPriority::Normal, true)?;
-        context.register_event_handler(OnHit, EventPriority::Normal, true)?;
-        context.register_event_handler(OnUseEntity, EventPriority::Normal, true)?;
-        context.register_event_handler(OnFeed, EventPriority::Normal, true)?;
-        context.register_event_handler(OnLaunch, EventPriority::Normal, false)?;
-        context.register_event_handler(OnLeave, EventPriority::Normal, false)?;
-        context.schedule_repeating_task(20, 20, on_tick);
+        context.register_event_handler(OnBreak, EventPriority::Normal, true);
+        context.register_event_handler(OnPlace, EventPriority::Normal, true);
+        context.register_event_handler(OnInteract, EventPriority::Normal, true);
+        context.register_event_handler(OnBucketEmpty, EventPriority::Normal, true);
+        context.register_event_handler(OnBucketFill, EventPriority::Normal, true);
+        context.register_event_handler(OnSign, EventPriority::Normal, true);
+        context.register_event_handler(OnSpawnEgg, EventPriority::Normal, true);
+        context.register_event_handler(OnEntityExplode, EventPriority::Normal, true);
+        context.register_event_handler(OnBlockExplode, EventPriority::Normal, true);
+        context.register_event_handler(OnFlow, EventPriority::Normal, true);
+        context.register_event_handler(OnPistonOut, EventPriority::Normal, true);
+        context.register_event_handler(OnPistonIn, EventPriority::Normal, true);
+        context.register_event_handler(OnBurn, EventPriority::Normal, true);
+        context.register_event_handler(OnSpread, EventPriority::Normal, true);
+        context.register_event_handler(OnHit, EventPriority::Normal, true);
+        context.register_event_handler(OnUseEntity, EventPriority::Normal, true);
+        context.register_event_handler(OnFeed, EventPriority::Normal, true);
+        context.register_event_handler(OnLaunch, EventPriority::Normal, false);
+        context.register_event_handler(OnLeave, EventPriority::Normal, false);
+        schedule_repeating_task(20, 20, on_tick);
         Ok(())
     }
 
@@ -1012,7 +1039,7 @@ impl Plugin for Claims {
     /// `{"kind":"may","player":<uuid hex>,"name":<name>,"world":<dimension>,"x","z","need":
     /// "build"|"container"|"access"}` answers `{"ok":true,"allowed":bool,"owner":<name or null>}`.
     /// Nothing is said to the player; the asker does that.
-    fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
+    async fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
         let v: serde_json::Value = serde_json::from_slice(&message).map_err(|e| e.to_string())?;
         let text = |k: &str| v.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
         if text("kind") != "may" {
@@ -1024,22 +1051,25 @@ impl Plugin for Claims {
             _ => land::BUILD,
         };
         let (Some(x), Some(z)) = (v.get("x").and_then(serde_json::Value::as_f64), v.get("z").and_then(serde_json::Value::as_f64)) else { return Err("x and z are missing".into()) };
-        let mut guard = try_lock().ok_or("busy")?;
-        let st = guard.as_mut().ok_or("not loaded")?;
         let player = text("player").replace('-', "").to_ascii_lowercase();
-        let answer = match st.book.at(text("world"), x.floor() as i32, z.floor() as i32).cloned() {
+        let (cl, ignoring) = {
+            let guard = try_lock().ok_or("busy")?;
+            let st = guard.as_ref().ok_or("not loaded")?;
+            (st.book.at(text("world"), x.floor() as i32, z.floor() as i32).cloned(), st.ignoring.contains(&player))
+        };
+        let answer = match cl {
             None => serde_json::json!({ "ok": true, "allowed": true, "owner": null }),
             Some(cl) => {
-                let allowed = st.ignoring.contains(&player)
+                let allowed = ignoring
                     || cl.level_of(&player, &text("name").to_lowercase()) >= need
-                    || (!player.is_empty() && cl.trust.get(land::CLAN).copied().unwrap_or(0) >= need && same_clan(st, &player, &cl.owner));
+                    || (!player.is_empty() && cl.trust.get(land::CLAN).copied().unwrap_or(0) >= need && same_clan(&player, &cl.owner).await);
                 serde_json::json!({ "ok": true, "allowed": allowed, "owner": cl.owner_name })
             }
         };
         serde_json::to_vec(&answer).map_err(|e| e.to_string())
     }
 
-    fn on_unload(&self, _context: Context) -> Result<(), String> {
+    async fn on_unload(&self, _context: Context) -> Result<(), String> {
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             save(st);
         }
