@@ -1,4 +1,4 @@
-From 79f7057dd239f01de3c44a9e2de52acc1b7e60b4 Mon Sep 17 00:00:00 2001
+From ecd1cbeebca900757f3a9ba1a5d64200b3af2968 Mon Sep 17 00:00:00 2001
 From: Mateus Roveda <mateus@roveeb.com>
 Date: Wed, 23 Dec 2026 19:50:39 -0300
 Subject: [PATCH] minevates: dynamic activation of brain for mobs far from
@@ -8,20 +8,24 @@ Subject: [PATCH] minevates: dynamic activation of brain for mobs far from
 selectors and brain only every distance^2 / 2^activation_dist_mod ticks (at most max_tick_freq);
 inside start_distance nothing changes. Movement, physics, the path already chosen, damage and fire
 still run every tick. Mobs that fight, panic, were hurt, burn, are leashed, ride or carry, belong
-to a raid or are tamed, bosses and blacklisted_entities always run their AI. Off, the only work is
-reading that it is off.
+to a raid or are tamed, bosses and blacklisted_entities always run their AI.
+
+The mob keeps the tick of its last AI run and runs again once freq ticks have passed, so the gap
+never exceeds max_tick_freq even when the distance changes every tick. On its turn it chooses and
+runs goals: the vanilla odd/even alternation could put every turn on an odd tick and the mob
+would never choose a target. Off, the only work is reading that it is off.
 ---
- crates/pumpkin-config/src/world.rs        |  41 ++++++
- crates/pumpkin-core/src/entity/mob/dab.rs | 168 ++++++++++++++++++++++
- crates/pumpkin-core/src/entity/mob/mod.rs |  15 +-
- 3 files changed, 223 insertions(+), 1 deletion(-)
+ crates/pumpkin-config/src/world.rs        |  42 ++++
+ crates/pumpkin-core/src/entity/mob/dab.rs | 235 ++++++++++++++++++++++
+ crates/pumpkin-core/src/entity/mob/mod.rs |  17 +-
+ 3 files changed, 293 insertions(+), 1 deletion(-)
  create mode 100644 crates/pumpkin-core/src/entity/mob/dab.rs
 
 diff --git a/crates/pumpkin-config/src/world.rs b/crates/pumpkin-config/src/world.rs
-index 4db7fa0bc..3b4bacfe2 100644
+index 4db7fa0bc..e6ec7254d 100644
 --- a/crates/pumpkin-config/src/world.rs
 +++ b/crates/pumpkin-config/src/world.rs
-@@ -57,9 +57,49 @@ pub struct LevelConfig {
+@@ -57,9 +57,50 @@ pub struct LevelConfig {
      #[serde(default)]
      #[toml(default = Self::default().monster_despawn_vertical)]
      pub monster_despawn_vertical: u32,
@@ -56,6 +60,7 @@ index 4db7fa0bc..3b4bacfe2 100644
 +    pub blacklisted_entities: Vec<String>,
 +}
 +
++// MINEVATES PATCH: DAB defaults (off; the Pufferfish defaults for the rest).
 +impl Default for DabConfig {
 +    fn default() -> Self {
 +        Self {
@@ -71,20 +76,20 @@ index 4db7fa0bc..3b4bacfe2 100644
  /// Safety margins for ticking entities in parallel islands. Lower values tick more entities in
  /// parallel but can let interactions run out of tick order.
  #[derive(Deserialize, Serialize, Clone, Copy, toml_spanner::Toml)]
-@@ -133,6 +173,7 @@ impl Default for LevelConfig {
+@@ -133,6 +174,7 @@ impl Default for LevelConfig {
              spawn_cap_only_near_players: true,
              unload_entities_outside_view: true,
              monster_despawn_vertical: 0,
-+            dab: DabConfig::default(),
++            dab: DabConfig::default(), // MINEVATES PATCH: DAB, off.
          }
      }
  }
 diff --git a/crates/pumpkin-core/src/entity/mob/dab.rs b/crates/pumpkin-core/src/entity/mob/dab.rs
 new file mode 100644
-index 000000000..65245358e
+index 000000000..511e8114a
 --- /dev/null
 +++ b/crates/pumpkin-core/src/entity/mob/dab.rs
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,235 @@
 +//! MINEVATES PATCH: dynamic activation of brain (DAB), `[world.dab]` in `pumpkin.toml`.
 +//!
 +//! A mob far from every player chooses goals and runs its brain only once every
@@ -95,6 +100,7 @@ index 000000000..65245358e
 +
 +use std::sync::OnceLock;
 +use std::sync::atomic::Ordering::Relaxed;
++use std::sync::atomic::{AtomicBool, AtomicI32};
 +
 +use pumpkin_config::world::DabConfig;
 +use pumpkin_data::entity::EntityType;
@@ -159,16 +165,60 @@ index 000000000..65245358e
 +    }
 +}
 +
-+/// Whether the AI (goal selectors and brain) of this mob skips this tick. Always false when DAB
-+/// is off.
-+pub(super) fn skip_ai(entity: &MobEntity, mob: &dyn Mob) -> bool {
++/// Per-mob DAB state: the tick of its last AI run and whether this tick skips the AI.
++#[derive(Default)]
++pub(super) struct DabState {
++    last_ai_tick: AtomicI32,
++    skipping: AtomicBool,
++}
++
++impl DabState {
++    /// Whether this tick skips the AI, as decided by the last [`ai_tick`].
++    pub(super) fn skipping(&self) -> bool {
++        self.skipping.load(Relaxed)
++    }
++}
++
++/// The AI runs once `freq` ticks have passed since its last run. Measured from the last run, not
++/// from a fixed phase, so a `freq` that changes from one tick to the next never stretches the gap
++/// past the largest `freq` (`max_tick_freq`).
++const fn ai_due(ticks_since_last: i32, freq: u32) -> bool {
++    ticks_since_last >= freq as i32
++}
++
++/// What the goal selectors do this tick.
++#[derive(PartialEq, Eq, Debug)]
++pub(super) enum AiTick {
++    /// As without DAB: choose goals every other tick, run the running ones every tick.
++    Normal,
++    /// A throttled mob's turn: choose and run goals. Without this, a mob whose turns all fall
++    /// on the odd ticks of the vanilla alternation would never choose a new goal.
++    Full,
++    /// Skip the goal selectors and the brain.
++    Skip,
++}
++
++/// What the AI (goal selectors and brain) of this mob does this tick; a skip is remembered for
++/// `tick_brain`. Always `Normal` when DAB is off.
++pub(super) fn ai_tick(entity: &MobEntity, mob: &dyn Mob) -> AiTick {
++    let tick = decide(entity, mob);
++    entity.dab.skipping.store(tick == AiTick::Skip, Relaxed);
++    tick
++}
++
++fn decide(entity: &MobEntity, mob: &dyn Mob) -> AiTick {
 +    let Some(settings) = settings(entity) else {
-+        return false;
++        return AiTick::Normal;
 +    };
 +    let base = &entity.living_entity.entity;
 +    let tick_count = base.tick_count.load(Relaxed);
++    let state = &entity.dab;
 +    if tick_count <= 1 {
-+        return false;
++        // Starts each mob at a different point of its period (by entity id), so the mobs of a
++        // farm loaded together do not all think on the same tick. Only shortens the first gap.
++        let offset = base.entity_id.rem_euclid(settings.max_tick_freq as i32);
++        state.last_ai_tick.store(tick_count - offset, Relaxed);
++        return AiTick::Normal;
 +    }
 +    let pos = base.pos.load();
 +    let distance_sq = base
@@ -181,11 +231,15 @@ index 000000000..65245358e
 +        .map(|p| p.get_entity().pos.load().squared_distance_to_vec(&pos))
 +        .fold(f64::INFINITY, f64::min);
 +    let freq = settings.freq(distance_sq);
-+    // Staggered by entity id so the mobs of one farm do not all think on the same tick.
-+    if freq <= 1 || (tick_count.unsigned_abs() + base.entity_id.unsigned_abs()) % freq == 0 {
-+        return false;
++    if freq <= 1 || always_active(entity, mob, settings) {
++        state.last_ai_tick.store(tick_count, Relaxed);
++        return AiTick::Normal;
 +    }
-+    !always_active(entity, mob, settings)
++    if ai_due(tick_count - state.last_ai_tick.load(Relaxed), freq) {
++        state.last_ai_tick.store(tick_count, Relaxed);
++        return AiTick::Full;
++    }
++    AiTick::Skip
 +}
 +
 +fn always_active(entity: &MobEntity, mob: &dyn Mob, settings: &Settings) -> bool {
@@ -252,9 +306,27 @@ index 000000000..65245358e
 +        assert_eq!(s.freq(f64::INFINITY), 20);
 +        assert!(Settings::from_config(&DabConfig::default()).is_none());
 +    }
++
++    #[test]
++    fn a_changing_freq_never_stretches_the_gap_past_the_max() {
++        // The distance (and so the freq) changes every tick, around the max: with a fixed phase
++        // (`tick % freq == 0`) a mob could miss its turn when the freq drops from 20 to 19.
++        let max = 20;
++        let mut last = 0;
++        let mut longest = 0;
++        for tick in 1..10_000 {
++            let freq = max - (tick as u32 * 7 % 5);
++            if ai_due(tick - last, freq) {
++                longest = longest.max(tick - last);
++                last = tick;
++            }
++        }
++        assert!(longest <= max as i32, "gap of {longest} ticks");
++        assert!(longest >= 16, "the AI still waits: longest gap {longest}");
++    }
 +}
 diff --git a/crates/pumpkin-core/src/entity/mob/mod.rs b/crates/pumpkin-core/src/entity/mob/mod.rs
-index fe1c005e5..2e1ad4bab 100644
+index 3082bae98..daa76dc2b 100644
 --- a/crates/pumpkin-core/src/entity/mob/mod.rs
 +++ b/crates/pumpkin-core/src/entity/mob/mod.rs
 @@ -66,6 +66,8 @@ pub mod creaking;
@@ -270,8 +342,8 @@ index fe1c005e5..2e1ad4bab 100644
      brain: std::sync::Mutex<Option<Brain>>,
      brain_memory_clear_requested: AtomicBool,
      brain_refresh_requested: AtomicBool,
-+    // MINEVATES PATCH: DAB skips this tick's AI (`dab::skip_ai`); read by `tick_brain`.
-+    dab_skip_ai: AtomicBool,
++    // MINEVATES PATCH: DAB state (`dab::ai_tick`): last AI tick, and whether this tick skips it.
++    dab: dab::DabState,
      removal_cleanup_done: AtomicBool,
      pub position_target: AtomicCell<BlockPos>,
      pub position_target_range: AtomicI32,
@@ -279,29 +351,31 @@ index fe1c005e5..2e1ad4bab 100644
              brain: std::sync::Mutex::new(None),
              brain_memory_clear_requested: AtomicBool::new(false),
              brain_refresh_requested: AtomicBool::new(false),
-+            dab_skip_ai: AtomicBool::new(false),
++            dab: dab::DabState::default(), // MINEVATES PATCH: DAB.
              removal_cleanup_done: AtomicBool::new(false),
              position_target: AtomicCell::new(BlockPos::ZERO),
              position_target_range: AtomicI32::new(-1),
-@@ -559,7 +564,11 @@ impl MobEntity {
+@@ -559,7 +564,13 @@ impl MobEntity {
              .unwrap_or_else(std::sync::PoisonError::into_inner)
              .tick();
  
 -        if (tick_count + entity_id) % 2 != 0 && tick_count > 1 {
 +        // MINEVATES PATCH: DAB, far mobs choose and run goals only every few ticks.
-+        let dab_skip = dab::skip_ai(self, mob);
-+        self.dab_skip_ai.store(dab_skip, Relaxed);
-+        if dab_skip {
-+        } else if (tick_count + entity_id) % 2 != 0 && tick_count > 1 {
++        let dab_tick = dab::ai_tick(self, mob);
++        if dab_tick == dab::AiTick::Skip {
++        } else if dab_tick == dab::AiTick::Normal
++            && (tick_count + entity_id) % 2 != 0
++            && tick_count > 1
++        {
              GoalSelector::tick_goals(&self.target_selector, mob, false);
              GoalSelector::tick_goals(&self.goals_selector, mob, false);
          } else {
-@@ -867,6 +876,10 @@ impl MobEntity {
+@@ -867,6 +878,10 @@ impl MobEntity {
      }
  
      pub fn tick_brain(&self, mob: &dyn Mob) {
 +        // MINEVATES PATCH: DAB skips the brain on the ticks it skips the goals.
-+        if self.dab_skip_ai.load(Relaxed) {
++        if self.dab.skipping() {
 +            return;
 +        }
          // MINEVATES PATCH: a refresh asked for outside a brain tick (loading from NBT, growing

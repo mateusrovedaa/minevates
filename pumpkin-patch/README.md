@@ -342,18 +342,28 @@ tick: andar, cair, empurrar, o caminho já escolhido, controles de movimento e o
 idade. Pensam sempre: mob com alvo (o `target` dos goals ou o `ATTACK_TARGET` do cérebro), em
 pânico (`IS_PANICKING`), ferido há pouco (`HURT_BY`, `last_hurt_by_mob`, `hurt_cooldown`),
 pegando fogo, na corda, montado ou com passageiro, de raid, domesticado, o dragão, o Wither, o
-Warden e os tipos de `blacklisted_entities` (`"minecraft:villager"` ou `"villager"`). Os ticks
-de cada mob se espalham pelo id, para os mobs de uma farm não pensarem todos no mesmo tick.
+Warden e os tipos de `blacklisted_entities` (`"minecraft:villager"` ou `"villager"`). O mob
+guarda o tick em que pensou pela última vez e pensa de novo quando passaram `freq` ticks, então
+o intervalo nunca passa de `max_tick_freq`, mesmo com a distância mudando a cada tick; na vez
+dele escolhe e roda objetivos (sem a alternância de ticks pares e ímpares do jogo, que podia cair
+sempre no tick ímpar e nunca escolher um alvo). O primeiro intervalo de cada mob varia com o id,
+para os mobs de uma farm não pensarem todos no mesmo tick.
 Desligado, cada mob só confere, a cada tick, que o DAB está desligado. Medição no Mac (release,
 `tests/bots/dab.sh` com `MEDIR=1`: um bot parado e 300 mobs, aldeões, esqueletos, creepers e
 vacas, a 20-120 blocos, `/perfil` de 30 s; duas rodadas, a segunda com os dois servidores ao
 mesmo tempo): entidades de 1,39 para 0,90 e de 1,56 para 1,13 ms/tick (28 a 35% a menos); por mob,
 aldeão de 7,8 para 3,6 e de 9,0 para 5,1 µs, esqueleto de 3,9 para 2,5 e de 4,7 para 3,2, creeper
-de 3,2 para 2,2 e de 3,8 para 2,8, vaca de 2,8 para 2,3 e de 3,5 para 2,8. O resto do custo do
+de 3,2 para 2,2 e de 3,8 para 2,8, vaca de 2,8 para 2,3 e de 3,5 para 2,8. Com o agendador
+pelo último tick de IA, por cima da série até o 0084 e de novo em par: entidades de 5,36 para
+3,88 ms/tick (28% a menos), aldeão de 32,2 para 17,2 µs, esqueleto de 17,9 para 12,8, creeper de
+15,4 para 11,9, vaca de 12,8 para 11,1 (a máquina estava mais lenta nessa rodada). O resto do custo do
 mob (movimento, física, colisão) continua; no servidor, onde o aldeão custa 45 µs, o ganho
-absoluto deve ser maior. Teste com bots `tests/bots/dab.sh` (ligado e com `DAB=0`): o zumbi perto ataca o jogador, o
-aldeão perto abre a troca, a vaca longe cai (física a cada tick) e o zumbi a 90 blocos acha o
-aldeão e o ataca. Teste de unidade da frequência em `entity/mob/dab.rs`.
+absoluto deve ser maior. Teste com bots `tests/bots/dab.sh` (ligado e com `DAB=0`): o zumbi
+perto ataca o jogador, o aldeão perto abre a troca, a vaca longe cai (física a cada tick), a vaca
+a 110 blocos no fundo de uma coluna de água fica no fundo com DAB (o objetivo de nadar roda uma
+vez por segundo) e boia sem ele, e o zumbi a 90 blocos acha o aldeão e o ataca. Testes de
+unidade em `entity/mob/dab.rs`: frequência por distância e o intervalo que não passa do teto
+com a frequência mudando a cada tick.
 
 0084 (issue #95) os mobs procuram só os vizinhos de que precisam. Três buscas por tick de cada
 mob copiavam todas as entidades da caixa em volta e descartavam quase todas; numa farm de
