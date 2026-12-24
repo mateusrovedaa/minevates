@@ -980,8 +980,8 @@ fn info(st: &State, quem: Option<&str>) -> Vec<String> {
 }
 
 /// Encomenda: tira o pedido da mao de quem entregou e marca o vencedor. O estado fica solto
-/// enquanto olha a mao (async); o vencedor e marcado antes de tirar os itens, entao duas entregas
-/// ao mesmo tempo dao um vencedor so.
+/// enquanto mexe na mao (async); o vencedor e marcado depois de tirar os itens, sob o estado, entao
+/// duas entregas ao mesmo tempo dao um vencedor so e a outra recebe de volta.
 async fn entregar(sender: &CommandSender) -> Vec<String> {
     let Some(p) = c::sender_player(sender) else { return vec!["&cUse dentro do jogo.".into()] };
     let nome = p.get_name();
@@ -1006,49 +1006,41 @@ async fn entregar(sender: &CommandSender) -> Vec<String> {
     if n < pd.quantidade {
         return vec![format!("&cFaltam {} (voce tem {n}).", pd.quantidade - n)];
     }
-    let ganhou = with(|st| {
-        if aberta(st) != Some(Some(pd.clone())) {
-            return false;
-        }
-        let Some(a) = st.estado.atual.as_mut() else { return false };
-        if admin {
-            a.admins.insert(nome.clone());
-        }
-        a.vencedor = Some(nome.clone());
-        st.salvar = true;
-        true
-    });
-    if ganhou != Some(true) {
-        return vec!["&7Nenhuma encomenda aberta agora.".into()];
-    }
     // tira o espaco da mao de uma vez (operacao unica do servidor) e confere o que saiu
     let tirado = inv.as_inventory().remove_item(u32::from(inv.get_selected_slot())).await;
     let tem = match &tirado {
         Some(s) if names::bare(&c::game::kind_of(s).await) == names::bare(&pd.item) && c::game::is_plain(s).await => u32::from(s.get_count().await),
         _ => 0,
     };
-    let sobra = if tem >= pd.quantidade { tem - pd.quantidade } else { tem };
+    // so com os itens na mao do servidor o vencedor e marcado: o tick so paga o que foi entregue
+    let ganhou = tem >= pd.quantidade
+        && with(|st| {
+            if aberta(st) != Some(Some(pd.clone())) {
+                return false;
+            }
+            let Some(a) = st.estado.atual.as_mut() else { return false };
+            if admin {
+                a.admins.insert(nome.clone());
+            }
+            a.vencedor = Some(nome.clone());
+            st.salvar = true;
+            true
+        }) == Some(true);
+    // o troco, ou tudo de volta se outro venceu ou a mao mudou no meio
+    let volta = if ganhou { tem - pd.quantidade } else { 1 };
     if let Some(s) = tirado
-        && (tem == 0 || sobra > 0)
+        && volta > 0
     {
-        if tem > 0 {
-            s.set_count(sobra as u8).await;
+        if ganhou {
+            s.set_count(volta as u8).await;
         }
         // nunca sobrescreve: se o espaco ja encheu, vai para outro ou cai aos pes
         inv.give_item(s, true).await;
     }
     if tem < pd.quantidade {
-        // a mao mudou no meio: a encomenda volta a ficar aberta
-        with(|st| {
-            if let Some(a) = st.estado.atual.as_mut().filter(|a| a.vencedor.as_ref() == Some(&nome)) {
-                a.vencedor = None;
-                a.admins.remove(&nome);
-                st.salvar = true;
-            }
-        });
         return vec![format!("&cSegure &f{} {} &cna mao.", pd.quantidade, pd.nome)];
     }
-    vec!["&aEncomenda entregue!".into()]
+    vec![if ganhou { "&aEncomenda entregue!" } else { "&7Nenhuma encomenda aberta agora." }.into()]
 }
 
 fn ajuda_admin() -> Vec<String> {
