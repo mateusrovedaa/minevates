@@ -337,7 +337,7 @@ details.log li b{color:var(--ink)}
     <div class="card"><h3>Ajuda</h3><table class="cmds"><tbody>
       <tr><td><code>/tutorial</code></td><td>Guia de entrada.</td></tr>
       <tr><td><code>/clantutorial</code></td><td>Guia de clans.</td></tr>
-      <tr><td><code>/economia</code></td><td>Guia de dinheiro, loja e recompensas (também <code>/dinheiro</code>).</td></tr>
+      <tr><td><code>/economia</code></td><td>Guia de dinheiro, loja, mercado e recompensas (também <code>/dinheiro</code>).</td></tr>
       <tr><td><code>/rules</code></td><td>Regras.</td></tr>
       <tr><td><code>/helpop &lt;msg&gt;</code></td><td>Chama a staff.</td></tr>
     </tbody></table><p style="margin-top:10px;color:var(--soft);font-size:14px">A staff aparece no chat com o prefixo <strong style="color:#ff5a5a">[Admin]</strong>.</p></div>
@@ -371,13 +371,21 @@ details.log li b{color:var(--ink)}
     </div>
     <div class="card"><h3>Loja: <code>/shop</code></h3>
       <p>Menu com categorias: blocos, cores, madeiras e biomas, Nether e End, decoração, comida, minérios, utilidades e drops. Clique para comprar; shift+clique compra a pilha inteira.</p>
-      <p>Na categoria <b>Drops</b> o servidor só compra.</p>
+      <p>Na categoria <b>Drops</b> o servidor só compra. O botão <b>Mercado dos jogadores</b>, em destaque, abre o <a href="#mercado">mercado</a>.</p>
     </div>
     <div class="card"><h3>Vender para o servidor</h3>
       <p><code>/sell hand</code> vende o item na mão e <code>/sell all</code> o inventário todo. Também dá para vender clicando com o botão direito na <code>/shop</code>.</p>
       <p>O servidor compra minérios (diamante, ouro, lápis, redstone, carvão), drops de monstros (pólvora, osso, flecha, linha, pérola do Ender, blaze rod e outros) e alguns troféus raros. Cada item tem um limite por dia, que zera à meia-noite.</p>
       <p>Itens renomeados ou encantados não são vendidos.</p>
     </div>
+  </div>
+  <div class="card" style="margin-top:20px" id="mercado">
+    <h3>Mercado dos jogadores: <code>/market</code></h3>
+    <p>Um jogador vende para o outro, sem taxa: quem vende recebe o valor inteiro. Abra com <code>/market</code> (ou <code>/mercado</code>) ou pelo botão em destaque na <code>/shop</code>; dá para ir e voltar entre a loja e o mercado pelos botões da tela.</p>
+    <p><b>Comprar</b>: a primeira tela mostra os itens à venda. Clique num item para ver os anúncios, do mais barato por unidade ao mais caro. Dá para comprar só uma parte do anúncio (1, 8, 16, 32 ou tudo). Se o inventário estiver cheio, a compra não acontece e nada é cobrado. O seu próprio anúncio aparece em cinza e não pode ser comprado; clicar nele abre a opção de cancelar.</p>
+    <p><b>Vender</b>: no mercado, clique em <b>Vender um item</b>, escolha o item do inventário, ajuste o preço por unidade e a quantidade (até uma pilha por anúncio) e confirme. Também dá para segurar o item e usar <code>/market vender &lt;preço por unidade&gt; [quantidade]</code>. Cada item tem uma faixa de preço permitida, para evitar golpes e erros de digitação; a tela sugere o preço da oferta mais barata.</p>
+    <p><b>Quantos anúncios</b>: todo mundo pode ter 2 no ar ao mesmo tempo. Licenças de 30 dias, compradas na tela do mercado, somam 5, 10 ou 15 vagas (total de 7, 12 ou 17). Comprar a mesma licença de novo soma os dias. As pilas das licenças saem da economia.</p>
+    <p><b>Quando vende</b>: as pilas caem na hora, mesmo com você offline; ao entrar, você vê o que vendeu. Anúncio que passa 7 dias sem vender volta para <code>/market caixa</code>, de onde você pega os itens de volta.</p>
   </div>
   <div class="card" style="margin-top:20px">
     <h3>Comandos de dinheiro</h3>
@@ -387,6 +395,10 @@ details.log li b{color:var(--ink)}
       <tr><td><code>/worth [item]</code></td><td>Preço de venda e quanto ainda dá para vender hoje. Sem item, vale o que está na mão.</td></tr>
       <tr><td><code>/paytoggle</code></td><td>Recusa pagamentos.</td></tr>
       <tr><td><code>/baltop</code></td><td>Ranking dos mais ricos.</td></tr>
+      <tr><td><code>/market</code></td><td>Mercado dos jogadores (também <code>/mercado</code>).</td></tr>
+      <tr><td><code>/market vender &lt;preço&gt; [qtd]</code></td><td>Anuncia o item da mão, com o preço por unidade.</td></tr>
+      <tr><td><code>/market meus</code></td><td>Seus anúncios; clique para cancelar e pegar o item de volta.</td></tr>
+      <tr><td><code>/market caixa</code></td><td>Itens de anúncios que venceram sem vender.</td></tr>
     </tbody></table>
   </div>
 </div></section>

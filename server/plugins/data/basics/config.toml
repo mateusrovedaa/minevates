@@ -42,6 +42,7 @@ announcements = [
   "&b[Dica] &fProteja sua base: pegue &b/kit terreno &fe use &b/claim&f. Passo a passo: &b/terrenos&f.",
   "&b[Dica] &fEntre num clan ou crie o seu: veja como em &b/clantutorial&f.",
   "&b[Dica] &fCompre e venda itens na &b/shop&f. Tambem da para vender com &b/sell&f.",
+  "&b[Dica] &fVenda e compre de outros jogadores, sem taxa, no &b/market&f (ou pelo botao na &b/shop&f).",
   "&b[Dica] &fPegue sua recompensa diaria com &b/daily&f. Jogar tambem rende pilas!",
   "&b[Dica] &fMarque sua casa com &b/sethome &fe volte com &b/home&f. Para ir ate um amigo: &b/tpa <nick>&f.",
   "&b[Dica] &fTudo sobre as pilas, a moeda do servidor: &b/economia&f.",
