@@ -9,7 +9,7 @@ conta() { q "execute if entity $1" | grep -o 'Count: [0-9]*' | grep -o '[0-9]*' 
 pacificos() { local n=0 t; for t in cow sheep pig chicken rabbit horse donkey goat llama; do
   n=$((n + $(conta "@e[x=0,y=64,z=0,distance=..128,type=$t]"))); done; echo $n; }
 bot Ex "wait 400; quit"
-sleep 8; c "gamemode creative Ex"; c "gamerule doDaylightCycle false"; c "time set day"
+sleep 8; c "gamemode creative Ex"; c "gamerule advance_time false"; c "time set day"
 for p in "2000 150 1000" "-3000 150 2500" "4000 150 -4000" "-5000 150 -1000"; do c "tp Ex $p"; sleep 12; done
 c "tp Ex 0 200 0"; sleep 8
 echo "  ($(conta '@e[x=0,y=64,z=0,distance=600..]') entidades paradas longe)"

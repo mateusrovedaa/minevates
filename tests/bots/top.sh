@@ -3,7 +3,7 @@
 # golpe PvP nos 15 s antes da morte). WASM_DIR deve apontar para o basics novo.
 source "$(dirname "$0")/lib.sh"
 servidor basics
-ATAQUES=$(for i in $(seq 1 15); do printf 'attack type=159; wait 1; '; done)
+ATAQUES=$(for i in $(seq 1 15); do printf 'attack type=161; wait 1; '; done)
 bot Cavador "wait 16; dig 1 119 2 1; wait 1; dig 2 119 2 1; wait 1; dig 3 119 2 1; wait 30; quit"
 bot Alvo "wait 50; quit"
 bot Matador "wait 16; $ATAQUES wait 5; quit"

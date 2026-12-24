@@ -6,10 +6,10 @@ source "$(dirname "$0")/lib.sh"
 X=${X:-0}; Y=${Y:-120}; Z=${Z:-0}
 servidor
 c "perfil lento 200"
-c "gamerule do_mob_spawning false"
+c "gamerule spawn_mobs false"
 c "fill $((X-2)) $((Y-1)) $((Z-2)) $((X+2)) $((Y-1)) $((Z+2)) minecraft:stone"
 ROT="wait 4"
-for i in $(seq 40); do ROT="$ROT; interact type=143; wait 0.7; trade 0; wait 0.3; click 2 0 1; wait 0.3; closewin; wait 0.4"; done
+for i in $(seq 40); do ROT="$ROT; interact type=145; wait 0.7; trade 0; wait 0.3; click 2 0 1; wait 0.3; closewin; wait 0.4"; done
 c "setworldspawn $X $Y $((Z-1))"
 bot Troca "$ROT; wait 2; quit"
 sleep 2

@@ -35,7 +35,7 @@ fi
 
 # Perto do jogador: zumbi ataca, aldeão troca.
 # O Troca tenta abrir a troca uma vez por segundo; o teste espera a janela com prazo.
-ROT="wait 3"; for _ in $(seq 40); do ROT="$ROT; interact type=143; wait 1"; done
+ROT="wait 3"; for _ in $(seq 40); do ROT="$ROT; interact type=145; wait 1"; done
 bot Alvo "wait 90; quit"
 bot Troca "$ROT; quit"
 sleep 3

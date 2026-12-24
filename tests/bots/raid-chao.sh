@@ -6,7 +6,7 @@
 source "$(dirname "$0")/lib.sh"
 servidor
 bot Raid "wait 200; quit"
-c "difficulty easy"; c "gamerule do_daylight_cycle false"; c "time set 1000"
+c "difficulty easy"; c "gamerule advance_time false"; c "time set 1000"
 c "fill -3 0 -3 3 4 3 minecraft:stone"; c "fill -2 1 -2 2 3 2 minecraft:air"
 c "setblock 2 1 0 minecraft:smithing_table"
 c "tp Raid -1.5 1 1.5"; c "gamemode creative Raid"

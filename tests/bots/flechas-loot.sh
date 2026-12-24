@@ -3,7 +3,7 @@
 # (lentidao, veneno), nao a "Uncraftable Tipped Arrow" sem pocao.
 source "$(dirname "$0")/lib.sh"
 servidor
-ATAQUES=$(for i in $(seq 1 12); do printf 'attack type=131; wait 1; '; done; for i in $(seq 1 12); do printf 'attack type=16; wait 1; '; done)
+ATAQUES=$(for i in $(seq 1 12); do printf 'attack type=133; wait 1; '; done; for i in $(seq 1 12); do printf 'attack type=16; wait 1; '; done)
 bot Arq "wait 10; $ATAQUES wait 40; quit"
 c "tp Arq 0.5 120 0.5"; c "gamemode survival Arq"; sleep 2
 c "fill -3 119 -3 3 119 3 minecraft:stone"; c "fill -3 120 -3 3 123 3 minecraft:air"

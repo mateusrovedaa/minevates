@@ -6,7 +6,7 @@ servidor claims
 vacas() { q "execute positioned 0 120 5 if entity @e[type=minecraft:cow,distance=..14]" | grep -oE 'Count: [0-9]+' | grep -oE '[0-9]+'; }
 # ate 15 s esperando dar N vacas
 conta() { for _ in $(seq 15); do [ "$(vacas)" = "$1" ] && return; sleep 1; done; return 1; }
-# 30 = id de entidade da vaca no 26.3: `interact type=30` alimenta a vaca mais nova, a cada 1,5 s
+# 30 = id de entidade da vaca no 26.4.1: `interact type=30` alimenta a vaca mais nova, a cada 1,5 s
 bot Faz "wait 8; $(for i in $(seq 60); do printf 'interact type=30; wait 1.5; '; done)quit"
 # o chunk so carrega com o jogador perto: primeiro o bot, depois a obra
 c "tp Faz 0.5 120 0.5"; c "gamemode survival Faz"; c "give Faz minecraft:wheat 64"; sleep 2

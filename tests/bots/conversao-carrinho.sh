@@ -8,7 +8,7 @@ servidor
 bot Olho "wait 90; quit"   # mantem o chunk carregado
 c "tp Olho 0.5 125 -6.5"; c "gamemode spectator Olho"
 c "difficulty hard"        # no dificil a infeccao e certa
-c "gamerule doDaylightCycle false"; c "time set night"
+c "gamerule advance_time false"; c "time set night"
 c "fill -6 119 -6 6 119 6 minecraft:stone"; c "fill -6 120 -6 6 124 6 minecraft:air"
 c "kill @e[type=!minecraft:player]"
 montado() { q "ride @e[type=minecraft:$1,limit=1] dismount" | grep -q "stopped riding"; }

@@ -7,7 +7,7 @@ servidor
 bot Olho "wait 200; quit"; sleep 4
 c "gamemode spectator Olho"; c "tp Olho 0 125 0"
 c "fill -10 119 -10 10 130 10 minecraft:air"; c "fill -10 119 -10 10 119 10 minecraft:stone"
-c "gamerule do_daylight_cycle false"; c "time set 13000"
+c "gamerule advance_time false"; c "time set 13000"
 c "setblock 0 120 0 minecraft:red_bed[facing=north,part=foot]"; c "setblock 0 120 -1 minecraft:red_bed[facing=north,part=head]"
 c "fill -1 120 -2 1 122 1 minecraft:glass hollow"; c "setblock 0 120 0 minecraft:red_bed[facing=north,part=foot]"; c "setblock 0 120 -1 minecraft:red_bed[facing=north,part=head]"
 c "summon minecraft:villager 0.5 120.5625 -0.5"

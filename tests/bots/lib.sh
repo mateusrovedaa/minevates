@@ -1,7 +1,7 @@
 # Base dos testes com bots: cada teste faz `source lib.sh`, sobe um servidor local limpo
 # com os plugins que escolher, roda bots e confere o resultado no console.
 #
-#   PUMPKIN_BIN  binario do Pumpkin para o Mac (obrigatorio; o de 26.3 com os nossos patches)
+#   PUMPKIN_BIN  binario do Pumpkin para o Mac (obrigatorio; o de 26.4.1)
 #   MCBOT        bot (padrao: plugins/target/release/mcbot; `cargo build --release -p mcbot`)
 #   WASM_DIR     onde estao os .wasm (padrao: plugins-patch, os que estao no painel; os oficiais
 #                sem modificacao, como o scripts, vem de tests/bots/wasm/, baixados do painel)

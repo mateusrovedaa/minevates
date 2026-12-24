@@ -15,7 +15,7 @@
 source "$(dirname "$0")/lib.sh"
 servidor
 bot Raid "wait 1500; quit"
-c "difficulty easy"; c "gamerule do_daylight_cycle false"; c "time set 1000"; c "gamemode creative Raid"
+c "difficulty easy"; c "gamerule advance_time false"; c "time set 1000"; c "gamemode creative Raid"
 
 # teste "<execute if ...>": "Test passed" ou "Test failed", esperando ate 10 s a resposta do console
 # (com a maquina ocupada ela pode passar de 1 s); vazio se a consulta deu erro, e ai nada confere.

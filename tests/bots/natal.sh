@@ -23,7 +23,7 @@ noel = [3, 101, 0]
 noel-olha = 90.0
 EOF
 servidor eventos
-bot Ana "wait 16; place 0 101 3 1; wait 2; place 0 101 3 1; wait 2; place 2 101 3 1; wait 2; dig 0 101 3 2; wait 2; interact type=143; wait 2; interact type=143; wait 75; quit"
+bot Ana "wait 16; place 0 101 3 1; wait 2; place 0 101 3 1; wait 2; place 2 101 3 1; wait 2; dig 0 101 3 2; wait 2; interact type=145; wait 2; interact type=145; wait 75; quit"
 sleep 3
 c "fill -12 100 -12 12 100 12 minecraft:stone"
 c "tp Ana 1 101 1"

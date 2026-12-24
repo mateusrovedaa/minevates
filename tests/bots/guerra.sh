@@ -42,7 +42,7 @@ T
 membro() { printf '{"tag":"%s","name":"%s","members":[{"key":"%s","name":"%s","rank":"leader","desde":0}],"home":null,"friendly_fire":false,"made":0}' "$@"; }
 printf '{"clans":[%s,%s]}' "$(membro AAA AAA 657b7dbaffc331858aaa5c4ae1e5b85f Alfa)" "$(membro BBB BBB 1110dc55a244318c9843101d405cbf34 Beta)" > "$DADOS/clans/clans.json"
 servidor basics regions graves clans
-ATAQUES=$(for i in $(seq 1 80); do printf 'attack type=159; wait 0.5; '; done)
+ATAQUES=$(for i in $(seq 1 80); do printf 'attack type=161; wait 0.5; '; done)
 bot Alfa "wait 9; cmd clan caixa depositar 60; wait 1; cmd guerra inscrever; wait 1; cmd guerra; wait 13; $ATAQUES wait 3; cmd g oi; wait 5; quit"
 bot Beta "wait 9; cmd clan caixa depositar 60; wait 1; cmd guerra inscrever; wait 95; respawn; wait 5; quit"
 for b in Alfa Beta; do c "gamemode survival $b"; done
