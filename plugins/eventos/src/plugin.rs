@@ -721,7 +721,7 @@ async fn segundo(server: Server) {
             // falhou: tenta de novo no proximo segundo
             st.natal_salvar = !c::save_json("natal.json", &st.natal);
         }
-        (ef, std::mem::take(&mut st.estado.pagar))
+        (ef, st.estado.pagar.clone())
     };
     let (efeitos, pendentes) = efeitos;
     if let Some(b) = mudar_barra {
@@ -731,12 +731,14 @@ async fn segundo(server: Server) {
     if pendentes.is_empty() {
         return;
     }
-    // Fora do estado: o Basics responde por IPC. O que sobrou volta para a fila e para o arquivo.
+    // Fora do estado: o Basics responde por IPC. A fila so perde o que foi pago depois da resposta:
+    // um save ou um descarregamento no meio nao esquece premio. O que sobrou fica no comeco dela.
     // ponytail: se o servidor cair entre um deposito aceito e o save abaixo, aquele premio e pago
     // de novo ao ligar; resolver com uma chave por pagamento guardada no Basics se acontecer.
+    let enviados = pendentes.len();
     let falta = pagar(pendentes).await;
     if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
-        st.estado.pagar.splice(0..0, falta);
+        crate::quitar(&mut st.estado.pagar, enviados, falta);
         c::save_json("estado.json", &st.estado);
     }
 }

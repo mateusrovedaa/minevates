@@ -390,3 +390,12 @@ mod natal_testes {
         assert!(janela_ondas(virada - 7 * 86_400, -3.0, 10).is_none());
     }
 }
+
+#[test]
+fn premio_que_entra_durante_o_pagamento_fica_na_fila() {
+    let mut fila = vec!["a", "b"];
+    let enviados = fila.len();
+    fila.push("c"); // entrou enquanto o Basics respondia
+    crate::quitar(&mut fila, enviados, vec!["b"]); // so "a" foi aceito
+    assert_eq!(fila, ["b", "c"]);
+}
