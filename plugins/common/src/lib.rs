@@ -263,6 +263,43 @@ pub async fn ipc(recipient: &str, message: &serde_json::Value) -> Option<serde_j
     }
 }
 
+/// A flag held up until dropped, also when the future holding it is thrown away.
+pub struct Up(&'static std::sync::atomic::AtomicBool);
+
+impl Up {
+    /// `None` when someone else holds it.
+    pub fn take(flag: &'static std::sync::atomic::AtomicBool) -> Option<Up> {
+        (!flag.swap(true, std::sync::atomic::Ordering::Relaxed)).then(|| Up(flag))
+    }
+}
+
+impl Drop for Up {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The player whose window is being opened, until dropped. Opening closes the window that was
+/// there and the close event arrives from inside `open_gui`: it must not end the new one.
+pub struct Opening(&'static std::sync::Mutex<Option<String>>);
+
+impl Opening {
+    pub fn mark(slot: &'static std::sync::Mutex<Option<String>>, player: String) -> Opening {
+        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(player);
+        Opening(slot)
+    }
+
+    pub fn is(slot: &std::sync::Mutex<Option<String>>, player: &str) -> bool {
+        slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref() == Some(player)
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
 /// Fill `%placeholders%` (`%player_name%`, `%basics_balance%`, …) through the Placeholders plugin.
 /// `player` is the name of the player the text is for, if any. The texts come back as they are
 /// when none has a `%`, when Placeholders is not installed, or when it is busy.
@@ -319,4 +356,24 @@ pub async fn make_stack(item: &items::Item, count: u8) -> Option<pumpkin_plugin_
         }
     }
     Some(stack)
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn guards_come_down_on_drop() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        static SLOT: Mutex<Option<String>> = Mutex::new(None);
+        let up = crate::Up::take(&FLAG).unwrap();
+        assert!(crate::Up::take(&FLAG).is_none(), "one holder at a time");
+        drop(up);
+        assert!(crate::Up::take(&FLAG).is_some());
+        let opening = crate::Opening::mark(&SLOT, "amy".into());
+        assert!(crate::Opening::is(&SLOT, "amy") && !crate::Opening::is(&SLOT, "bob"));
+        drop(opening);
+        assert!(!crate::Opening::is(&SLOT, "amy"));
+    }
 }

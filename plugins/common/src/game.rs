@@ -108,28 +108,18 @@ pub async fn empty_slots(p: &Player) -> usize {
 /// slots. Returns how many found no room.
 pub async fn give_game(p: &Player, name: &str, count: u32) -> u32 {
     let max = u32::from(ItemStack::new(name, 1).get_max_count().await.max(1));
+    let inv = p.get_inventory().as_inventory();
     let mut left = count;
-    let slots: Vec<Option<ItemStack>> = (0u8..36).map(|s| p.get_inventory_item(s)).collect();
-    for (slot, have) in slots.iter().enumerate() {
-        let Some(stack) = have.as_ref() else { continue };
-        if kind_of(stack).await != name || !is_plain(stack).await {
-            continue;
-        }
-        let had = u32::from(stack.get_count().await);
-        let room = max.saturating_sub(had).min(left);
-        if room > 0 {
-            p.set_inventory_item(slot as u8, Some(ItemStack::new(name, (had + room) as u8))).await;
-            left -= room;
-        }
-    }
-    for (slot, have) in slots.iter().enumerate() {
-        if left == 0 {
+    while left > 0 {
+        let give = left.min(max);
+        // One host call merges and fills: nothing is read here and written back later
+        let over = match inv.add_item(ItemStack::new(name, give as u8)).await {
+            Some(rest) => u32::from(rest.get_count().await),
+            None => 0,
+        };
+        left -= give - over.min(give);
+        if over > 0 {
             break;
-        }
-        if is_empty(have).await {
-            let add = max.min(left);
-            p.set_inventory_item(slot as u8, Some(ItemStack::new(name, add as u8))).await;
-            left -= add;
         }
     }
     left
@@ -139,6 +129,8 @@ pub async fn give_game(p: &Player, name: &str, count: u32) -> u32 {
 pub async fn give_stack(p: &Player, stack: ItemStack) -> bool {
     for slot in 0u8..36 {
         if is_empty(&p.get_inventory_item(slot)).await {
+            // ponytail: no "set if still empty" in the API (add_item would split a whole stack over
+            // others and leave a part); an item picked up between these two calls is overwritten
             p.set_inventory_item(slot, Some(stack)).await;
             return true;
         }
