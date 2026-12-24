@@ -81,9 +81,9 @@ def pump(chunks):
     return bytes(cabecalho) + corpo
 
 
-def pchk(secoes, bes, dv=5141, iluminado=False, versao=4):
+def pchk(secoes, bes, dv=5141, iluminado=False, versao=4, status="full"):
     """secoes: [(bloco da posição 0, bioma, céu ou None)]; o resto do cubo é ar. v1 usa IDs."""
-    out = b"PCHK" + struct.pack(">BiiiiBBQ", versao, dv, 0, 0, 0, 9, int(iluminado), 0)
+    out = b"PCHK" + struct.pack(">BiiiiBBQ", versao, dv, 0, 0, 0, c.STATUS.index(status), int(iluminado), 0)
     nomes = ["minecraft:air"] + sorted({b for b, _, _ in secoes} - {"minecraft:air"})
     biomas = sorted({b for _, b, _ in secoes})
     if versao == 4:
@@ -109,7 +109,7 @@ def bau(item):
             "Items": [{"Slot": ("b", 0), "id": item, "count": 1}]}
 
 
-def chunk_nbt(secoes, bes, dv=5023, iluminado=False):
+def chunk_nbt(secoes, bes, dv=5023, iluminado=False, status="full"):
     out = []
     for y, (bloco, bioma, ceu) in enumerate(secoes):
         s = {"Y": ("b", y), "biomes": {"palette": [bioma]},
@@ -117,13 +117,13 @@ def chunk_nbt(secoes, bes, dv=5023, iluminado=False):
         if ceu:
             s["SkyLight"] = ceu
         out.append(s)
-    return {"DataVersion": dv, "xPos": 0, "zPos": 0, "yPos": 0, "Status": "minecraft:full",
+    return {"DataVersion": dv, "xPos": 0, "zPos": 0, "yPos": 0, "Status": f"minecraft:{status}",
             "isLightOn": ("b", int(iluminado)), "sections": out, "block_entities": bes}
 
 
 def mundo(pasta, convertido=False, bloco="minecraft:stone", item="minecraft:diamond", bioma="minecraft:plains",
           chunks=(0,), entidades=("minecraft:apple",), dv_entidades=None, jogador=None, secoes=None,
-          iluminado=False):
+          iluminado=False, status="full"):
     dv = 5141 if convertido else 5023
     pasta = Path(pasta)
     (pasta / DIM / "region").mkdir(parents=True)
@@ -131,10 +131,13 @@ def mundo(pasta, convertido=False, bloco="minecraft:stone", item="minecraft:diam
     (pasta / "players/data").mkdir(parents=True)
     secoes = secoes or [(bloco, bioma, None)]
     if convertido:
-        dados = pchk(secoes, [bau(item)], dv, iluminado)
+        dados = pchk(secoes, [bau(item)], dv, iluminado, status=status)
         (pasta / DIM / "region/r.0.0.pump").write_bytes(pump({i: dados for i in chunks}))
     else:
-        dados = raiz(chunk_nbt(secoes, [bau(item)], dv, iluminado))
+        nbt = chunk_nbt(secoes, [bau(item)], dv, iluminado, status)
+        if status == "terrain":
+            nbt["Heightmaps"] = {"WORLD_SURFACE": [0]}
+        dados = raiz(nbt)
         (pasta / DIM / "region/r.0.0.mca").write_bytes(mca({i: dados for i in chunks}))
     ents = [{"id": "minecraft:item", "UUID": bytes(16), "Item": {"id": e, "count": 1}} for e in entidades]
     payload = raiz({"DataVersion": dv_entidades or dv, "Position": [], "Entities": ents})
@@ -227,6 +230,19 @@ class Comparador(Base):
         self.assertEqual(ruins("ar", ar, False), {})
         self.assertIn("luz | SkyLight virou 15 em seção com bloco nela ou acima", ruins("pedra", pedra, False))
         self.assertTrue(ruins("aceso", ar, True))
+
+    def test_terrain_sem_heightmaps_tem_categoria_propria(self):
+        a = mundo(self.tmp / "a", status="terrain")
+        rel = c.comparar_mundos(a, mundo(self.tmp / "b", convertido=True, status="terrain"), processos=1)
+        self.assertEqual(rel.difs["chunk | status terrain | Heightmaps sumiu"], 1)
+        self.assertNotIn("chunk | Heightmaps.WORLD_SURFACE | sumiu", rel.difs)
+        self.assertEqual(rel.inesperadas(), {})
+
+    def test_mcc_no_depois(self):
+        a, b = mundo(self.tmp / "a"), mundo(self.tmp / "b", convertido=True)
+        (b / DIM / "region/c.0.0.mcc").write_bytes(b"x")
+        self.assertIn(f"{DIM}/region | arquivo .mcc no depois",
+                      c.comparar_mundos(a, b, processos=1).inesperadas())
 
     def test_indices_truncados(self):
         with self.assertRaises(AssertionError):
@@ -332,6 +348,16 @@ class Script(Base):
         r = subprocess.run(["shasum", "-a", "256", "-c", "../manifesto.sha256"], cwd=self.tmp / "novo/world",
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_avisa_chunks_terrain(self):
+        self.assertNotIn("ATENÇÃO", self.converter("orig", "limpo").stderr)
+        origem = mundo(self.tmp / "t", status="terrain")
+        self.p264(mundo(self.tmp / "tp", convertido=True, status="terrain"))
+        (origem / "marca").write_text("original")
+        (self.tmp / "tp/marca").write_text("original")
+        r = self.converter("t")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ATENÇÃO: 1 chunk(s) em status terrain", r.stderr)
 
     def test_perda_sai_diferente_de_zero(self):
         self.p264(mundo(self.tmp / "ruim", convertido=True, item="minecraft:dirt"))

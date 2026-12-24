@@ -46,6 +46,8 @@ ESPERADAS = [
     (r"^(chunk|entidades) \| DataVersion \| valor mudou$", "datafix atualiza a DataVersion"),
     (rf"^{ARQUIVOS_DV} \| ([Dd]ata\.)?DataVersion \| valor mudou$", "datafix atualiza a DataVersion"),
     (r"^chunk \| Heightmaps\.\w+ \| sumiu$", "datafix v5138 apaga os heightmaps; o servidor recalcula"),
+    (r"^chunk \| status terrain \| Heightmaps sumiu$",
+     "a master não recalcula abaixo de Carvers (céu 15 nas cavernas): EXIGE o binário 26.4.1 com o patch"),
     (r"^chunk \| extra\.retrogen \| novo$", "datafix v5116"),
     (r"^chunk \| status \| biomes -> noise_biomes$", "datafix v5116 renomeia o status"),
     (r"^tick \| fluid_ticks \| flowing e parado no mesmo bloco viraram um$",
@@ -556,7 +558,11 @@ def comparar_chunk(a, b, onde, rel):
             rel.dif(f"block entity | {tipo} | " + ("sumiu" if y is None else "nova"), f"{onde} {pos}")
         else:
             comparar(x, y, f"block entity {tipo}", "", f"{onde} {pos}", rel)
-    for chave in ("PumpkinCustomData", "extra", "Heightmaps"):
+    chaves = ("PumpkinCustomData", "extra", "Heightmaps")
+    if a["status"] == "terrain" and not b["Heightmaps"]:
+        rel.dif("chunk | status terrain | Heightmaps sumiu", onde)
+        chaves = chaves[:2]
+    for chave in chaves:
         rel.visto[f"chunk com {chave}"] += bool(a[chave])
         comparar(a[chave], b[chave], "chunk", chave, onde, rel)
 
@@ -682,6 +688,8 @@ def comparar_mundos(antes, depois, fonte=None, rev=REV_263, exemplos=0, processo
     for chave, p in b.items():
         if chave.startswith("players/advancements/") and json.loads(p.read_bytes()).get("DataVersion", versao) != versao:
             rel.dif("players/advancements | DataVersion diferente da do level.dat: o servidor recusa o arquivo", chave)
+    for p in depois.rglob("*.mcc"):
+        rel.dif(f"{area_de(p.relative_to(depois).as_posix())} | arquivo .mcc no depois", str(p.relative_to(depois)))
     for chave in a.keys() ^ b.keys():
         # nome inteiro, menos quando é de jogador (UUID)
         onde = f"{area_de(chave)}/<uuid>" if re.search(r"[0-9a-f]{8}-", chave) else chave

@@ -7,16 +7,17 @@ o mundo, converte-se e envia-se o resultado.
 
 ## Precisa
 
-- o binário 26.3 em produção e o binário 26.4.1 que vai entrar, compilados para a
-  máquina da conversão (o formato do mundo não depende do sistema);
+- o binário 26.3 em produção e o binário 26.4.1 que vai entrar, **com os nossos
+  patches** (não a master pura), compilados para a máquina da conversão (o formato
+  do mundo não depende do sistema);
 - um clone do Pumpkin com o commit do 26.3 (tabelas de IDs para o comparador);
 - Python 3.14+ (ou o comando `zstd`);
 - espaço livre de 5x o mundo (11 GB para 2 GB). O script confere antes de começar.
 
 ## Passos
 
-1. Parar o servidor. Baixar `world/` e guardar uma cópia intocada: ela e o binário
-   26.3 são o rollback.
+1. Parar o servidor. Baixar `world/` e guardar uma cópia intocada, junto com o
+   binário 26.3, os plugins, os dados dos plugins e o `pumpkin.toml`: é o rollback.
 2. Converter (a origem não é alterada):
 
        PUMPKIN_263=/caminho/pumpkin-263 PUMPKIN_264=/caminho/pumpkin-264 \
@@ -32,8 +33,13 @@ o mundo, converte-se e envia-se o resultado.
 
    Ele só sai com 0 se a comparação não achou nada inesperado, e então grava
    `pasta-nova/manifesto.sha256`. Com qualquer outra saída, não envie o mundo.
+   Se o script falhou no meio, apagar a pasta nova inteira e recomeçar do zero.
 3. Ler `pasta-nova/3-comparacao.txt`: cada diferença esperada vem com o motivo
    (datafix, ou o que o servidor muda só por ter ligado e desligado).
+   A linha `chunk | status terrain | Heightmaps sumiu` (e o ATENÇÃO no fim do
+   script) conta os chunks que a master deixaria com luz do céu 15 nas cavernas:
+   o datafix apaga os heightmaps e ela não os recalcula abaixo de `Carvers`. Só
+   envie o mundo se o binário tiver o patch; o script não confere isso.
 4. Procurar nos arquivos de jogador itens com componentes que a master renomeou ou
    mudou de formato: a master **não aplica datafix a `players/data`**.
 
@@ -48,12 +54,19 @@ o mundo, converte-se e envia-se o resultado.
 
        shasum -a 256 -c /caminho/pasta-nova/manifesto.sha256    # ou sha256sum -c
 
-   Tudo `OK`. Um arquivo cortado no envio não pode chegar ao servidor ligado: um
+   Tudo `OK`. O `shasum -c` não acusa arquivo que sobrou do mundo antigo: conferir
+   também que os dois números são iguais,
+
+       find . -type f ! -name session.lock | wc -l
+       wc -l < /caminho/pasta-nova/manifesto.sha256
+
+   Um arquivo cortado no envio não pode chegar ao servidor ligado: um
    chunk ilegível por erro que não seja de versão é **gerado de novo por cima**
    pela master (`chunk_system/worker_logic.rs`), sem parar.
 7. Ligar, ler o log, entrar no Overworld, no Nether e no End.
 
-Voltar atrás: binário 26.3 e o `world/` guardado no passo 1 (o 26.3 não lê pump v4).
+Voltar atrás: repor tudo o que foi guardado no passo 1 (binário 26.3, `world/`,
+plugins, dados dos plugins e `pumpkin.toml`). O 26.3 não lê pump v4.
 
 ## Luz
 

@@ -113,3 +113,8 @@ python3 "$TOOLS/comparar_mundo.py" "$MUNDO" world --fonte263 "$FONTE_PUMPKIN" | 
 # para conferir depois do envio (antes de ligar o servidor)
 (cd world && find . -type f ! -name session.lock -print0 | sort -z | xargs -0 shasum -a 256) > manifesto.sha256
 echo "mundo convertido em $PWD/world; manifesto em $PWD/manifesto.sha256"
+TERRAIN=$(awk '/chunk \| status terrain \| Heightmaps sumiu/ {print $1; exit}' 3-comparacao.txt)
+if [ -n "$TERRAIN" ]; then
+    echo "ATENÇÃO: $TERRAIN chunk(s) em status terrain. Este mundo SÓ pode subir num binário 26.4.1 com o patch" >&2
+    echo "dos heightmaps; sem ele as cavernas desses chunks ficam com luz do céu 15 (este script não confere o patch)." >&2
+fi
