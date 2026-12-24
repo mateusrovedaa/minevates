@@ -860,7 +860,11 @@ struct OnJoin;
 impl EventHandler<PlayerJoinEvent> for OnJoin {
     async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerJoinEvent>) {
         let Ok(e) = ev.get() else { return };
-        ui().acts.push(Act::Join { player: c::game::key(&e.player) });
+        let me = c::game::key(&e.player);
+        let mut ui = ui();
+        // A window of an earlier session, when its close and leave were missed
+        ui.wins.remove(&me);
+        ui.acts.push(Act::Join { player: me });
     }
 }
 
