@@ -365,6 +365,7 @@ fn packet_name(id: i32) -> String {
         (cb::play::SOUND.0, "sound"),
         (cb::play::SYSTEM_CHAT.0, "chat"),
         (cb::play::UPDATE_RECIPES.0, "update_recipes"),
+        (cb::play::LEVEL_CHUNK_WITH_LIGHT.0, "chunk"),
     ];
     known.iter().find(|(n, _)| *n == id).map_or_else(|| format!("packet_{id}"), |(_, name)| (*name).to_owned())
 }
