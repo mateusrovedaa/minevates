@@ -263,13 +263,6 @@ pub async fn ipc(recipient: &str, message: &serde_json::Value) -> Option<serde_j
     }
 }
 
-/// MINEVATES PATCH: dimension of the event being handled (`"minecraft:the_end"`, …), asked on the
-/// `server` the handler was handed. Our Pumpkin (patch 0066) answers it for explosions, pistons and
-/// fire; older ones, and events that do not know their world, give `None`.
-pub fn event_dimension(server: &pumpkin_plugin_api::Server) -> Option<String> {
-    server.get_world_by_name("minevates:event").map(|w| w.get_dimension())
-}
-
 /// Fill `%placeholders%` (`%player_name%`, `%basics_balance%`, …) through the Placeholders plugin.
 /// `player` is the name of the player the text is for, if any. The texts come back as they are
 /// when none has a `%`, when Placeholders is not installed, or when it is busy.
