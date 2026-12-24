@@ -107,6 +107,8 @@ The native `pregen` build links one exact Pumpkin release. Use the build made fo
 rustup target add wasm32-wasip2
 cargo test --workspace --exclude pregen && cargo test -p pregen --no-default-features
 cargo build --release --target wasm32-wasip2 -p basics            # target/wasm32-wasip2/release/basics.wasm
+# for a .wasm that goes into plugins-patch/, keep your home folder path out of the binary:
+RUSTFLAGS="--remap-path-prefix=$HOME=/build" cargo build --release --target wasm32-wasip2 -p login
 RUST_MIN_STACK=33554432 cargo build --release -p pregen           # target/release/libpregen.so
 ```
 

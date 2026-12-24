@@ -374,6 +374,43 @@ pub fn session_ok(session: Option<&Session>, ip: &str, now: u64) -> bool {
     session.is_some_and(|s| s.ip == ip && s.until > now)
 }
 
+/// A player who joined and has not given the password yet.
+pub struct Waiting {
+    /// The entity id of this visit: the key (UUID) is the same on every visit, this is not.
+    pub session: u32,
+    pub name: String,
+    pub ip: String,
+    pub since: u64,
+    pub tries: u32,
+    pub last_remind: u64,
+}
+
+/// Only a visit that is known to be through is free: no state (busy) or unknown visit is held.
+/// `state` is (waiting, passed).
+pub fn held(state: Option<(&HashMap<String, Waiting>, &HashMap<String, u32>)>, key: &str, session: u32) -> bool {
+    state.is_none_or(|(_, passed)| passed.get(key) != Some(&session))
+}
+
+/// Whether this visit was already decided on (held or through).
+pub fn known(waiting: &HashMap<String, Waiting>, passed: &HashMap<String, u32>, key: &str, session: u32) -> bool {
+    waiting.get(key).is_some_and(|w| w.session == session) || passed.get(key) == Some(&session)
+}
+
+/// Forgets the visit that is ending, and only that one: a newer visit of the same player stays.
+pub fn leave(waiting: &mut HashMap<String, Waiting>, passed: &mut HashMap<String, u32>, key: &str, session: u32) {
+    if waiting.get(key).is_some_and(|w| w.session == session) {
+        waiting.remove(key);
+    }
+    if passed.get(key) == Some(&session) {
+        passed.remove(key);
+    }
+}
+
+/// An unknown visit gets two seconds (`secs` counts them) for its join event to arrive.
+pub fn overdue(unknown: &mut HashMap<u32, u64>, session: u32, secs: u64) -> bool {
+    secs - *unknown.entry(session).or_insert(secs) >= 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +563,43 @@ mod tests {
         assert_eq!(cfg.login_timeout, 15);
         assert_eq!(cfg.allowed_commands, vec!["rules", "help"]);
         assert!(cfg.force_register && cfg.max_tries == 5);
+    }
+
+    fn waiting(session: u32) -> Waiting {
+        Waiting { session, name: "Ana".into(), ip: String::new(), since: 0, tries: 0, last_remind: 0 }
+    }
+
+    #[test]
+    fn a_visit_that_ends_only_forgets_itself() {
+        let (mut w, mut p) = (HashMap::new(), HashMap::new());
+        w.insert("ana".to_owned(), waiting(2));
+        leave(&mut w, &mut p, "ana", 1);
+        assert!(held(Some((&w, &p)), "ana", 2));
+        assert_eq!(w.len(), 1);
+        p.insert("bia".to_owned(), 4);
+        leave(&mut w, &mut p, "bia", 3);
+        assert!(!held(Some((&w, &p)), "bia", 4));
+        leave(&mut w, &mut p, "bia", 4);
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn whoever_is_not_through_is_held() {
+        let (w, mut p) = (HashMap::new(), HashMap::new());
+        assert!(held(None, "ana", 1));
+        assert!(held(Some((&w, &p)), "ana", 1));
+        p.insert("ana".to_owned(), 1);
+        assert!(!held(Some((&w, &p)), "ana", 1));
+        assert!(held(Some((&w, &p)), "ana", 2));
+    }
+
+    #[test]
+    fn an_unknown_visit_is_decided_on_after_two_seconds() {
+        let (w, p) = (HashMap::new(), HashMap::new());
+        assert!(!known(&w, &p, "ana", 1));
+        let mut unknown = HashMap::new();
+        assert!(!overdue(&mut unknown, 1, 10));
+        assert!(!overdue(&mut unknown, 1, 11));
+        assert!(overdue(&mut unknown, 1, 12));
     }
 }

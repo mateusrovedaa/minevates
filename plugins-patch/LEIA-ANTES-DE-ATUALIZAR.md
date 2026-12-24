@@ -1,9 +1,9 @@
 # Minevates: plugins modificados (leia antes de atualizar)
 
 Nenhum plugin do servidor é o oficial puro. Dez são a versão 0.10.1 da coleção
-https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`
-e `graves` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
-`blocklog`, `claims`, `login`, `perms`, `regions`, `rewards` e `skins` só foram
+https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`,
+`graves` e `login` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
+`blocklog`, `claims`, `perms`, `regions`, `rewards` e `skins` só foram
 traduzidos. Dois são nossos por inteiro: `oldpvp` e `eventos`. O `scripts` é o
 oficial. O código de todos está na pasta `plugins/` do repositório do Minevates:
 o commit `758fd35` é a coleção oficial sem mudanças, e os commits seguintes são as
@@ -80,6 +80,8 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
 - `basics`: todas as mensagens em português, no lugar do inglês, em `lang.rs`.
   Os nomes dos comandos continuam os mesmos.
   Numa versão nova, reaplique ou traduza de novo.
+- `login`: a liberação vale por visita (a cada entrada no servidor, e de novo
+  depois de recarregar o plugin). Numa versão nova, reaplique.
 - Tradução: as mensagens em inglês de basics, blocklog, claims, clans, graves,
   login, perms, regions, rewards e skins foram trocadas por português (sem
   acento). Os nomes dos comandos, subcomandos, flags e permissões ficaram iguais,
@@ -312,9 +314,9 @@ só é ignorado pelo Pumpkin se o nome não terminar em `.wasm`.
        git apply --3way /tmp/minevates.patch
        cd plugins
        rustup target add wasm32-wasip2
-       cargo test -p clans -p basics -p graves -p oldpvp -p market
-       cargo build --release --target wasm32-wasip2 -p basics -p clans -p graves -p oldpvp -p market
-       # resultado: plugins/target/wasm32-wasip2/release/{basics,clans,graves,oldpvp,market}.wasm
+       cargo test -p clans -p basics -p graves -p login -p oldpvp -p market
+       RUSTFLAGS="--remap-path-prefix=$HOME=/build" cargo build --release --target wasm32-wasip2 -p basics -p clans -p graves -p login -p oldpvp -p market
+       # resultado: plugins/target/wasm32-wasip2/release/{basics,clans,graves,login,oldpvp,market}.wasm
 
    Depois do commit, troque `758fd35` neste texto pelo hash do novo commit
    "vendor".
