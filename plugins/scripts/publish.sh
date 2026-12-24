@@ -83,12 +83,12 @@ done
 cap() { systemd-run --scope -q -p CPUQuota=800% nice -n 19 "$@"; }
 cap cargo test -q -p pregen --no-default-features
 cap cargo test -q -p mcsv-web -p mcsv-pack "${PACKAGES[@]}"
-cap cargo build --release -q --target wasm32-wasip2 "${PACKAGES[@]}"
+cap cargo build --release -q --target wasm32-wasip3 "${PACKAGES[@]}"
 RUST_MIN_STACK=33554432 cap cargo build --release -q -p pregen
 SO="$ROOT/target/release/libpregen.so"
 test -s "$SO"
 for id in "${IDS[@]}"; do
-  test -s "$ROOT/target/wasm32-wasip2/release/$id.wasm" || { echo "$id.wasm was not built" >&2; exit 1; }
+  test -s "$ROOT/target/wasm32-wasip3/release/$id.wasm" || { echo "$id.wasm was not built" >&2; exit 1; }
 done
 # The panel shows a plugin as running only while it keeps plugins/data/<id>/status.json
 # (c::mark_running in on_load); Models, Mobs and the 0.10.0 set first shipped without it
@@ -125,7 +125,7 @@ cp "$SO" "$WORK/plugins/"
 CONSOLE=()
 for line in "${WASM_PLUGINS[@]}"; do
   IFS='|' read -r id _name perms commands <<< "$line"
-  cp "$ROOT/target/wasm32-wasip2/release/$id.wasm" "$WORK/plugins/"
+  cp "$ROOT/target/wasm32-wasip3/release/$id.wasm" "$WORK/plugins/"
   quoted="$(printf '"%s", ' $perms)"
   printf '[plugins.overrides.%s]\nallowed_permissions = [%s]\n' "$id" "${quoted%, }" >> "$WORK/pumpkin.toml"
   IFS=';' read -ra list <<< "$commands"
@@ -169,7 +169,7 @@ mkdir -p "$DEST"
 FILES=("pregen=libpregen.so")
 install -m 644 "$SO" "$DEST/libpregen.so.new" && mv -f "$DEST/libpregen.so.new" "$DEST/libpregen.so"
 for id in "${IDS[@]}"; do
-  install -m 644 "$ROOT/target/wasm32-wasip2/release/$id.wasm" "$DEST/$id.wasm.new" && mv -f "$DEST/$id.wasm.new" "$DEST/$id.wasm"
+  install -m 644 "$ROOT/target/wasm32-wasip3/release/$id.wasm" "$DEST/$id.wasm.new" && mv -f "$DEST/$id.wasm.new" "$DEST/$id.wasm"
   FILES+=("$id=$id.wasm")
 done
 python3 -I - "$DEST_ROOT/manifest.json" "$TAG" "$VERSION" "$DEST" "${FILES[@]}" <<'PY'
