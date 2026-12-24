@@ -386,7 +386,7 @@ def main():
     elif a.cmd == "deploy":
         pares = [x.split("=", 1) for x in a.pares]
         if any(len(x) != 2 for x in pares):
-            sys.exit("Use ARQUIVO=DESTINO, por exemplo plugins/target/wasm32-wasip2/release/basics.wasm=plugins/basics.wasm")
+            sys.exit("Use ARQUIVO=DESTINO, por exemplo plugins/target/wasm32-wasip3/release/basics.wasm=plugins/basics.wasm")
         for arq, dest in pares:
             subir(arq, dest)
         for _, dest in pares:
