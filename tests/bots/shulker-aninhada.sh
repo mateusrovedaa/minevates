@@ -18,10 +18,10 @@ c "give Zed minecraft:shulker_box 4"; c "give Zed minecraft:dirt 1"
 sleep 3; c "tp Zed 0.5 120 0.5"   # com a maquina ocupada o primeiro tp pode chegar antes do spawn
 for _ in $(seq 60); do grep -q "dirt" <<< "$(q "data get block 2 120 -1 Items")" && break; sleep 1; done
 sleep 12
-confere "clique normal nao poe shulker na shulker" nao tem "data get block 2 120 0 Items" "shulker_box"
-confere "shift-click nao poe shulker na shulker" nao tem "data get block 2 120 1 Items" "shulker_box"
-confere "tecla de numero nao poe shulker na shulker" nao tem "data get block 2 120 -1 Items" "shulker_box"
+confere "clique normal nao poe shulker na shulker" sem "data get block 2 120 0 Items" "shulker_box"
+confere "shift-click nao poe shulker na shulker" sem "data get block 2 120 1 Items" "shulker_box"
+confere "tecla de numero nao poe shulker na shulker" sem "data get block 2 120 -1 Items" "shulker_box"
 confere "terra entra por shift-click (controle)" tem "data get block 2 120 -1 Items" "dirt"
 confere "o funil recebeu a shulker" tem "data get block 0 120 2 Items" "shulker_box"
-confere "e nao passa para a shulker de baixo" nao tem "data get block 0 120 3 Items" "shulker_box"
+confere "e nao passa para a shulker de baixo" sem "data get block 0 120 3 Items" "shulker_box"
 fim

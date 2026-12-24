@@ -11,5 +11,5 @@ for i in $(seq 1 12); do c "summon stray 1.5 120 0.5 {NoAI:1b,Health:1f}"; c "su
 sleep 50
 # a queda e sorteada (stray: lentidao, bogged: veneno); basta uma flecha vir com a pocao
 confere "pegou flecha com efeito" tem "data get entity Arq Inventory" "potion_contents: {potion: [0-9]*}}, count: [0-9]*, id: \"minecraft:tipped_arrow"
-confere "nenhuma flecha sem pocao" nao tem "data get entity Arq Inventory" "components: {}, count: [0-9]*, id: \"minecraft:tipped_arrow"
+confere "nenhuma flecha sem pocao" sem "data get entity Arq Inventory" "components: {}, count: [0-9]*, id: \"minecraft:tipped_arrow"
 fim
