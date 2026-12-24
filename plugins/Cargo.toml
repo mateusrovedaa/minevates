@@ -12,14 +12,14 @@ publish = false
 # Pin the SDK to the Pumpkin release we sell. WASM plugins built for an older
 # plugin API keep loading on newer Pumpkin (versioned hosts), but rebuild and
 # retest on every new tag.
-pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.2.2+26.3-26.60" }
+pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "c61deff10fb213c108d61c22c55c8946ec143215" }
 # Native plugins (.so) link the server itself and must match the tag exactly.
-pumpkin = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.2.2+26.3-26.60", package = "pumpkin-core" }
-pumpkin-util = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.2.2+26.3-26.60" }
-pumpkin-api-macros = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.2.2+26.3-26.60" }
-pumpkin-protocol = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.2.2+26.3-26.60" }
-pumpkin-data = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.2.2+26.3-26.60" }
-pumpkin-nbt = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.2.2+26.3-26.60" }
+pumpkin = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "c61deff10fb213c108d61c22c55c8946ec143215", package = "pumpkin-core" }
+pumpkin-util = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "c61deff10fb213c108d61c22c55c8946ec143215" }
+pumpkin-api-macros = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "c61deff10fb213c108d61c22c55c8946ec143215" }
+pumpkin-protocol = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "c61deff10fb213c108d61c22c55c8946ec143215" }
+pumpkin-data = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "c61deff10fb213c108d61c22c55c8946ec143215" }
+pumpkin-nbt = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "c61deff10fb213c108d61c22c55c8946ec143215" }
 tokio = "1"
 mcsv-common = { path = "common" }
 mcsv-web = { path = "webserver" }
