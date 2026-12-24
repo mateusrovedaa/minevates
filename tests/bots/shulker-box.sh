@@ -13,5 +13,5 @@ confere "com os 5 diamantes dentro" tem "data get block 2 120 0 Items" "minecraf
 sleep 6
 confere "e quebrada" nao bloco "2 120 0" minecraft:shulker_box
 sleep 2
-confere "o item que caiu ainda tem os diamantes" tem "execute as @e[type=item] run data get entity @s Item" "minecraft:diamond\""
+confere "o item que caiu ainda tem os diamantes" tem "execute as @e[type=item,x=-3,y=119,z=-3,dx=6,dy=4,dz=6] run data get entity @s Item" "minecraft:diamond\""
 fim
