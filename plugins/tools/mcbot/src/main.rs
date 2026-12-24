@@ -909,13 +909,14 @@ fn main() {
                 }
             }
             "place" | "use" => {
-                // place <x> <y> <z> [face 0-5]: use the held item on that block (face 1 = top)
+                // place <x> <y> <z> [face 0-5] [hand]: use the held item on that block (face 1 = top;
+                // hand 1 = off hand)
                 let v: Vec<&str> = rest.split_whitespace().collect();
                 if let Some(at) = block_arg(&v, *pos.lock().unwrap()) {
                     let face: i32 = v.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
                     seq += 1;
                     let mut b = Vec::new();
-                    put_varint(&mut b, 0);
+                    put_varint(&mut b, v.get(4).and_then(|s| s.parse().ok()).unwrap_or(0));
                     b.extend_from_slice(&pack_pos(at).to_be_bytes());
                     put_varint(&mut b, face);
                     for c in [0.5f32, 1.0, 0.5] {
