@@ -237,8 +237,13 @@ impl Book {
         self.claims.iter().find(|c| c.distance(x, z) <= margin)
     }
 
-    /// MINEVATES PATCH: the claims in `dim`, for events that say their world (Pumpkin patch
-    /// 0066); every claim when the event does not say (older Pumpkin), as before.
+    /// Whether going from `from` to `to` enters a claim of this world from outside it.
+    pub fn flows_in(&self, dim: &str, from: (i32, i32), to: (i32, i32)) -> bool {
+        let target = self.at_id(dim, to.0, to.1);
+        target.is_some() && target != self.at_id(dim, from.0, from.1)
+    }
+
+    /// MINEVATES PATCH: the claims in `dim`; every claim when no world is given.
     pub fn in_dim<'a>(&'a self, dim: Option<&'a str>) -> impl Iterator<Item = &'a Claim> {
         self.claims.iter().filter(move |c| dim.is_none_or(|d| c.dim == d))
     }
@@ -554,6 +559,18 @@ mod tests {
         let mut b = Book::default();
         b.create(cfg, "amy", "Amy", OW, (0, 0), (19, 19), 1000, 1).unwrap();
         b
+    }
+
+    #[test]
+    fn fluid_only_stops_entering_a_claim_of_its_world() {
+        let cfg = Config::default();
+        let b = book_with(&cfg);
+        let cl = &b.claims[0];
+        let (inside, outside) = ((cl.x1, cl.z1), (cl.x1 - 1, cl.z1));
+        assert!(b.flows_in(&cl.dim, outside, inside));
+        assert!(!b.flows_in(&cl.dim, inside, inside), "inside its own claim");
+        assert!(!b.flows_in(&cl.dim, inside, outside), "leaving");
+        assert!(!b.flows_in("minecraft:the_end", outside, inside), "same place, another world");
     }
 
     #[test]

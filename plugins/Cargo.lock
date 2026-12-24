@@ -1842,7 +1842,7 @@ name = "login"
 version = "0.10.1"
 dependencies = [
  "argon2",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "mcsv-common",
  "pumpkin-plugin-api",
  "serde",
@@ -1909,7 +1909,7 @@ dependencies = [
  "serde_json",
  "toml 0.8.23",
  "tracing",
- "wasip2",
+ "wit-bindgen 0.64.1",
 ]
 
 [[package]]
@@ -4982,9 +4982,6 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
-dependencies = [
- "bitflags 2.13.2",
-]
 
 [[package]]
 name = "wit-bindgen"

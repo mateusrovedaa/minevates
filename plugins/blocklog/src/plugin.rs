@@ -15,8 +15,8 @@ use pumpkin_plugin_api::command::{ArgumentType, Command, CommandError, CommandNo
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::events::{
     BlockBreakEvent, BlockBurnEvent, BlockExplodeEvent, BlockFromToEvent, BlockGrowEvent, BlockPistonExtendEvent, BlockPistonRetractEvent, BlockPlaceEvent,
-    BlockSpreadEvent, EntityChangeBlockEvent, EntityDamageByEntityEvent, EntityDeathEvent, EventHandler, EventPriority, FromIntoEvent, InventoryCloseEvent,
-    InventoryMoveItemEvent, InventoryOpenEvent, LeavesDecayEvent, PlayerBucketFillEvent, PlayerChatEvent, PlayerCommandSendEvent, PlayerDeathEvent, PlayerDropItemEvent,
+    BlockSpreadEvent, EntityChangeBlockEvent, EntityDamageByEntityEvent, EntityDeathEvent, EventHandler, EventPriority, EventRef, InventoryCloseEvent,
+    InventoryMoveItemEvent, InventoryOpenEvent, LeavesDecayEvent, PlayerBucketFillEvent, PlayerChatEvent, PlayerCommandPreprocessEvent, PlayerDeathEvent, PlayerDropItemEvent,
     PlayerInteractEvent, PlayerJoinEvent, PlayerLeaveEvent, ProjectileLaunchEvent, SignChangeEvent, StructureGrowEvent,
 };
 use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
@@ -369,6 +369,39 @@ fn try_lock<T>(m: &'static Mutex<Option<T>>) -> Option<Guard<T>> {
     }
 }
 
+/// The state, moved out of `STATE` by the tick or the command for as long as they work with it.
+/// A rollback awaits the server while it sets blocks, and a guard must not be held across an
+/// await: the state is moved out instead, and the other finds `STATE` empty meanwhile, as it
+/// found it locked before. Dropping this puts it back. Handlers never touch `STATE`.
+struct Taken(Option<State>);
+
+impl Taken {
+    fn take() -> Option<Taken> {
+        Some(Taken(Some(try_lock(&STATE)?.take()?)))
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        if let Some(st) = self.0.take() {
+            *STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(st);
+        }
+    }
+}
+
+impl std::ops::Deref for Taken {
+    type Target = State;
+    fn deref(&self) -> &State {
+        self.0.as_ref().expect("the state is put back only on drop")
+    }
+}
+
+impl std::ops::DerefMut for Taken {
+    fn deref_mut(&mut self) -> &mut State {
+        self.0.as_mut().expect("the state is put back only on drop")
+    }
+}
+
 fn key(p: &Player) -> String {
     let id = p.get_id();
     format!("{:016x}{:016x}", id.high, id.low)
@@ -476,14 +509,14 @@ impl WorldEdit for ServerWorld<'_> {
         self.world(world).is_some_and(|w| w.get_chunk(cx, cz).is_some())
     }
 
-    fn change_container(&mut self, world: &str, at: P, item: &str, count: i64) -> Stored {
+    async fn change_container(&mut self, world: &str, at: P, item: &str, count: i64) -> Stored {
         match self.world(world) {
-            Some(w) => change_container(w, at, item, count),
+            Some(w) => change_container(w, at, item, count).await,
             None => Stored::NoContainer,
         }
     }
 
-    fn set_block(&mut self, world: &str, at: P, state: &str, nbt: Option<&[u8]>) -> bool {
+    async fn set_block(&mut self, world: &str, at: P, state: &str, nbt: Option<&[u8]>) -> bool {
         let id = match self.ids.get(state) {
             Some(id) => *id,
             None => {
@@ -499,12 +532,12 @@ impl WorldEdit for ServerWorld<'_> {
                 // server makes a block entity from stored data only where none exists yet, and
                 // placing a block makes an empty one: so place it without that step.
                 Some(data) => {
-                    w.set_block_state(pos(at), id, flags() | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK);
+                    w.set_block_state(pos(at), id, flags() | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK).await;
                     if let Err(e) = w.set_block_entity_nbt(pos(at), data) {
                         c::log_info(&format!("block entity at {} {} {} not restored: {e}", at.0, at.1, at.2));
                     }
                 }
-                None => w.set_block_state(pos(at), id, flags()),
+                None => w.set_block_state(pos(at), id, flags()).await,
             }
         }
         true
@@ -842,14 +875,17 @@ fn container_parts(world: &World, at: P) -> Option<Vec<P>> {
 }
 
 /// Item name -> how many, over all parts of a container. `None` when it is gone.
-fn contents(world: &World, parts: &[P]) -> Option<HashMap<String, u32>> {
+async fn contents(world: &World, parts: &[P]) -> Option<HashMap<String, u32>> {
     let mut found = HashMap::new();
     for at in parts {
         let container = container_of(world, *at)?;
         for slot in 0..container.get_size().min(128) {
             if let Some(stack) = container.get_stack(slot) {
-                let count = u32::from(stack.get_count());
-                if let Some(text) = item_text(&stack).filter(|_| count > 0) {
+                let count = u32::from(stack.get_count().await);
+                if count == 0 {
+                    continue;
+                }
+                if let Some(text) = item_text(&stack).await {
                     *found.entry(text).or_insert(0) += count;
                 }
             }
@@ -859,17 +895,30 @@ fn contents(world: &World, parts: &[P]) -> Option<HashMap<String, u32>> {
 }
 
 /// The record text of a stack (see `items`). Two stacks with the same text are the same item.
-fn item_text(stack: &ItemStack) -> Option<String> {
-    c::item_text(stack, MAX_ITEM)
+async fn item_text(stack: &ItemStack) -> Option<String> {
+    c::item_text(stack, MAX_ITEM).await
+}
+
+/// Whether `stack` is the item of a container record (`text`, decoded as `item`).
+async fn is_item(stack: &ItemStack, item: &items::Item, text: &str) -> bool {
+    let t = item_text(stack).await;
+    // An item whose data was too long to keep is found by its name alone
+    if item.lossy { t.is_some_and(|t| items::name(&t) == item.name) } else { t.as_deref() == Some(text) }
+}
+
+/// Whether the slot still has `have` of the item (0: still empty).
+async fn holds(container: &ContainerBlockEntity, slot: u32, have: u32, item: &items::Item, text: &str) -> bool {
+    match container.get_stack(slot) {
+        None => have == 0,
+        Some(now) => u32::from(now.get_count().await) == have && is_item(&now, item, text).await,
+    }
 }
 
 /// Put items into (`count > 0`) or take them out of (`count < 0`) the container at `at`.
-fn change_container(world: &World, at: P, text: &str, count: i64) -> Stored {
+async fn change_container(world: &World, at: P, text: &str, count: i64) -> Stored {
     let Some(parts) = container_parts(world, at) else { return Stored::NoContainer };
     let containers: Vec<ContainerBlockEntity> = parts.iter().filter_map(|p| container_of(world, *p)).collect();
     let item = items::decode(text);
-    // An item whose data was too long to keep is found by its name alone
-    let is_it = |stack: &ItemStack| if item.lossy { item_text(stack).is_some_and(|t| items::name(&t) == item.name) } else { item_text(stack).as_deref() == Some(text) };
     let mut left = count.unsigned_abs().min(100_000) as u32;
     if count < 0 {
         for container in &containers {
@@ -877,14 +926,21 @@ fn change_container(world: &World, at: P, text: &str, count: i64) -> Stored {
                 if left == 0 {
                     return Stored::Done;
                 }
-                let Some(stack) = container.get_stack(slot).filter(|s| is_it(s)) else { continue };
-                let have = u32::from(stack.get_count());
+                let Some(stack) = container.get_stack(slot) else { continue };
+                if !is_item(&stack, &item, text).await {
+                    continue;
+                }
+                let have = u32::from(stack.get_count().await);
+                // Someone may be using the container during the awaits
+                if !holds(container, slot, have, &item, text).await {
+                    continue;
+                }
                 if have <= left {
-                    container.set_stack(slot, None);
+                    container.set_stack(slot, None).await;
                     left -= have;
                 } else {
-                    stack.set_count((have - left) as u8);
-                    container.set_stack(slot, Some(stack));
+                    stack.set_count((have - left) as u8).await;
+                    container.set_stack(slot, Some(stack)).await;
                     left = 0;
                 }
             }
@@ -892,8 +948,8 @@ fn change_container(world: &World, at: P, text: &str, count: i64) -> Stored {
         // What is no longer there cannot be taken out; the record is done all the same
         return Stored::Done;
     }
-    let Some(sample) = c::make_stack(&item, 1) else { return Stored::NoRoom };
-    let max = u32::from(sample.get_max_count().max(1));
+    let Some(sample) = c::make_stack(&item, 1).await else { return Stored::NoRoom };
+    let max = u32::from(sample.get_max_count().await.max(1));
     // First see that it all fits: half a return is worse than none
     let mut room = 0u32;
     let mut slots = Vec::new();
@@ -904,13 +960,14 @@ fn change_container(world: &World, at: P, text: &str, count: i64) -> Stored {
                     room += max;
                     slots.push((i, slot, 0));
                 }
-                Some(stack) if is_it(&stack) && u32::from(stack.get_count()) < max => {
-                    let have = u32::from(stack.get_count());
-                    room += max - have;
-                    // Stacks that are already started fill up first
-                    slots.insert(0, (i, slot, have));
+                Some(stack) => {
+                    let have = u32::from(stack.get_count().await);
+                    if have < max && is_item(&stack, &item, text).await {
+                        room += max - have;
+                        // Stacks that are already started fill up first
+                        slots.insert(0, (i, slot, have));
+                    }
                 }
-                Some(_) => {}
             }
         }
     }
@@ -922,24 +979,32 @@ fn change_container(world: &World, at: P, text: &str, count: i64) -> Stored {
             break;
         }
         let put = left.min(max - have);
-        let Some(stack) = c::make_stack(&item, (have + put) as u8) else { return Stored::NoRoom };
-        containers[i].set_stack(slot, Some(stack));
+        let Some(stack) = c::make_stack(&item, (have + put) as u8).await else { return Stored::NoRoom };
+        if !holds(&containers[i], slot, have, &item, text).await {
+            // Changed under us: nothing returned yet can be tried again; half returned must not
+            return if left == count.unsigned_abs().min(100_000) as u32 { Stored::NoRoom } else { Stored::Done };
+        }
+        containers[i].set_stack(slot, Some(stack)).await;
         left -= put;
     }
     Stored::Done
 }
 
-/// The player closed (or left) the container: log what is different from when it was opened.
-fn container_end(live: &mut Live, p: &Player, k: &str) {
-    let Some(open) = live.containers.remove(k) else { return };
+/// The player closed (or left) the container: the one to compare (under the `LIVE` lock), then
+/// `container_diff` (without it: reading the items is async).
+fn container_end(live: &mut Live, p: &Player, k: &str) -> Option<Opened> {
+    let open = live.containers.remove(k)?;
     if !open.opened || open.born.elapsed() > Duration::from_secs(1800) {
-        return;
+        return None;
     }
+    (p.get_world().get_dimension() == open.dim).then_some(open)
+}
+
+/// What is different in the container from when it was opened: the records to log.
+async fn container_diff(p: &Player, open: Opened) -> Vec<TextRec> {
+    let mut out = Vec::new();
     let world = p.get_world();
-    if world.get_dimension() != open.dim {
-        return;
-    }
-    let Some(after) = contents(&world, &open.parts) else { return };
+    let Some(after) = contents(&world, &open.parts).await else { return out };
     let user = p.get_name();
     let mut names: Vec<&String> = open.before.keys().chain(after.keys()).collect();
     names.sort_unstable();
@@ -949,7 +1014,7 @@ fn container_end(live: &mut Live, p: &Player, k: &str) {
         if was == is {
             continue;
         }
-        live.texts.push(TextRec {
+        out.push(TextRec {
             time: now(),
             action: if is > was { Action::ContainerAdd } else { Action::ContainerRemove },
             user: user.clone(),
@@ -961,13 +1026,13 @@ fn container_end(live: &mut Live, p: &Player, k: &str) {
             text: name.clone(),
         });
     }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
 // Event handlers
 // ---------------------------------------------------------------------------------------------
 
-type Data<E> = <E as FromIntoEvent>::Data;
 
 fn text_rec(p: &Player, action: Action, amount: u32, text: &str) -> TextRec {
     let at = feet(p);
@@ -1008,9 +1073,10 @@ fn inspect_click(live: &mut Live, p: &Player, k: &str, at: P, right: bool) {
 
 struct OnBreak;
 impl EventHandler<BlockBreakEvent> for OnBreak {
-    fn handle(&self, server: Server, mut e: Data<BlockBreakEvent>) -> Data<BlockBreakEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, BlockBreakEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         let at = (e.block_pos.x, e.block_pos.y, e.block_pos.z);
         let Some(p) = &e.player else {
@@ -1032,83 +1098,118 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
                     }
                 }
             }
-            return e;
+            return;
         };
         if c::awaiting_login(p) {
-            return e;
+            return;
         }
-        let Some(mut guard) = try_lock(&LIVE) else { return e };
-        let Some(live) = guard.as_mut() else { return e };
-        let k = key(p);
-        if live.inspectors.contains(&k) {
-            e.cancelled = true;
-            // The click was answered when the digging began (the interact event); the break that
-            // ends the digging is the same click
-            if !live.clicks.get(&k).is_some_and(|(a, right, t)| *a == at && !*right && t.elapsed() < Duration::from_secs(20)) {
-                inspect_click(live, p, &k, at, false);
+        let cancel = {
+            let Some(mut guard) = try_lock(&LIVE) else { return };
+            let Some(live) = guard.as_mut() else { return };
+            let k = key(p);
+            if live.inspectors.contains(&k) {
+                // The click was answered when the digging began (the interact event); the break that
+                // ends the digging is the same click
+                if !live.clicks.get(&k).is_some_and(|(a, right, t)| *a == at && !*right && t.elapsed() < Duration::from_secs(20)) {
+                    inspect_click(live, p, &k, at, false);
+                }
+                true
+            } else {
+                if live.log.block_break {
+                    watch(live, WatchKind::Break, p, at);
+                }
+                false
             }
-        } else if live.log.block_break {
-            watch(live, WatchKind::Break, p, at);
+        };
+        if cancel {
+            e.cancelled = true;
+            let _ = ev.set(e);
         }
-        e
     }
 }
 
 struct OnPlace;
 impl EventHandler<BlockPlaceEvent> for OnPlace {
-    fn handle(&self, _server: Server, e: Data<BlockPlaceEvent>) -> Data<BlockPlaceEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockPlaceEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled || c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.log.block_place {
                 watch(live, WatchKind::Place, &e.player, (e.block_pos.x, e.block_pos.y, e.block_pos.z));
             }
         }
-        e
     }
 }
 
 struct OnInteract;
 impl EventHandler<PlayerInteractEvent> for OnInteract {
-    fn handle(&self, _server: Server, mut e: Data<PlayerInteractEvent>) -> Data<PlayerInteractEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerInteractEvent>) {
+        let Ok(mut e) = ev.get() else { return };
         let right = match e.action {
             InteractAction::RightClickBlock => true,
             InteractAction::LeftClickBlock => false,
-            _ => return e,
+            _ => return,
         };
-        let Some(at) = e.clicked_pos.as_ref().map(|b| (b.x, b.y, b.z)) else { return e };
+        let Some(at) = e.clicked_pos.as_ref().map(|b| (b.x, b.y, b.z)) else { return };
         if e.cancelled || c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
-        let Some(mut guard) = try_lock(&LIVE) else { return e };
-        let Some(live) = guard.as_mut() else { return e };
+        // Read before the lock: the item's key is an async host call
+        let held = match (right, e.player.get_inventory_item(e.player.get_selected_slot())) {
+            (true, Some(s)) => s.get_registry_key().await,
+            _ => String::new(),
+        };
         let k = key(&e.player);
-        if live.inspectors.contains(&k) {
-            e.cancelled = true;
-            inspect_click(live, &e.player, &k, at, right);
-        } else if right {
-            // The events for fire and for an emptied bucket name no player or come too late (the
-            // bucket's fires after the water is placed): the click with the item in hand is the start
-            let held = e.player.get_inventory_item(e.player.get_selected_slot()).map(|s| s.get_registry_key()).unwrap_or_default();
-            let held = held.trim_start_matches("minecraft:");
-            if live.log.ignite && matches!(held, "flint_and_steel" | "fire_charge") {
-                watch(live, WatchKind::Ignite, &e.player, at);
-            } else if live.log.bucket && held.ends_with("_bucket") && held != "milk_bucket" {
-                watch(live, WatchKind::BucketEmpty, &e.player, at);
-            }
-            if live.log.container {
-                // Remember what is in the container; the close event tells what the player changed
-                container_end(live, &e.player, &k);
-                let world = e.player.get_world();
-                if let Some(parts) = container_parts(&world, at) {
-                    if let Some(before) = contents(&world, &parts) {
-                        live.containers.insert(k, Opened { dim: world.get_dimension(), at: parts[0], parts, before, opened: false, born: Instant::now() });
-                    }
+        // (inspector, log containers, the container the player had open)
+        let (inspector, containers, ended) = {
+            let Some(mut guard) = try_lock(&LIVE) else { return };
+            let Some(live) = guard.as_mut() else { return };
+            if live.inspectors.contains(&k) {
+                inspect_click(live, &e.player, &k, at, right);
+                (true, false, None)
+            } else if right {
+                // The events for fire and for an emptied bucket name no player or come too late (the
+                // bucket's fires after the water is placed): the click with the item in hand is the start
+                let held = held.trim_start_matches("minecraft:");
+                if live.log.ignite && matches!(held, "flint_and_steel" | "fire_charge") {
+                    watch(live, WatchKind::Ignite, &e.player, at);
+                } else if live.log.bucket && held.ends_with("_bucket") && held != "milk_bucket" {
+                    watch(live, WatchKind::BucketEmpty, &e.player, at);
                 }
+                let containers = live.log.container;
+                let ended = if containers { container_end(live, &e.player, &k) } else { None };
+                (false, containers, ended)
+            } else {
+                (false, false, None)
+            }
+        };
+        if inspector {
+            e.cancelled = true;
+            let _ = ev.set(e);
+            return;
+        }
+        if !containers {
+            return;
+        }
+        // Remember what is in the container; the close event tells what the player changed.
+        // Reading the items is async: done without the lock.
+        let texts = match ended {
+            Some(open) => container_diff(&e.player, open).await,
+            None => Vec::new(),
+        };
+        let world = e.player.get_world();
+        let opened = match container_parts(&world, at) {
+            Some(parts) => contents(&world, &parts).await.map(|before| Opened { dim: world.get_dimension(), at: parts[0], parts, before, opened: false, born: Instant::now() }),
+            None => None,
+        };
+        if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
+            live.texts.extend(texts);
+            if let Some(open) = opened {
+                live.containers.insert(k, open);
             }
         }
-        e
     }
 }
 
@@ -1123,14 +1224,15 @@ fn clickable(block: &str) -> bool {
 /// The same event again, after every plugin that may refuse it: a click that went through.
 struct OnClick;
 impl EventHandler<PlayerInteractEvent> for OnClick {
-    fn handle(&self, _server: Server, e: Data<PlayerInteractEvent>) -> Data<PlayerInteractEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerInteractEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled || !matches!(e.action, InteractAction::RightClickBlock) {
-            return e;
+            return;
         }
         let block = e.block.trim_start_matches("minecraft:");
-        let Some(at) = e.clicked_pos.as_ref().map(|b| (b.x, b.y, b.z)).filter(|_| clickable(block)) else { return e };
+        let Some(at) = e.clicked_pos.as_ref().map(|b| (b.x, b.y, b.z)).filter(|_| clickable(block)) else { return };
         if c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             let k = key(&e.player);
@@ -1143,15 +1245,15 @@ impl EventHandler<PlayerInteractEvent> for OnClick {
                 live.texts.push(rec);
             }
         }
-        e
     }
 }
 
 struct OnHopper;
 impl EventHandler<InventoryMoveItemEvent> for OnHopper {
-    fn handle(&self, server: Server, e: Data<InventoryMoveItemEvent>) -> Data<InventoryMoveItemEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, InventoryMoveItemEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             let at = (e.target_pos.x, e.target_pos.y, e.target_pos.z);
@@ -1173,13 +1275,13 @@ impl EventHandler<InventoryMoveItemEvent> for OnHopper {
                 });
             }
         }
-        e
     }
 }
 
 struct OnInvOpen;
 impl EventHandler<InventoryOpenEvent> for OnInvOpen {
-    fn handle(&self, _server: Server, e: Data<InventoryOpenEvent>) -> Data<InventoryOpenEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, InventoryOpenEvent>) {
+        let Ok(e) = ev.get() else { return };
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             let k = key(&e.player);
             match live.containers.get_mut(&k) {
@@ -1191,45 +1293,55 @@ impl EventHandler<InventoryOpenEvent> for OnInvOpen {
                 None => {}
             }
         }
-        e
     }
 }
 
 struct OnInvClose;
 impl EventHandler<InventoryCloseEvent> for OnInvClose {
-    fn handle(&self, _server: Server, e: Data<InventoryCloseEvent>) -> Data<InventoryCloseEvent> {
-        if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, InventoryCloseEvent>) {
+        let Ok(e) = ev.get() else { return };
+        let ended = if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             let k = key(&e.player);
             // A container clicked a moment ago whose window is not open yet: this close is of the
             // window before it
             if live.containers.get(&k).is_none_or(|open| open.opened || open.born.elapsed() > Duration::from_secs(1)) {
-                container_end(live, &e.player, &k);
+                container_end(live, &e.player, &k)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(open) = ended {
+            let texts = container_diff(&e.player, open).await;
+            if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
+                live.texts.extend(texts);
             }
         }
-        e
     }
 }
 
 struct OnBucketFill;
 impl EventHandler<PlayerBucketFillEvent> for OnBucketFill {
-    fn handle(&self, _server: Server, e: Data<PlayerBucketFillEvent>) -> Data<PlayerBucketFillEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerBucketFillEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled || c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.log.bucket {
                 watch(live, WatchKind::BucketFill, &e.player, (e.block_pos.x, e.block_pos.y, e.block_pos.z));
             }
         }
-        e
     }
 }
 
 struct OnBurn;
 impl EventHandler<BlockBurnEvent> for OnBurn {
-    fn handle(&self, _server: Server, e: Data<BlockBurnEvent>) -> Data<BlockBurnEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockBurnEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.log.burn && live.blocks.len() < MAX_WATCHES {
@@ -1240,24 +1352,24 @@ impl EventHandler<BlockBurnEvent> for OnBurn {
                 }
             }
         }
-        e
     }
 }
 
 struct OnExplode;
 impl EventHandler<BlockExplodeEvent> for OnExplode {
-    fn handle(&self, server: Server, e: Data<BlockExplodeEvent>) -> Data<BlockExplodeEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, BlockExplodeEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
-        let Some(mut guard) = try_lock(&LIVE) else { return e };
-        let Some(live) = guard.as_mut() else { return e };
+        let Some(mut guard) = try_lock(&LIVE) else { return };
+        let Some(live) = guard.as_mut() else { return };
         if !live.log.explosion {
-            return e;
+            return;
         }
         if live.explosions >= MAX_EXPLOSIONS || live.watches.len() >= MAX_WATCHES {
             live.dropped += 1;
-            return e;
+            return;
         }
         live.explosions += 1;
         // The event carries 1/power and the centre, not the blocks and not the world: remember
@@ -1307,15 +1419,15 @@ impl EventHandler<BlockExplodeEvent> for OnExplode {
                 live.watches.push(Watch { kind: WatchKind::Explosion, user: "#explosion".into(), dim, born: live.tick, due: live.tick + SETTLE_TICKS, time: now(), cells, nbt });
             }
         }
-        e
     }
 }
 
 struct OnSign;
 impl EventHandler<SignChangeEvent> for OnSign {
-    fn handle(&self, _server: Server, e: Data<SignChangeEvent>) -> Data<SignChangeEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, SignChangeEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled || c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.log.sign {
@@ -1325,17 +1437,17 @@ impl EventHandler<SignChangeEvent> for OnSign {
                 live.texts.push(rec);
             }
         }
-        e
     }
 }
 
 struct OnChat;
 impl EventHandler<PlayerChatEvent> for OnChat {
-    fn handle(&self, _server: Server, e: Data<PlayerChatEvent>) -> Data<PlayerChatEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerChatEvent>) {
+        let Ok(e) = ev.get() else { return };
         // A cancelled line was not said. A chat plugin that cancels every line to send it in its own
         // format (Basics) tells BlockLog what it sent with a notice (see `ipc`).
         if e.cancelled || c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.log.chat {
@@ -1347,15 +1459,15 @@ impl EventHandler<PlayerChatEvent> for OnChat {
                 live.texts.push(rec);
             }
         }
-        e
     }
 }
 
 struct OnCommand;
-impl EventHandler<PlayerCommandSendEvent> for OnCommand {
-    fn handle(&self, _server: Server, e: Data<PlayerCommandSendEvent>) -> Data<PlayerCommandSendEvent> {
+impl EventHandler<PlayerCommandPreprocessEvent> for OnCommand {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerCommandPreprocessEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled || c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.log.command {
@@ -1366,15 +1478,15 @@ impl EventHandler<PlayerCommandSendEvent> for OnCommand {
                 }
             }
         }
-        e
     }
 }
 
 struct OnJoin;
 impl EventHandler<PlayerJoinEvent> for OnJoin {
-    fn handle(&self, _server: Server, e: Data<PlayerJoinEvent>) -> Data<PlayerJoinEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerJoinEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             live.ids.insert(e.player.as_entity().get_id() as i32, e.player.get_name());
@@ -1382,33 +1494,45 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
                 live.texts.push(text_rec(&e.player, Action::Join, 0, ""));
             }
         }
-        e
     }
 }
 
 struct OnLeave;
 impl EventHandler<PlayerLeaveEvent> for OnLeave {
-    fn handle(&self, _server: Server, e: Data<PlayerLeaveEvent>) -> Data<PlayerLeaveEvent> {
-        if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerLeaveEvent>) {
+        let Ok(e) = ev.get() else { return };
+        let ended = if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             let k = key(&e.player);
-            container_end(live, &e.player, &k);
+            let ended = container_end(live, &e.player, &k);
             live.inspectors.remove(&k);
             live.clicks.remove(&k);
             live.inspects.retain(|r| r.player != k);
             live.ids.remove(&(e.player.as_entity().get_id() as i32));
-            if live.log.session {
-                live.texts.push(text_rec(&e.player, Action::Leave, 0, ""));
-            }
+            Some((ended, live.log.session))
+        } else {
+            None
+        };
+        let Some((ended, session)) = ended else { return };
+        // The container left open, then the leave: after the lock (reading the items is async)
+        let mut texts = match ended {
+            Some(open) => container_diff(&e.player, open).await,
+            None => Vec::new(),
+        };
+        if session {
+            texts.push(text_rec(&e.player, Action::Leave, 0, ""));
         }
-        e
+        if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
+            live.texts.extend(texts);
+        }
     }
 }
 
 struct OnDrop;
 impl EventHandler<PlayerDropItemEvent> for OnDrop {
-    fn handle(&self, _server: Server, e: Data<PlayerDropItemEvent>) -> Data<PlayerDropItemEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerDropItemEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled || c::awaiting_login(&e.player) {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.log.item {
@@ -1416,15 +1540,15 @@ impl EventHandler<PlayerDropItemEvent> for OnDrop {
                 live.texts.push(text_rec(&e.player, Action::Drop, u32::from(e.count), name));
             }
         }
-        e
     }
 }
 
 struct OnHit;
 impl EventHandler<EntityDamageByEntityEvent> for OnHit {
-    fn handle(&self, _server: Server, e: Data<EntityDamageByEntityEvent>) -> Data<EntityDamageByEntityEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, EntityDamageByEntityEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.log.kill {
@@ -1436,15 +1560,15 @@ impl EventHandler<EntityDamageByEntityEvent> for OnHit {
                 }
             }
         }
-        e
     }
 }
 
 struct OnLaunch;
 impl EventHandler<ProjectileLaunchEvent> for OnLaunch {
-    fn handle(&self, _server: Server, e: Data<ProjectileLaunchEvent>) -> Data<ProjectileLaunchEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, ProjectileLaunchEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             // Pumpkin 0.2.2 fires this for arrows only, and names the shooter
@@ -1454,15 +1578,15 @@ impl EventHandler<ProjectileLaunchEvent> for OnLaunch {
                 }
             }
         }
-        e
     }
 }
 
 struct OnSpread;
 impl EventHandler<BlockSpreadEvent> for OnSpread {
-    fn handle(&self, _server: Server, e: Data<BlockSpreadEvent>) -> Data<BlockSpreadEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockSpreadEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.log.fire_spread && live.blocks.len() < MAX_WATCHES {
@@ -1473,15 +1597,15 @@ impl EventHandler<BlockSpreadEvent> for OnSpread {
                 }
             }
         }
-        e
     }
 }
 
 struct OnDecay;
 impl EventHandler<LeavesDecayEvent> for OnDecay {
-    fn handle(&self, _server: Server, e: Data<LeavesDecayEvent>) -> Data<LeavesDecayEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, LeavesDecayEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.blocks.len() < MAX_WATCHES {
@@ -1492,15 +1616,15 @@ impl EventHandler<LeavesDecayEvent> for OnDecay {
                 }
             }
         }
-        e
     }
 }
 
 struct OnGrow;
 impl EventHandler<BlockGrowEvent> for OnGrow {
-    fn handle(&self, _server: Server, e: Data<BlockGrowEvent>) -> Data<BlockGrowEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockGrowEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled || e.old_state_id == e.new_state_id {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.blocks.len() < MAX_WATCHES {
@@ -1508,15 +1632,15 @@ impl EventHandler<BlockGrowEvent> for OnGrow {
                 live.blocks.push(OutBlock { world: world_key(&e.target_world.get_dimension()), time: now(), user: "#grow".into(), pos: at, action: Action::Place, old: e.old_state_id, new: e.new_state_id, nbt: None });
             }
         }
-        e
     }
 }
 
 struct OnEnderman;
 impl EventHandler<EntityChangeBlockEvent> for OnEnderman {
-    fn handle(&self, server: Server, e: Data<EntityChangeBlockEvent>) -> Data<EntityChangeBlockEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, EntityChangeBlockEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             let at = (e.block_pos.x, e.block_pos.y, e.block_pos.z);
@@ -1531,15 +1655,15 @@ impl EventHandler<EntityChangeBlockEvent> for OnEnderman {
                 }
             }
         }
-        e
     }
 }
 
 struct OnFlow;
 impl EventHandler<BlockFromToEvent> for OnFlow {
-    fn handle(&self, server: Server, e: Data<BlockFromToEvent>) -> Data<BlockFromToEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, BlockFromToEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             let at = (e.to_pos.x, e.to_pos.y, e.to_pos.z);
@@ -1553,7 +1677,6 @@ impl EventHandler<BlockFromToEvent> for OnFlow {
                 live.dropped += 1;
             }
         }
-        e
     }
 }
 
@@ -1575,40 +1698,41 @@ fn piston(server: &Server, at: P, direction: &str, reach: i32) {
 
 struct OnPistonOut;
 impl EventHandler<BlockPistonExtendEvent> for OnPistonOut {
-    fn handle(&self, server: Server, e: Data<BlockPistonExtendEvent>) -> Data<BlockPistonExtendEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, BlockPistonExtendEvent>) {
+        let Ok(e) = ev.get() else { return };
         if !e.cancelled {
             piston(&server, (e.block_pos.x, e.block_pos.y, e.block_pos.z), &e.direction, 14);
         }
-        e
     }
 }
 
 struct OnPistonIn;
 impl EventHandler<BlockPistonRetractEvent> for OnPistonIn {
-    fn handle(&self, server: Server, e: Data<BlockPistonRetractEvent>) -> Data<BlockPistonRetractEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, BlockPistonRetractEvent>) {
+        let Ok(e) = ev.get() else { return };
         if !e.cancelled {
             // A sticky piston pulls the block behind its head back with it
             piston(&server, (e.block_pos.x, e.block_pos.y, e.block_pos.z), &e.direction, 3);
         }
-        e
     }
 }
 
 struct OnTree;
 impl EventHandler<StructureGrowEvent> for OnTree {
-    fn handle(&self, server: Server, e: Data<StructureGrowEvent>) -> Data<StructureGrowEvent> {
+    async fn handle(&self, server: Server, ev: EventRef<'_, StructureGrowEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
-        let Some(mut guard) = try_lock(&LIVE) else { return e };
-        let Some(live) = guard.as_mut() else { return e };
+        let Some(mut guard) = try_lock(&LIVE) else { return };
+        let Some(live) = guard.as_mut() else { return };
         if live.trees >= MAX_TREES {
             live.dropped += 1;
-            return e;
+            return;
         }
         let at = (e.pos.x, e.pos.y, e.pos.z);
         // The event has the sapling's place only: remember the space a tree can take
-        let Some(world) = only_world(live, &server, at) else { return e };
+        let Some(world) = only_world(live, &server, at) else { return };
         live.trees += 1;
         let lo = world.get_min_y();
         let hi = if lo < 0 { 319 } else { 255 };
@@ -1621,24 +1745,24 @@ impl EventHandler<StructureGrowEvent> for OnTree {
             }
         }
         watch_world(live, WatchKind::Tree, &world, cells, SETTLE_TICKS);
-        e
     }
 }
 
 struct OnEntityDeath;
 impl EventHandler<EntityDeathEvent> for OnEntityDeath {
-    fn handle(&self, server: Server, e: Data<EntityDeathEvent>) -> Data<EntityDeathEvent> {
-        let Some(mut guard) = try_lock(&LIVE) else { return e };
-        let Some(live) = guard.as_mut() else { return e };
+    async fn handle(&self, server: Server, ev: EventRef<'_, EntityDeathEvent>) {
+        let Ok(e) = ev.get() else { return };
+        let Some(mut guard) = try_lock(&LIVE) else { return };
+        let Some(live) = guard.as_mut() else { return };
         // A player's death is logged from its own event, which follows this one
         if live.ids.contains_key(&e.entity_id) {
-            return e;
+            return;
         }
-        let Some((killer, tick)) = live.hits.remove(&e.entity_id) else { return e };
+        let Some((killer, tick)) = live.hits.remove(&e.entity_id) else { return };
         if live.tick.saturating_sub(tick) > 200 {
-            return e;
+            return;
         }
-        let Some(p) = server.get_player_by_name(&killer) else { return e };
+        let Some(p) = server.get_player_by_name(&killer) else { return };
         // The event has only the entity's number: find the entity near its killer
         let victim = p.as_entity().get_nearby_entities(24.0, 24.0, 24.0).into_iter().find(|v| v.get_id() as i32 == e.entity_id);
         let mut rec = text_rec(&p, Action::Kill, 0, "entity");
@@ -1650,15 +1774,15 @@ impl EventHandler<EntityDeathEvent> for OnEntityDeath {
             (rec.x, rec.y, rec.z) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
         }
         live.texts.push(rec);
-        e
     }
 }
 
 struct OnPlayerDeath;
 impl EventHandler<PlayerDeathEvent> for OnPlayerDeath {
-    fn handle(&self, _server: Server, e: Data<PlayerDeathEvent>) -> Data<PlayerDeathEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerDeathEvent>) {
+        let Ok(e) = ev.get() else { return };
         if e.cancelled {
-            return e;
+            return;
         }
         if let Some(live) = try_lock(&LIVE).as_mut().and_then(|g| g.as_mut()) {
             if live.log.kill {
@@ -1669,7 +1793,6 @@ impl EventHandler<PlayerDeathEvent> for OnPlayerDeath {
                 live.texts.push(rec);
             }
         }
-        e
     }
 }
 
@@ -1810,12 +1933,12 @@ fn finish(st: &mut State, run: Running) -> Vec<String> {
 }
 
 /// Run a job for at most `budget`. True when it finished.
-fn drive(run: &mut Running, store: &Store, ids: &mut HashMap<String, Option<u16>>, server: &Server, budget: Duration) -> bool {
+async fn drive(run: &mut Running, store: &Store, ids: &mut HashMap<String, Option<u16>>, server: &Server, budget: Duration) -> bool {
     let began = Instant::now();
     let mut world = ServerWorld { server, worlds: None, ids };
     APPLYING.store(true, Ordering::Relaxed);
     let done = loop {
-        if run.job.step(store, &mut world, 512, 8) {
+        if run.job.step(store, &mut world, 512, 8).await {
             break true;
         }
         if began.elapsed() >= budget {
@@ -1828,7 +1951,7 @@ fn drive(run: &mut Running, store: &Store, ids: &mut HashMap<String, Option<u16>
 }
 
 /// Start a job: work on it for a moment right away (most lookups end there), else queue it.
-fn start(st: &mut State, server: &Server, owner: Owner, kind: Kind, mode: Mode, query: Query, title: String) -> Vec<String> {
+async fn start(st: &mut State, server: &Server, owner: Owner, kind: Kind, mode: Mode, query: Query, title: String) -> Vec<String> {
     let th = st.cfg.language != "en";
     if kind == Kind::Inspect {
         // A new click replaces the answer to the last one
@@ -1843,7 +1966,7 @@ fn start(st: &mut State, server: &Server, owner: Owner, kind: Kind, mode: Mode, 
     // Only what is on disk can be found
     flush(st);
     let mut run = Running { owner, kind, job: Job::new(&st.store, mode, query), title, started: Instant::now(), busy: Duration::ZERO };
-    if drive(&mut run, &st.store, &mut st.ids, server, INLINE) {
+    if drive(&mut run, &st.store, &mut st.ids, server, INLINE).await {
         return finish(st, run);
     }
     st.jobs.push(run);
@@ -1941,9 +2064,12 @@ fn on_message(message: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// Every server tick.
-fn on_tick(server: Server) {
-    let Some(mut guard) = try_lock(&STATE) else { return };
-    let Some(st) = guard.as_mut() else { return };
+async fn on_tick(server: Server) {
+    let Some(mut st) = Taken::take() else { return };
+    tick(&mut st, server).await;
+}
+
+async fn tick(st: &mut State, server: Server) {
     st.tick += 1;
     let th = st.cfg.language != "en";
 
@@ -1998,7 +2124,7 @@ fn on_tick(server: Server) {
         }
         let query = Query::everything(Area::Point { world: req.world, x: req.pos.0, y: req.pos.1, z: req.pos.2 }, actions);
         let owner = Owner::Player(req.player);
-        let lines = start(st, &server, owner.clone(), Kind::Inspect, Mode::Lookup { cap: st.cfg.max_lookup_rows }, query, title);
+        let lines = start(st, &server, owner.clone(), Kind::Inspect, Mode::Lookup { cap: st.cfg.max_lookup_rows }, query, title).await;
         emit(&server, &owner, &lines);
     }
 
@@ -2012,7 +2138,7 @@ fn on_tick(server: Server) {
         let share = Duration::from_micros(u64::from(st.cfg.tick_ms) * 1000 / st.jobs.len() as u64);
         let mut i = 0;
         while i < st.jobs.len() {
-            if drive(&mut st.jobs[i], &st.store, &mut st.ids, &server, share) {
+            if drive(&mut st.jobs[i], &st.store, &mut st.ids, &server, share).await {
                 let run = st.jobs.remove(i);
                 let owner = run.owner.clone();
                 let lines = finish(st, run);
@@ -2251,9 +2377,13 @@ fn status(st: &State) -> Vec<String> {
     out
 }
 
-fn run(st: &mut State, player: Option<&Player>, server: &Server, w: &[String]) -> Vec<String> {
+/// The nodes of the subcommands (`blocklog:<node>`).
+const NODES: [&str; 7] = ["inspect", "lookup", "rollback", "restore", "purge", "reload", "status"];
+
+/// `allowed`: the `NODES` the sender holds, asked before (the check is async).
+async fn run(st: &mut State, player: Option<&Player>, server: &Server, w: &[String], allowed: &HashSet<&str>) -> Vec<String> {
     let th = st.cfg.language != "en";
-    let can = |node: &str| player.is_none_or(|p| p.has_permission(&format!("{NS}:{node}")));
+    let can = |node: &str| player.is_none() || allowed.contains(node);
     let denied = || vec![msg(th, "&cคุณไม่มีสิทธิ์ใช้คำสั่งนี้", "&cVoce nao tem permissao para isso")];
     let only_player = || vec![msg(th, "&cคำสั่งนี้ใช้ได้เฉพาะในเกม", "&cSo jogadores podem usar isso")];
     let owner = match player {
@@ -2263,7 +2393,7 @@ fn run(st: &mut State, player: Option<&Player>, server: &Server, w: &[String]) -
     let sub = w.first().map_or_else(|| "help".to_owned(), |s| s.to_ascii_lowercase());
     let rest = w.get(1..).unwrap_or(&[]);
     // Someone with no BlockLog permission at all learns nothing, not even the help
-    if !["inspect", "lookup", "rollback", "restore", "purge", "reload", "status"].iter().any(|n| can(n)) {
+    if !NODES.iter().any(|n| can(n)) {
         return denied();
     }
     let per_page = st.cfg.page_size;
@@ -2325,7 +2455,7 @@ fn run(st: &mut State, player: Option<&Player>, server: &Server, w: &[String]) -
                 Err(line) => return vec![line],
             };
             let (kind, mode) = if p.count { (Kind::Count, Mode::Count) } else { (Kind::Lookup, Mode::Lookup { cap: st.cfg.max_lookup_rows }) };
-            let mut lines = start(st, server, owner.clone(), kind, mode, query, title);
+            let mut lines = start(st, server, owner.clone(), kind, mode, query, title).await;
             // `/co l u:Alice 2` asks for a page right away
             if let (Some(page), true) = (p.page, st.results.contains_key(owner.key()) && !st.jobs.iter().any(|j| j.owner == owner)) {
                 if page > 1 && kind == Kind::Lookup {
@@ -2365,7 +2495,7 @@ fn run(st: &mut State, player: Option<&Player>, server: &Server, w: &[String]) -
                 Err(line) => return vec![line],
             };
             let (kind, mode) = if rollback { (Kind::Rollback, Mode::Rollback) } else { (Kind::Restore, Mode::Restore) };
-            start(st, server, owner, kind, mode, query, title_of(rest))
+            start(st, server, owner, kind, mode, query, title_of(rest)).await
         }
         "undo" => {
             let Some((mode, query)) = st.last_op.get(owner.key()).cloned() else {
@@ -2375,7 +2505,7 @@ fn run(st: &mut State, player: Option<&Player>, server: &Server, w: &[String]) -
             if !can(node) {
                 return denied();
             }
-            start(st, server, owner, Kind::Undo, mode, query, "undo".into())
+            start(st, server, owner, Kind::Undo, mode, query, "undo".into()).await
         }
         "cancel" => {
             let before = st.jobs.len();
@@ -2446,15 +2576,22 @@ fn run(st: &mut State, player: Option<&Player>, server: &Server, w: &[String]) -
 struct Cmd;
 
 impl CommandHandler for Cmd {
-    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let w = c::words(&args, "args");
         let player = c::sender_player(&sender);
         if player.as_ref().is_some_and(c::awaiting_login) {
             return Ok(0);
         }
-        let Some(mut guard) = try_lock(&STATE) else { return Ok(0) };
-        let Some(st) = guard.as_mut() else { return Ok(0) };
-        for line in run(st, player.as_ref(), &server, &w) {
+        let mut allowed = HashSet::new();
+        if let Some(p) = &player {
+            for node in NODES {
+                if p.has_permission(format!("{NS}:{node}")).await {
+                    allowed.insert(node);
+                }
+            }
+        }
+        let Some(mut st) = Taken::take() else { return Ok(0) };
+        for line in run(&mut st, player.as_ref(), &server, &w, &allowed).await {
             c::reply(&sender, &line);
         }
         Ok(1)
@@ -2479,7 +2616,7 @@ impl Plugin for BlockLog {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<(), String> {
+    async fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         let cfg = load_config();
         let log = cfg.log;
@@ -2550,64 +2687,64 @@ impl Plugin for BlockLog {
         let cmd = Command::new(&["co".to_owned(), "coreprotect".to_owned(), NS.to_owned()], "BlockLog: block log, inspector, rollback")
             .execute(Cmd)
             .then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Cmd));
-        context.register_command(cmd, &format!("{NS}:command"));
+        context.register_command(cmd, format!("{NS}:command")).await;
 
         // Blocking = may cancel (the inspector's clicks). Not blocking = runs after every blocking
         // handler of every plugin and sees whether the event was cancelled: only what really
         // happens is logged. Pumpkin 0.2.2 ignores the priority.
         let p = EventPriority::Normal;
-        context.register_event_handler(OnBreak, p, true)?;
-        context.register_event_handler(OnInteract, p, true)?;
-        context.register_event_handler(OnChat, p, false)?;
-        context.register_event_handler(OnPlace, p, false)?;
-        context.register_event_handler(OnBucketFill, p, false)?;
-        context.register_event_handler(OnBurn, p, false)?;
-        context.register_event_handler(OnExplode, p, false)?;
-        context.register_event_handler(OnSign, p, false)?;
-        context.register_event_handler(OnCommand, p, false)?;
-        context.register_event_handler(OnJoin, p, false)?;
-        context.register_event_handler(OnLeave, p, false)?;
-        context.register_event_handler(OnInvOpen, p, false)?;
-        context.register_event_handler(OnInvClose, p, false)?;
-        context.register_event_handler(OnDrop, p, false)?;
-        context.register_event_handler(OnHit, p, false)?;
-        context.register_event_handler(OnEntityDeath, p, false)?;
-        context.register_event_handler(OnPlayerDeath, p, false)?;
-        context.register_event_handler(OnLaunch, p, false)?;
-        context.register_event_handler(OnSpread, p, false)?;
-        context.register_event_handler(OnEnderman, p, false)?;
-        context.register_event_handler(OnClick, p, false)?;
+        context.register_event_handler(OnBreak, p, true);
+        context.register_event_handler(OnInteract, p, true);
+        context.register_event_handler(OnChat, p, false);
+        context.register_event_handler(OnPlace, p, false);
+        context.register_event_handler(OnBucketFill, p, false);
+        context.register_event_handler(OnBurn, p, false);
+        context.register_event_handler(OnExplode, p, false);
+        context.register_event_handler(OnSign, p, false);
+        context.register_event_handler(OnCommand, p, false);
+        context.register_event_handler(OnJoin, p, false);
+        context.register_event_handler(OnLeave, p, false);
+        context.register_event_handler(OnInvOpen, p, false);
+        context.register_event_handler(OnInvClose, p, false);
+        context.register_event_handler(OnDrop, p, false);
+        context.register_event_handler(OnHit, p, false);
+        context.register_event_handler(OnEntityDeath, p, false);
+        context.register_event_handler(OnPlayerDeath, p, false);
+        context.register_event_handler(OnLaunch, p, false);
+        context.register_event_handler(OnSpread, p, false);
+        context.register_event_handler(OnEnderman, p, false);
+        context.register_event_handler(OnClick, p, false);
         if log.hopper {
-            context.register_event_handler(OnHopper, p, false)?;
+            context.register_event_handler(OnHopper, p, false);
         }
         // The noisy ones cost a call into the plugin for every leaf, crop, flow step and piston
         // stroke of the server, so they are only listened to when switched on (at load: Pumpkin
         // has no way to stop listening)
         if log.leaf_decay {
-            context.register_event_handler(OnDecay, p, false)?;
+            context.register_event_handler(OnDecay, p, false);
         }
         if log.growth {
-            context.register_event_handler(OnGrow, p, false)?;
+            context.register_event_handler(OnGrow, p, false);
         }
         if log.tree_growth {
-            context.register_event_handler(OnTree, p, false)?;
+            context.register_event_handler(OnTree, p, false);
         }
         if log.flow {
-            context.register_event_handler(OnFlow, p, false)?;
+            context.register_event_handler(OnFlow, p, false);
         }
         if log.piston {
-            context.register_event_handler(OnPistonOut, p, false)?;
-            context.register_event_handler(OnPistonIn, p, false)?;
+            context.register_event_handler(OnPistonOut, p, false);
+            context.register_event_handler(OnPistonIn, p, false);
         }
         pumpkin_plugin_api::scheduler::schedule_repeating_task(1, 1, on_tick);
         Ok(())
     }
 
-    fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
+    async fn handle_ipc_message(&self, _sender: String, message: Vec<u8>) -> Result<Vec<u8>, String> {
         on_message(&message)
     }
 
-    fn on_unload(&self, _context: Context) -> Result<(), String> {
+    async fn on_unload(&self, _context: Context) -> Result<(), String> {
         // What the handlers gathered since the last tick, then everything to disk. Dropping the
         // jobs writes the rolled-back bits of a rollback that was still running.
         let (blocks, texts, edits) = match LIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {

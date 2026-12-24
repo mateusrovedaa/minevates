@@ -4,11 +4,11 @@ use mcsv_common as c;
 use pumpkin_plugin_api::command::CommandSender;
 use pumpkin_plugin_api::player::Player;
 use pumpkin_plugin_api::wit::pumpkin::plugin::player::{BanPlayerOptions, PlayerWeather};
-use pumpkin_plugin_api::wit::pumpkin::plugin::server::CommandSender as ServerSender;
 use pumpkin_plugin_api::Server;
 
 use crate::lang::{fmt, text};
 use crate::more;
+use crate::plus::{After, after};
 use crate::plugin::{State, find_player, key, loc_of, now_secs, on_off, perm, player_perm, teleport_now, uuid_of, world_of};
 use crate::store::{self, Warning};
 
@@ -135,7 +135,7 @@ pub(crate) fn tick_second(st: &mut State, server: &Server, players: &[Player]) {
             let idle = st.afk.get(&k).filter(|a| a.afk).map_or(0, |a| a.since.elapsed().as_secs());
             if idle >= kick_after {
                 st.afk.remove(&k);
-                server.execute_command(&format!("kick {} AFK", p.get_name()), ServerSender::Console);
+                after(After::Console(format!("kick {} AFK", p.get_name())));
             }
         }
     }
@@ -169,6 +169,11 @@ fn clean(s: &str, max: usize) -> String {
 
 fn item_label(key: &str, count: u8) -> String {
     format!("{} x{count}", key.strip_prefix("minecraft:").unwrap_or(key))
+}
+
+/// Item id and count of a stack.
+fn item_of(s: &pumpkin_plugin_api::ItemStack) -> (String, u8) {
+    (c::block_on(s.get_registry_key()), c::block_on(s.get_count()))
 }
 
 fn empty(key: &str, count: u8) -> bool {
@@ -232,10 +237,11 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             let reason = clean(&rest(2), 120);
             let (Some(id), pname) = (uuid_of(&k), name_of(st, &k)) else { return say("no_player", &[("arg", arg(0).unwrap_or("").to_owned())]) };
             let shown = if reason.is_empty() { text(l, "ban_default").to_owned() } else { reason };
-            server.get_ban_manager().ban_player(
-                &pname,
+            // Kicks the player, which fires our leave event: after the state is released
+            after(After::Ban {
+                name: pname.clone(),
                 id,
-                BanPlayerOptions {
+                options: BanPlayerOptions {
                     reason: Some(c::color(&shown)),
                     source: Some(who.clone()),
                     expires_at_utc: None,
@@ -243,7 +249,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
                     kick_if_online: true,
                     log_to_console: true,
                 },
-            );
+            });
             say("tempban", &[("name", pname), ("time", store::fmt_duration(secs, th))])
         }
         "unban" => {
@@ -275,10 +281,10 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             if at > 0 && count as u32 >= at {
                 if let Some(id) = uuid_of(&k) {
                     let minutes = st.cfg.warn_ban_minutes;
-                    server.get_ban_manager().ban_player(
-                        &pname,
+                    after(After::Ban {
+                        name: pname.clone(),
                         id,
-                        BanPlayerOptions {
+                        options: BanPlayerOptions {
                             reason: Some(c::color(&reason)),
                             source: Some("Basics".into()),
                             expires_at_utc: None,
@@ -286,7 +292,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
                             kick_if_online: true,
                             log_to_console: true,
                         },
-                    );
+                    });
                 }
             }
             say("warned", &[("name", pname), ("count", count.to_string())])
@@ -397,7 +403,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             let mut items = Vec::new();
             for slot in 0u8..36 {
                 if let Some(s) = p.get_inventory_item(slot) {
-                    let (id, n) = (s.get_registry_key(), s.get_count());
+                    let (id, n) = item_of(&s);
                     if !empty(&id, n) {
                         items.push(item_label(&id, n));
                     }
@@ -406,7 +412,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             let inv = p.get_inventory();
             let mut armor = Vec::new();
             for s in [inv.get_helmet(), inv.get_chestplate(), inv.get_leggings(), inv.get_boots(), inv.get_off_hand()].into_iter().flatten() {
-                let (id, n) = (s.get_registry_key(), s.get_count());
+                let (id, n) = item_of(&s);
                 if !empty(&id, n) {
                     armor.push(item_label(&id, n));
                 }
@@ -417,29 +423,29 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
         }
         "clearinventory" => {
             let p = target!(0, "clearinventory");
-            p.get_inventory().clear_all();
+            c::block_on(p.get_inventory().clear_all());
             say("inv_cleared", &[("name", p.get_name())])
         }
         "hat" => {
             let p = need_player!();
             let slot = p.get_selected_slot();
-            let Some(stack) = p.get_inventory_item(slot).filter(|s| !empty(&s.get_registry_key(), s.get_count())) else {
+            let Some(stack) = p.get_inventory_item(slot).filter(|s| { let (id, n) = item_of(s); !empty(&id, n) }) else {
                 return say("hand_empty", &[]);
             };
             let inv = p.get_inventory();
-            let old = inv.get_helmet().filter(|s| !empty(&s.get_registry_key(), s.get_count()));
-            inv.set_helmet(Some(stack));
-            p.set_inventory_item(slot, old);
+            let old = inv.get_helmet().filter(|s| { let (id, n) = item_of(s); !empty(&id, n) });
+            c::block_on(inv.set_helmet(Some(stack)));
+            c::block_on(p.set_inventory_item(slot, old));
             say("hat", &[])
         }
         "more" => {
             let p = need_player!();
             let slot = p.get_selected_slot();
-            let Some(stack) = p.get_inventory_item(slot).filter(|s| !empty(&s.get_registry_key(), s.get_count())) else {
+            let Some(stack) = p.get_inventory_item(slot).filter(|s| { let (id, n) = item_of(s); !empty(&id, n) }) else {
                 return say("hand_empty", &[]);
             };
-            stack.set_count(stack.get_max_count().max(1));
-            p.set_inventory_item(slot, Some(stack));
+            c::block_on(stack.set_count(c::block_on(stack.get_max_count()).max(1)));
+            c::block_on(p.set_inventory_item(slot, Some(stack)));
             say("more", &[])
         }
         "item" => {
@@ -448,7 +454,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             let count = arg(1).and_then(|s| s.parse::<u32>().ok()).unwrap_or(1).clamp(1, 2304);
             let p = target!(2, "item");
             // Tools and armor do not stack: never hand out a stack the game would not make
-            let per = store::parse_item(id).map_or(1, |(key, _)| u32::from(pumpkin_plugin_api::ItemStack::new(&key, 1).get_max_count().clamp(1, 64)));
+            let per = store::parse_item(id).map_or(1, |(key, _)| u32::from(c::block_on(pumpkin_plugin_api::ItemStack::new(&key, 1).get_max_count()).clamp(1, 64)));
             let count = count.min(per * 36);
             let mut left = count;
             let mut lines = Vec::new();
@@ -474,18 +480,18 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
                 usage!(if name == "itemname" { "/itemname <name>" } else { "/itemlore <text>" });
             }
             let slot = p.get_selected_slot();
-            let Some(stack) = p.get_inventory_item(slot).filter(|s| !empty(&s.get_registry_key(), s.get_count())) else {
+            let Some(stack) = p.get_inventory_item(slot).filter(|s| { let (id, n) = item_of(s); !empty(&id, n) }) else {
                 return say("hand_empty", &[]);
             };
             if name == "itemname" {
-                stack.set_custom_name(Some(c::color(&textv)));
+                c::block_on(stack.set_custom_name(Some(c::color(&textv))));
             } else {
-                if stack.get_lore().len() >= 12 {
+                if c::block_on(stack.get_lore()).len() >= 12 {
                     return say("lore_full", &[]);
                 }
-                stack.add_lore(c::color(&textv));
+                c::block_on(stack.add_lore(c::color(&textv)));
             }
-            p.set_inventory_item(slot, Some(stack));
+            c::block_on(p.set_inventory_item(slot, Some(stack)));
             say("item_edited", &[])
         }
 
@@ -535,7 +541,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
                 if mine.as_deref() == Some(key(&p.get_id()).as_str()) || player_perm(&p, "command.kickall") {
                     continue;
                 }
-                server.execute_command(&format!("kick {} {reason}", p.get_name()), ServerSender::Console);
+                after(After::Console(format!("kick {} {reason}", p.get_name())));
                 n += 1;
             }
             say("kickall", &[("count", n.to_string())])
@@ -556,9 +562,9 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             let Some(n) = arg(amount_at).and_then(|s| s.parse::<i32>().ok()).filter(|n| (0..=100_000).contains(n)) else { usage!(u) };
             let p = target!(2, "exp");
             if op == "give" {
-                p.add_experience_levels(n);
+                c::block_on(p.add_experience_levels(n));
             } else {
-                p.set_experience_level(n);
+                c::block_on(p.set_experience_level(n));
             }
             say("exp", &[("name", p.get_name()), ("level", p.get_experience_level().to_string())])
         }
@@ -607,16 +613,16 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
                 "day" => world.set_time_of_day(1000),
                 "night" => world.set_time_of_day(13_000),
                 "sun" => {
-                    world.set_raining(false);
-                    world.set_thundering(false);
+                    c::block_on(world.set_raining(false));
+                    c::block_on(world.set_thundering(false));
                 }
                 "rain" => {
-                    world.set_raining(true);
-                    world.set_thundering(false);
+                    c::block_on(world.set_raining(true));
+                    c::block_on(world.set_thundering(false));
                 }
                 _ => {
-                    world.set_raining(true);
-                    world.set_thundering(true);
+                    c::block_on(world.set_raining(true));
+                    c::block_on(world.set_thundering(true));
                 }
             }
             say("world_set", &[("value", name.to_owned())])
@@ -687,7 +693,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
         }
         "smite" => {
             let p = target!(0, "smite");
-            p.get_world().strike_lightning(p.get_position(), false);
+            after(After::Smite(p.get_id()));
             say("smite", &[("name", p.get_name())])
         }
         "ext" => {
@@ -705,7 +711,7 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
                 },
                 None => {
                     let p = need_player!();
-                    match p.get_inventory_item(p.get_selected_slot()).map(|s| (s.get_registry_key(), s.get_count())) {
+                    match p.get_inventory_item(p.get_selected_slot()).map(|s| item_of(&s)) {
                         Some((id, n)) if !empty(&id, n) => id,
                         _ => return say("hand_empty", &[]),
                     }
@@ -752,9 +758,9 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
             let mut capped = false;
             for slot in slots {
                 let Some(s) = p.get_inventory_item(slot) else { continue };
-                let (id, n) = (s.get_registry_key(), s.get_count());
+                let (id, n) = item_of(&s);
                 // Renamed or enchanted items are someone's gear, not goods
-                if empty(&id, n) || s.get_custom_name().is_some() || !s.get_enchantments().is_empty() {
+                if empty(&id, n) || c::block_on(s.get_custom_name()).is_some() || !c::block_on(s.get_enchantments()).is_empty() {
                     continue;
                 }
                 if let Some(price) = st.worth.price(&id) {
@@ -769,13 +775,22 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
                         if take == 0 {
                             continue;
                         }
-                        *st.data(&p).sold.entry(short).or_insert(0) += take;
                     }
-                    if take == u32::from(n) {
-                        p.set_inventory_item(slot, None);
-                    } else {
-                        s.set_count(n - take as u8);
-                        p.set_inventory_item(slot, Some(s));
+                    if take < u32::from(n) {
+                        c::block_on(s.set_count(n - take as u8));
+                    }
+                    // The player kept playing: pay only for a stack that is still all there
+                    // ponytail: `remove_item` would be atomic but its leftover may not fit back in the
+                    // same slot; a drop between this read and the write below still gets through
+                    let Some(now) = p.get_inventory_item(slot) else { continue };
+                    let same = |x: &pumpkin_plugin_api::ItemStack| c::block_on(c::item_text(x, usize::MAX));
+                    if item_of(&now).1 != n || same(&now) != same(&s) {
+                        continue;
+                    }
+                    c::block_on(p.set_inventory_item(slot, (take < u32::from(n)).then_some(s)));
+                    if st.worth.limit(&id).is_some() {
+                        let short = id.strip_prefix("minecraft:").unwrap_or(&id).to_owned();
+                        *st.data(&p).sold.entry(short).or_insert(0) += take;
                     }
                     total += price * f64::from(take);
                     count += take;

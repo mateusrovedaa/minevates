@@ -22,6 +22,11 @@ use pumpkin_plugin_api::text::TextComponent;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+/// Run an async host call to its end from sync code (a sync trait method, an iterator closure).
+/// Escape hatch only: the whole plugin waits here (no other callback of it runs meanwhile), so
+/// never use it for slow things like HTTP; prefer making the caller `async`.
+pub use wit_bindgen::block_on;
+
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Remember the plugin data folder (call once in `on_load`).
@@ -71,9 +76,9 @@ pub fn sender_key(sender: &CommandSender) -> String {
 }
 
 /// Console, RCON and command blocks pass; players need the node (ops get defaults).
-pub fn has_perm(sender: &CommandSender, node: &str) -> bool {
+pub async fn has_perm(sender: &CommandSender, node: &str) -> bool {
     match sender_player(sender) {
-        Some(p) => p.has_permission(node),
+        Some(p) => p.has_permission(node.into()).await,
         None => true,
     }
 }
@@ -224,47 +229,88 @@ pub const LOGIN_KEY: &str = "pending_until";
 /// True while Login (login for offline-mode servers) is still waiting for this player's password.
 /// Plugins skip chat, logging and scripts for such a player: Pumpkin runs handlers in plugin load
 /// order, so a handler can run before Login's own handler has cancelled the event.
+/// Sync: a player's custom data lives on its entity, whose accessors are plain host calls.
 pub fn awaiting_login(player: &Player) -> bool {
-    use pumpkin_plugin_api::persistent_data::PersistentDataHolder;
-    player.get_long(LOGIN_NS, LOGIN_KEY).is_some_and(|until| until > now_secs() as i64)
+    use pumpkin_plugin_api::wit::pumpkin::plugin::common::NbtTag;
+    let Some(tree) = player.as_entity().get_custom_data(LOGIN_NS, LOGIN_KEY) else { return false };
+    let until = match tree.tags.get(tree.root as usize) {
+        Some(NbtTag::Long(v)) => *v,
+        Some(NbtTag::Int(v)) => i64::from(*v),
+        _ => return false,
+    };
+    until > now_secs() as i64
 }
 
 /// Prefix and suffix the Perms plugin (permissions) gives this player, when it has any.
 /// `None` when Perms is not installed or has nothing for the player: use your own.
 /// Read it when you need it, not once at join: Perms's join handler may run after yours.
 pub fn perms_decor(player: &Player) -> Option<(String, String)> {
-    use pumpkin_plugin_api::persistent_data::PersistentDataHolder;
-    let prefix = player.get_string("perms", "prefix")?;
-    let suffix = player.get_string("perms", "suffix").unwrap_or_default();
+    let entity = player.as_entity();
+    let text = |key: &str| crate::game::tree_string(&entity.get_custom_data("perms", key)?);
+    let prefix = text("prefix")?;
+    let suffix = text("suffix").unwrap_or_default();
     (!prefix.is_empty() || !suffix.is_empty()).then_some((prefix, suffix))
 }
 
 /// Send a JSON message to another plugin and get its JSON answer.
 /// `None` when that plugin is not installed, refused, or answered something unreadable.
-/// The call is synchronous: the other plugin's handler runs before this returns.
-pub fn ipc(recipient: &str, message: &serde_json::Value) -> Option<serde_json::Value> {
+/// Async in API v0.2: the other plugin's handler runs while this awaits.
+pub async fn ipc(recipient: &str, message: &serde_json::Value) -> Option<serde_json::Value> {
     let bytes = serde_json::to_vec(message).ok()?;
-    match pumpkin_plugin_api::ipc::send_ipc_message(recipient, &bytes) {
+    match pumpkin_plugin_api::ipc::send_ipc_message(recipient.into(), bytes).await {
         Ok(Ok(answer)) => serde_json::from_slice(&answer).ok(),
         _ => None,
     }
 }
 
-/// MINEVATES PATCH: dimension of the event being handled (`"minecraft:the_end"`, …), asked on the
-/// `server` the handler was handed. Our Pumpkin (patch 0066) answers it for explosions, pistons and
-/// fire; older ones, and events that do not know their world, give `None`.
-pub fn event_dimension(server: &pumpkin_plugin_api::Server) -> Option<String> {
-    server.get_world_by_name("minevates:event").map(|w| w.get_dimension())
+/// A flag held up until dropped, also when the future holding it is thrown away.
+pub struct Up(&'static std::sync::atomic::AtomicBool);
+
+impl Up {
+    /// `None` when someone else holds it.
+    pub fn take(flag: &'static std::sync::atomic::AtomicBool) -> Option<Up> {
+        (!flag.swap(true, std::sync::atomic::Ordering::Relaxed)).then(|| Up(flag))
+    }
+}
+
+impl Drop for Up {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The players whose window is being opened, each until its guard drops. Opening closes the window
+/// that was there and the close event arrives from inside `open_gui`: it must not end the new one.
+pub struct Opening(&'static std::sync::Mutex<Vec<String>>, String);
+
+impl Opening {
+    pub fn mark(marks: &'static std::sync::Mutex<Vec<String>>, player: String) -> Opening {
+        marks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(player.clone());
+        Opening(marks, player)
+    }
+
+    pub fn is(marks: &std::sync::Mutex<Vec<String>>, player: &str) -> bool {
+        marks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|p| p == player)
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        let mut marks = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = marks.iter().position(|p| *p == self.1) {
+            marks.swap_remove(at);
+        }
+    }
 }
 
 /// Fill `%placeholders%` (`%player_name%`, `%basics_balance%`, …) through the Placeholders plugin.
 /// `player` is the name of the player the text is for, if any. The texts come back as they are
 /// when none has a `%`, when Placeholders is not installed, or when it is busy.
-pub fn placeholders_many(texts: &[String], player: Option<&str>) -> Vec<String> {
+pub async fn placeholders_many(texts: &[String], player: Option<&str>) -> Vec<String> {
     if !texts.iter().any(|t| t.contains('%')) {
         return texts.to_vec();
     }
-    let answer = ipc("placeholders", &serde_json::json!({ "kind": "parse_many", "texts": texts, "player": player }));
+    let answer = ipc("placeholders", &serde_json::json!({ "kind": "parse_many", "texts": texts, "player": player })).await;
     let filled: Option<Vec<String>> = answer.and_then(|v| v.get("texts")?.as_array().map(|a| a.iter().map(|t| t.as_str().unwrap_or("").to_owned()).collect()));
     match filled {
         Some(out) if out.len() == texts.len() => out,
@@ -273,8 +319,8 @@ pub fn placeholders_many(texts: &[String], player: Option<&str>) -> Vec<String> 
 }
 
 /// One text through [`placeholders_many`].
-pub fn placeholders(text: &str, player: Option<&str>) -> String {
-    placeholders_many(&[text.to_owned()], player).pop().unwrap_or_else(|| text.to_owned())
+pub async fn placeholders(text: &str, player: Option<&str>) -> String {
+    placeholders_many(&[text.to_owned()], player).await.pop().unwrap_or_else(|| text.to_owned())
 }
 
 /// `h:mm:ss`
@@ -284,13 +330,13 @@ pub fn hms(secs: u64) -> String {
 
 /// The text of a stack as [`items`] writes it (its name and, when it has any, its data), at
 /// most `max` characters before its data is dropped. `None` for nothing or air.
-pub fn item_text(stack: &pumpkin_plugin_api::ItemStack, max: usize) -> Option<String> {
-    let name = stack.get_registry_key();
+pub async fn item_text(stack: &pumpkin_plugin_api::ItemStack, max: usize) -> Option<String> {
+    let name = stack.get_registry_key().await;
     let name = name.strip_prefix("minecraft:").unwrap_or(&name);
     if name.is_empty() || name == "air" {
         return None;
     }
-    let parts: Vec<(u16, Vec<u8>)> = stack.get_components().into_iter().map(|c| (c.component as u16, c.value)).collect();
+    let parts: Vec<(u16, Vec<u8>)> = stack.get_components().await.into_iter().map(|c| (c.component as u16, c.value)).collect();
     Some(items::encode(name, &parts, max))
 }
 
@@ -302,15 +348,40 @@ fn component(id: u16) -> Option<pumpkin_plugin_api::data_components::DataCompone
 }
 
 /// A stack of `count` of an item [`items`] described. `None` when this server has no such item.
-pub fn make_stack(item: &items::Item, count: u8) -> Option<pumpkin_plugin_api::ItemStack> {
+pub async fn make_stack(item: &items::Item, count: u8) -> Option<pumpkin_plugin_api::ItemStack> {
     let stack = pumpkin_plugin_api::ItemStack::new(&format!("minecraft:{}", item.name), count);
-    if stack.get_registry_key().trim_start_matches("minecraft:") != item.name || stack.get_count() == 0 {
+    if stack.get_registry_key().await.trim_start_matches("minecraft:") != item.name || stack.get_count().await == 0 {
         return None;
     }
     for (id, value) in &item.parts {
         if let Some(kind) = component(*id) {
-            stack.set_component(kind, value);
+            stack.set_component(kind, value.clone()).await;
         }
     }
     Some(stack)
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn guards_come_down_on_drop() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        static SLOT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let up = crate::Up::take(&FLAG).unwrap();
+        assert!(crate::Up::take(&FLAG).is_none(), "one holder at a time");
+        drop(up);
+        assert!(crate::Up::take(&FLAG).is_some());
+        let opening = crate::Opening::mark(&SLOT, "amy".into());
+        assert!(crate::Opening::is(&SLOT, "amy") && !crate::Opening::is(&SLOT, "bob"));
+        // Two players opening at once: each guard takes out its own mark only
+        let other = crate::Opening::mark(&SLOT, "bob".into());
+        assert!(crate::Opening::is(&SLOT, "amy") && crate::Opening::is(&SLOT, "bob"));
+        drop(opening);
+        assert!(!crate::Opening::is(&SLOT, "amy") && crate::Opening::is(&SLOT, "bob"));
+        drop(other);
+        assert!(!crate::Opening::is(&SLOT, "bob"));
+    }
 }

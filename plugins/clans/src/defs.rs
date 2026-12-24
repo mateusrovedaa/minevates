@@ -555,6 +555,14 @@ impl Book {
         self.clans.iter().find(|c| c.tag.eq_ignore_ascii_case(tag))
     }
 
+    /// Puts paid money in a clan's bank: the new balance. `None`: the clan is gone (disbanded
+    /// while Basics was answering), so the caller gives the money back.
+    pub fn depositar_caixa(&mut self, tag: &str, valor: f64) -> Option<f64> {
+        let clan = self.clans.iter_mut().find(|c| c.tag == tag)?;
+        clan.caixa += valor;
+        Some(clan.caixa)
+    }
+
     pub fn create(&mut self, tag: &str, name: &str, leader: &str, leader_name: &str, now: u64) -> Result<(), Problem> {
         if !valid_tag(tag) {
             return Err(Problem::BadTag);
@@ -760,6 +768,15 @@ pub fn como_cc(command: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deposit_into_a_disbanded_clan_is_not_swallowed() {
+        let mut b = super::Book::default();
+        b.create("ab", "Ab", "k", "Ana", 1).unwrap();
+        assert_eq!(b.depositar_caixa("ab", 10.0), Some(10.0));
+        b.disband("k").unwrap();
+        assert_eq!(b.depositar_caixa("ab", 10.0), None);
+    }
+
     use super::*;
 
     #[test]

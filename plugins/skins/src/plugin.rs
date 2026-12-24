@@ -20,7 +20,7 @@ use mcsv_common as c;
 use mcsv_common::http::{self, Pending, Request};
 use pumpkin_plugin_api::command::{ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType};
 use pumpkin_plugin_api::commands::CommandHandler;
-use pumpkin_plugin_api::events::{EventHandler, EventPriority, FromIntoEvent, PlayerJoinEvent, PlayerLeaveEvent, PlayerLoginEvent};
+use pumpkin_plugin_api::events::{EventHandler, EventPriority, EventRef, PlayerJoinEvent, PlayerLeaveEvent, PlayerLoginEvent};
 use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
 use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA, HTTP_OUTBOUND, NETWORK_DNS};
 use pumpkin_plugin_api::player::Player;
@@ -318,9 +318,9 @@ fn wear(st: &mut State, p: &Player, skin: &Cached) {
 }
 
 /// Respawn a player where they stand, so that everyone (they too) gets their profile again.
-fn respawn(p: &Player) {
+async fn respawn(p: &Player) {
     let (x, y, z) = p.get_position();
-    p.teleport_world(p.get_world(), (x, y, z), Some(p.get_yaw()), Some(p.get_pitch()));
+    p.teleport_world(p.get_world(), (x, y, z), Some(p.get_yaw()), Some(p.get_pitch())).await;
 }
 
 fn finish(st: &mut State, server: &Server, job: Job, outcome: Outcome) {
@@ -377,16 +377,29 @@ fn finish(st: &mut State, server: &Server, job: Job, outcome: Outcome) {
     }
 }
 
-fn on_tick(server: Server) {
-    let Some(mut guard) = try_lock() else { return };
-    let Some(st) = guard.as_mut() else { return };
+async fn on_tick(server: Server) {
+    let due = {
+        let Some(mut guard) = try_lock() else { return };
+        let Some(st) = guard.as_mut() else { return };
+        tick(st, &server)
+    };
+    // Respawns after the lock: teleporting is an async host call
+    for name in due {
+        if let Some(p) = server.get_player_by_name(&name) {
+            respawn(&p).await;
+        }
+    }
+}
+
+/// The tick's state work; returns the players to respawn now.
+fn tick(st: &mut State, server: &Server) -> Vec<String> {
     st.tick += 2;
     let mut i = 0;
     while i < st.jobs.len() {
         match advance(&st.cfg, &mut st.jobs[i]) {
             Some(outcome) => {
                 let job = st.jobs.swap_remove(i);
-                finish(st, &server, job, outcome);
+                finish(st, server, job, outcome);
             }
             None => i += 1,
         }
@@ -395,15 +408,12 @@ fn on_tick(server: Server) {
         let Some((choice, wearer, tell)) = st.queue.pop_front() else { break };
         fetch(st, choice, wearer, tell);
     }
+    let mut due_names = Vec::new();
     if !st.refresh.is_empty() {
         let tick = st.tick;
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut st.refresh).into_iter().partition(|(at, _)| *at <= tick);
         st.refresh = later;
-        for (_, name) in due {
-            if let Some(p) = server.get_player_by_name(&name) {
-                respawn(&p);
-            }
-        }
+        due_names = due.into_iter().map(|(_, name)| name).collect();
     }
     if st.tick % 200 == 0 {
         let now = c::now_secs();
@@ -412,50 +422,49 @@ fn on_tick(server: Server) {
             c::log_info("could not write plugins/data/skins");
         }
     }
+    due_names
 }
-
-type Data<E> = <E as FromIntoEvent>::Data;
 
 /// Before the player is put into the world: a skin that is known is simply there from the start.
 struct OnLogin;
 impl EventHandler<PlayerLoginEvent> for OnLogin {
-    fn handle(&self, _server: Server, e: Data<PlayerLoginEvent>) -> Data<PlayerLoginEvent> {
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerLoginEvent>) {
+        let Ok(e) = ev.get() else { return };
+        let Some(mut guard) = try_lock() else { return };
+        let Some(st) = guard.as_mut() else { return };
         let name = e.player.get_name();
         // An online-mode server already gave the player their real, signed skin: only a skin
         // that was chosen with /skin goes over it
         let signed = e.player.get_skin().is_some_and(|s| s.signature.is_some_and(|x| !x.is_empty()));
         if signed && st.store.choice(&name).is_none() {
-            return e;
+            return;
         }
         if let Some(skin) = resolve(st, &name, None) {
             e.player.set_skin(&skin_of(&skin));
         }
-        e
     }
 }
 
 struct OnJoin;
 impl EventHandler<PlayerJoinEvent> for OnJoin {
-    fn handle(&self, _server: Server, e: Data<PlayerJoinEvent>) -> Data<PlayerJoinEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerJoinEvent>) {
+        let Ok(e) = ev.get() else { return };
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             let tick = st.tick;
             st.joined.insert(e.player.get_name().to_ascii_lowercase(), tick);
         }
-        e
     }
 }
 
 struct OnLeave;
 impl EventHandler<PlayerLeaveEvent> for OnLeave {
-    fn handle(&self, _server: Server, e: Data<PlayerLeaveEvent>) -> Data<PlayerLeaveEvent> {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, PlayerLeaveEvent>) {
+        let Ok(e) = ev.get() else { return };
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
             let name = e.player.get_name().to_ascii_lowercase();
             st.joined.remove(&name);
             st.refresh.retain(|(_, n)| *n != name);
         }
-        e
     }
 }
 
@@ -473,16 +482,20 @@ fn help(th: bool) -> Vec<String> {
 struct Cmd;
 
 impl CommandHandler for Cmd {
-    fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
+    async fn handle(&self, sender: CommandSender, server: Server, args: ConsumedArgs) -> Result<i32, CommandError> {
         let w = c::words(&args, "args");
         let me = c::sender_player(&sender);
         if me.as_ref().is_some_and(c::awaiting_login) {
             return Ok(0);
         }
+        // Asked before taking the lock: the permission check is an async host call
+        let admin = match &me {
+            Some(p) => p.has_permission(format!("{NS}:admin")).await,
+            None => true,
+        };
         let Some(mut guard) = try_lock() else { return Ok(0) };
         let Some(st) = guard.as_mut() else { return Ok(0) };
         let th = st.cfg.language != "en";
-        let admin = me.as_ref().is_none_or(|p| p.has_permission(&format!("{NS}:admin")));
         let sub = w.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
         // `/skin Notch` is `/skin set Notch`
         let (sub, rest): (&str, &[String]) = match sub.as_str() {
@@ -641,7 +654,7 @@ impl Plugin for Skins {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<(), String> {
+    async fn on_load(&self, context: Context) -> Result<(), String> {
         c::init_data_dir(context.get_data_folder());
         let cfg = load();
         let store = Store::open(&c::data_path(""));
@@ -654,16 +667,16 @@ impl Plugin for Skins {
         let cmd = Command::new(&["skin".to_owned(), NS.to_owned()], "Skins")
             .execute(Cmd)
             .then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Cmd));
-        context.register_command(cmd, &format!("{NS}:command"));
+        context.register_command(cmd, format!("{NS}:command")).await;
         // Blocking: it has to be done before the player is put into the world
-        context.register_event_handler(OnLogin, EventPriority::Normal, true)?;
-        context.register_event_handler(OnJoin, EventPriority::Normal, false)?;
-        context.register_event_handler(OnLeave, EventPriority::Normal, false)?;
+        context.register_event_handler(OnLogin, EventPriority::Normal, true);
+        context.register_event_handler(OnJoin, EventPriority::Normal, false);
+        context.register_event_handler(OnLeave, EventPriority::Normal, false);
         pumpkin_plugin_api::scheduler::schedule_repeating_task(2, 2, on_tick);
         Ok(())
     }
 
-    fn on_unload(&self, _context: Context) -> Result<(), String> {
+    async fn on_unload(&self, _context: Context) -> Result<(), String> {
         if let Some(st) = STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
             st.store.flush(&c::data_path(""));
         }

@@ -12,6 +12,21 @@ mod names;
 pub use names::{block_use, is_bucket, item_changes_world};
 
 pub const NS: &str = "regions";
+
+/// The blocks a click can set on fire: the clicked one (campfires and candles light in place) and
+/// the one against the clicked face (where a fire is born).
+pub fn fire_spots(at: (i32, i32, i32), step: (i32, i32, i32)) -> [(i32, i32, i32); 2] {
+    [at, (at.0 + step.0, at.1 + step.1, at.2 + step.2)]
+}
+
+/// Whether a click with this item on this block lights a fire. An item whose name could not be read
+/// (`""`) counts as one that does.
+pub fn lights(held: &str, block: &str, sneaking: bool) -> bool {
+    let lighter = matches!(held.trim_start_matches("minecraft:"), "" | "flint_and_steel" | "fire_charge");
+    // TNT takes the click itself and is primed: no fire (the `build` flag is what stops that)
+    let tnt = !sneaking && block.trim_start_matches("minecraft:") == "tnt";
+    lighter && !tnt
+}
 pub const GLOBAL: &str = "__global__";
 
 /// Flags with a yes or no.
@@ -117,8 +132,8 @@ impl Map {
     }
 
     /// A flag denied at a block, for events with no player. MINEVATES PATCH: only in `world` when
-    /// the event says which (Pumpkin patch 0066); without it, a region at these coordinates in any
-    /// world counts, as before (one in the overworld spawn also stopped explosions in the End).
+    /// the event says which; without it, a region at these coordinates in any
+    /// world counts (one in the overworld spawn also stopped explosions in the End).
     pub fn denied_in(&self, flag: &str, world: Option<&str>, x: i32, y: i32, z: i32) -> bool {
         match world {
             Some(w) => self.say(flag, w, x, y, z, None) == Say::Deny,
@@ -204,6 +219,17 @@ mod tests {
         global.flags.insert("explosions".into(), "deny".into());
         global.flags.insert("greeting".into(), "hi".into());
         Map { regions: vec![global, spawn, arena] }
+    }
+
+    #[test]
+    fn fire_of_a_click() {
+        assert_eq!(fire_spots((1, 60, 1), (0, 1, 0)), [(1, 60, 1), (1, 61, 1)]);
+        assert!(lights("minecraft:flint_and_steel", "minecraft:stone", false));
+        assert!(lights("fire_charge", "campfire", false));
+        assert!(lights("", "stone", false), "unreadable item is refused");
+        assert!(!lights("minecraft:stone", "stone", false));
+        assert!(!lights("flint_and_steel", "minecraft:tnt", false));
+        assert!(lights("flint_and_steel", "minecraft:tnt", true), "sneaking: the item is used, not the TNT");
     }
 
     #[test]
