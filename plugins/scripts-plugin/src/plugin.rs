@@ -200,6 +200,19 @@ fn world_of(server: &Server, name: &str) -> Option<World> {
     server.get_all_worlds().into_iter().find(|w| w.get_dimension() == dim)
 }
 
+/// Item and count of a stack, to tell whether a slot still holds what was read from it.
+async fn mark(stack: &ItemStack) -> (Option<String>, u8) {
+    (c::item_text(stack, usize::MAX).await, stack.get_count().await)
+}
+
+/// The player keeps playing during the awaits: a slot is only written back if it did not change.
+async fn still(p: &Player, slot: u8, seen: &(Option<String>, u8)) -> bool {
+    match p.get_inventory_item(slot) {
+        Some(now) => mark(&now).await == *seen,
+        None => false,
+    }
+}
+
 fn empty(stack: &ItemStack) -> bool {
     block_on(stack.get_count()) == 0 || block_on(stack.get_registry_key()).ends_with("air")
 }
@@ -495,9 +508,12 @@ impl W<'_> {
                     let room = per.saturating_sub(u32::from(have.get_count().await));
                     if plain && room > 0 && value::norm_id(&have.get_registry_key().await) == item.id && have.get_custom_name().await.is_none() {
                         let add = room.min(left);
+                        let seen = mark(&have).await;
                         have.set_count((u32::from(have.get_count().await) + add) as u8).await;
-                        p.set_inventory_item(slot, Some(have)).await;
-                        left -= add;
+                        if still(p, slot, &seen).await {
+                            p.set_inventory_item(slot, Some(have)).await;
+                            left -= add;
+                        }
                     }
                 }
                 None => {
@@ -521,14 +537,16 @@ impl W<'_> {
                 continue;
             }
             let count = u32::from(have.get_count().await);
-            if count <= left {
-                p.set_inventory_item(slot, None).await;
-                left -= count;
-            } else {
-                have.set_count((count - left) as u8).await;
-                p.set_inventory_item(slot, Some(have)).await;
-                left = 0;
+            let seen = mark(&have).await;
+            let rest = count.saturating_sub(left);
+            if rest > 0 {
+                have.set_count(rest as u8).await;
             }
+            if !still(p, slot, &seen).await {
+                continue;
+            }
+            p.set_inventory_item(slot, (rest > 0).then_some(have)).await;
+            left -= count - rest;
         }
     }
 
