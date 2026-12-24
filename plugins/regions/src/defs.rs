@@ -12,6 +12,16 @@ mod names;
 pub use names::{block_use, is_bucket, item_changes_world};
 
 pub const NS: &str = "regions";
+
+/// The blocks a click with this item can set on fire: the clicked one (campfires and candles light
+/// in place) and the one against the clicked face (where a fire is born). `None`: it lights nothing.
+/// An item whose name could not be read (`""`) counts as one that does.
+pub fn fire_spots(held: &str, block: &str, sneaking: bool, at: (i32, i32, i32), step: (i32, i32, i32)) -> Option<[(i32, i32, i32); 2]> {
+    let lighter = matches!(held.trim_start_matches("minecraft:"), "" | "flint_and_steel" | "fire_charge");
+    // TNT takes the click itself and is primed: no fire (the `build` flag is what stops that)
+    let tnt = !sneaking && block.trim_start_matches("minecraft:") == "tnt";
+    (lighter && !tnt).then(|| [at, (at.0 + step.0, at.1 + step.1, at.2 + step.2)])
+}
 pub const GLOBAL: &str = "__global__";
 
 /// Flags with a yes or no.
@@ -204,6 +214,18 @@ mod tests {
         global.flags.insert("explosions".into(), "deny".into());
         global.flags.insert("greeting".into(), "hi".into());
         Map { regions: vec![global, spawn, arena] }
+    }
+
+    #[test]
+    fn fire_spots_of_a_click() {
+        let (at, up) = ((1, 60, 1), (0, 1, 0));
+        let both = Some([at, (1, 61, 1)]);
+        assert_eq!(fire_spots("minecraft:flint_and_steel", "minecraft:stone", false, at, up), both);
+        assert_eq!(fire_spots("fire_charge", "campfire", false, at, up), both);
+        assert_eq!(fire_spots("", "stone", false, at, up), both, "unreadable item is refused");
+        assert_eq!(fire_spots("minecraft:stone", "stone", false, at, up), None);
+        assert_eq!(fire_spots("flint_and_steel", "minecraft:tnt", false, at, up), None);
+        assert_eq!(fire_spots("flint_and_steel", "minecraft:tnt", true, at, up), both, "sneaking: the item is used, not the TNT");
     }
 
     #[test]

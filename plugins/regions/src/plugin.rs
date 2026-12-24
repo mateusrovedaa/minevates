@@ -1,7 +1,7 @@
 //! Pumpkin WASM glue for Regions: the events each flag guards, and the `/rg` commands.
 //!
-//! `regions.json` keeps the regions. Explosion and ignite events of Pumpkin 0.2.2 carry no
-//! world, so `explosions` and `fire-spread` look at that place in every world (as Claims does).
+//! `regions.json` keeps the regions. The ignite event carries no world and no player, so
+//! flint and steel and fire charges are refused at the click (`may_not_light`).
 //! Players with `regions:bypass` (ops) pass `build`, `interact`, `entry` and `item-drop`.
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -10,7 +10,8 @@ use mcsv_common as c;
 use pumpkin_plugin_api::command::{ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType};
 use pumpkin_plugin_api::commands::CommandHandler;
 use pumpkin_plugin_api::common::Hand;
-use pumpkin_plugin_api::events::{BlockBreakEvent, BlockBurnEvent, BlockExplodeEvent, BlockIgniteEvent, BlockPlaceEvent, CreatureSpawnEvent, EntityDamageByEntityEvent, EntityDamageEvent, EntityExplodeEvent, EventHandler, EventPriority, EventRef, FoodLevelChangeEvent, PlayerDropItemEvent, PlayerInteractEvent, PlayerMoveEvent};
+use pumpkin_plugin_api::world::BlockDirection;
+use pumpkin_plugin_api::events::{BlockBreakEvent, BlockBurnEvent, BlockExplodeEvent, BlockPlaceEvent, CreatureSpawnEvent, EntityDamageByEntityEvent, EntityDamageEvent, EntityExplodeEvent, EventHandler, EventPriority, EventRef, FoodLevelChangeEvent, PlayerDropItemEvent, PlayerInteractEvent, PlayerMoveEvent};
 use pumpkin_plugin_api::permission::{Permission, PermissionDefault, PermissionLevel};
 use pumpkin_plugin_api::permissions::{FS_READ_DATA, FS_WRITE_DATA};
 use pumpkin_plugin_api::player::Player;
@@ -131,11 +132,38 @@ guard!(OnBreak, BlockBreakEvent, |e| {
 
 guard!(OnPlace, BlockPlaceEvent, |e| { refused(&e.player, "build", (e.block_pos.x, e.block_pos.y, e.block_pos.z)).await });
 
+/// `fire-spread` for flint and steel and fire charges, checked on the
+/// player's click: it has the player, so also the world.
+async fn may_not_light(e: &pumpkin_plugin_api::events_wit::PlayerInteractEvent, at: (i32, i32, i32)) -> bool {
+    let held = match e.player.get_inventory().get_item_in_hand(e.hand) {
+        Some(s) => c::game::kind_of(&s).await,
+        None => return false,
+    };
+    let step = match e.clicked_face {
+        Some(BlockDirection::Down) => (0, -1, 0),
+        Some(BlockDirection::Up) => (0, 1, 0),
+        Some(BlockDirection::North) => (0, 0, -1),
+        Some(BlockDirection::South) => (0, 0, 1),
+        Some(BlockDirection::West) => (-1, 0, 0),
+        Some(BlockDirection::East) => (1, 0, 0),
+        None => (0, 0, 0),
+    };
+    let Some(spots) = defs::fire_spots(&held, &e.block, e.player.as_entity().is_sneaking(), at, step) else { return false };
+    let world = e.player.get_world().get_dimension();
+    let no = with(|st| spots.iter().any(|s| st.map.say("fire-spread", &world, s.0, s.1, s.2, None) == Say::Deny)).unwrap_or(false);
+    if no {
+        with(|st| deny(st, &e.player, "fire-spread"));
+    }
+    no
+}
+
 guard!(OnUse, PlayerInteractEvent, |e| {
     match (&e.action, &e.clicked_pos) {
         (InteractAction::RightClickBlock, Some(at)) => {
             let spot = (at.x, at.y, at.z);
-            if defs::block_use(&e.block) > 0 {
+            if may_not_light(&e, spot).await {
+                true
+            } else if defs::block_use(&e.block) > 0 {
                 refused(&e.player, "interact", spot).await
             } else {
                 let held = match e.player.get_inventory().get_item_in_hand(Hand::Right) {
@@ -154,9 +182,6 @@ guard!(OnDrop, PlayerDropItemEvent, |e| { refused(&e.player, "item-drop", block_
 guard!(OnExplode, EntityExplodeEvent, |e| { with(|st| denied_anywhere(st, "explosions", Some(e.target_world.get_dimension()), block_of(e.position))).unwrap_or(false) });
 
 guard!(OnBlockExplode, BlockExplodeEvent, |e| { with(|st| denied_anywhere(st, "explosions", Some(e.target_world.get_dimension()), (e.block_pos.x, e.block_pos.y, e.block_pos.z))).unwrap_or(false) });
-
-// The ignite event has no world and no player in the API: denied by position, a region at these coordinates in any world
-guard!(OnIgnite, BlockIgniteEvent, |e| { with(|st| denied_anywhere(st, "fire-spread", None, (e.block_pos.x, e.block_pos.y, e.block_pos.z))).unwrap_or(false) });
 
 guard!(OnBurn, BlockBurnEvent, |e| { with(|st| st.map.say("fire-spread", &e.target_world.get_dimension(), e.block_pos.x, e.block_pos.y, e.block_pos.z, None) == Say::Deny).unwrap_or(false) });
 
@@ -494,7 +519,6 @@ impl Plugin for Regions {
         context.register_event_handler(OnDrop, EventPriority::Normal, b);
         context.register_event_handler(OnExplode, EventPriority::Normal, b);
         context.register_event_handler(OnBlockExplode, EventPriority::Normal, b);
-        context.register_event_handler(OnIgnite, EventPriority::Normal, b);
         context.register_event_handler(OnBurn, EventPriority::Normal, b);
         context.register_event_handler(OnSpawn, EventPriority::Normal, b);
         context.register_event_handler(OnHurt, EventPriority::Normal, b);
