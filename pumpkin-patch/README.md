@@ -332,6 +332,14 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0088 mob em cima de fogueira acesa leva dano, como no jogo oficial. A fogueira tinha uma forma de
+"dentro" própria, de 7/16 de bloco, e o mob em pé nela fica com os pés exatamente no topo dessa
+forma: nunca tocava e não levava dano (uma vaca ficou de vida cheia e os pillagers da farm de raid
+da issue #165 ficaram 7 minutos vivos na câmara). Sem a forma própria vale a do bloco inteiro, a
+padrão: quem ocupa o bloco da fogueira leva 1 de dano (2 na de alma) a cada meio segundo; quem está
+ao lado não. Teste com bots `tests/bots/fogueira.sh`: vaca em fogueira acesa leva dano e morre,
+em fogueira apagada fica inteira; sem o 0088, os dois da acesa falham.
+
 0087 (issue #165; o 0086 está reservado para o PR #164) a farm de raid funciona. O 0081 ainda
 deixava a onda sem lugar numa farm feita para o jogo oficial: a barra enchia, esvaziava e ficava
 lá, sem nenhum mob. Quatro diferenças no `Raid`, todas como no jogo oficial: os pés ficam um bloco

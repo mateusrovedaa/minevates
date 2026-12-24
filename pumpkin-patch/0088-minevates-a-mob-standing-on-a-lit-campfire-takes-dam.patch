@@ -1,0 +1,43 @@
+From e6e71554cb20aaa7aa472bfef4d85be452b33790 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Thu, 24 Dec 2026 19:17:01 -0300
+Subject: [PATCH] minevates: a mob standing on a lit campfire takes damage, as
+ vanilla
+
+The campfire had its own 7/16 inside shape. A mob standing on it has its
+feet exactly at the top of that shape, never touched it and took no
+damage. Without the override the default whole-block shape applies, so
+whoever occupies the campfire's block burns, and a neighbour does not.
+---
+ crates/pumpkin-core/src/block/blocks/campfire.rs | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/campfire.rs b/crates/pumpkin-core/src/block/blocks/campfire.rs
+index ed4110678..be28d34a0 100644
+--- a/crates/pumpkin-core/src/block/blocks/campfire.rs
++++ b/crates/pumpkin-core/src/block/blocks/campfire.rs
+@@ -19,7 +19,7 @@ use crate::entity::projectile::may_interact;
+ use crate::world::World;
+ use crate::{
+     block::{
+-        BlockBehaviour, BlockIsReplacing, GetInsideCollisionShapeArgs,
++        BlockBehaviour, BlockIsReplacing,
+         GetStateForNeighborUpdateArgs, OnEntityCollisionArgs, OnPlaceArgs, OnProjectileHitArgs,
+         PathComputationType, PlacedArgs, UseWithItemArgs, registry::BlockActionResult,
+     },
+@@ -142,9 +142,9 @@ impl BlockBehaviour for CampfireBlock {
+         BlockActionResult::PassToDefaultBlockAction
+     }
+ 
+-    fn get_inside_collision_shape(&self, _args: GetInsideCollisionShapeArgs<'_>) -> BoundingBox {
+-        BoundingBox::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.4375, 1.0))
+-    }
++    // MINEVATES PATCH: no inside shape of its own (the default is the whole block). With the
++    // 7/16 slab, a mob standing on the campfire (feet exactly at its top) never touched it and
++    // took no damage; in vanilla it burns, which is what campfire kill chambers rely on.
+ 
+     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
+         if CampfireLikeProperties::from_state_id(args.state.id).lit
+-- 
+2.55.0
+
