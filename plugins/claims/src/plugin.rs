@@ -730,32 +730,15 @@ impl EventHandler<BlockExplodeEvent> for OnBlockExplode {
     }
 }
 
-/// Water and lava may not run from outside a claim into it. The event has no world: the world is
-/// the one where the source block really is a fluid.
+/// Water and lava may not run from outside a claim into it.
 struct OnFlow;
 impl EventHandler<BlockFromToEvent> for OnFlow {
-    async fn handle(&self, server: Server, ev: EventRef<'_, BlockFromToEvent>) {
+    async fn handle(&self, _server: Server, ev: EventRef<'_, BlockFromToEvent>) {
         let Ok(e) = ev.get() else { return };
         let Some(guard) = try_lock() else { return };
         let Some(st) = guard.as_ref() else { return };
-        if !st.cfg.protect_fluids || st.book.claims.is_empty() {
-            return;
-        }
-        let (from, to) = ((e.from_pos.x, e.from_pos.z), (e.to_pos.x, e.to_pos.z));
-        let mut dims: Vec<&str> = st.book.claims.iter().filter(|cl| cl.covers(to.0, to.1) && !cl.covers(from.0, from.1)).map(|cl| cl.dim.as_str()).collect();
-        dims.dedup();
-        if dims.is_empty() {
-            return;
-        }
-        for world in server.get_all_worlds() {
-            if !dims.contains(&world.get_dimension().as_str()) {
-                continue;
-            }
-            let source = world.get_block(BlockPos { x: e.from_pos.x, y: e.from_pos.y, z: e.from_pos.z }).name;
-            if source.contains("water") || source.contains("lava") {
-                let _ = ev.update(|e| e.cancelled = true);
-                break;
-            }
+        if st.cfg.protect_fluids && st.book.flows_in(&e.target_world.get_dimension(), (e.from_pos.x, e.from_pos.z), (e.to_pos.x, e.to_pos.z)) {
+            let _ = ev.update(|e| e.cancelled = true);
         }
     }
 }
