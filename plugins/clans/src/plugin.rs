@@ -1387,8 +1387,9 @@ impl Plugin for Clans {
         context.register_command(pvp, format!("{NS}:use")).await;
         context.register_event_handler(OnHit, EventPriority::Normal, true);
         context.register_event_handler(OnLaunch, EventPriority::Normal, false);
-        context.register_event_handler(OnJoin, EventPriority::Normal, true);
-        context.register_event_handler(OnArenaDeath, EventPriority::Normal, true);
+        // Not blocking: these two only read, and a blocking handler that runs late cancels the event
+        context.register_event_handler(OnJoin, EventPriority::Normal, false);
+        context.register_event_handler(OnArenaDeath, EventPriority::Normal, false);
         context.register_event_handler(OnArenaCommand, EventPriority::High, true);
         schedule_repeating_task(1, 1, on_tick);
         // MINEVATES PATCH: after a hotreload, who is already online gets the tag at once
