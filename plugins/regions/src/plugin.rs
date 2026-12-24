@@ -106,14 +106,10 @@ fn denied_anywhere(st: &State, flag: &str, dim: Option<String>, at: (i32, i32, i
 }
 
 macro_rules! guard {
-    // MINEVATES PATCH: the body may use the server it was handed, to ask the event's world
     ($name:ident, $event:ty, |$e:ident| $body:block) => {
-        guard!($name, $event, |$e, _server| $body);
-    };
-    ($name:ident, $event:ty, |$e:ident, $server:ident| $body:block) => {
         struct $name;
         impl EventHandler<$event> for $name {
-            async fn handle(&self, $server: Server, ev: EventRef<'_, $event>) {
+            async fn handle(&self, _server: Server, ev: EventRef<'_, $event>) {
                 let Ok($e) = ev.get() else { return };
                 if $e.cancelled || with(|st| st.map.regions.is_empty()).unwrap_or(true) {
                     return;
@@ -159,8 +155,8 @@ guard!(OnExplode, EntityExplodeEvent, |e| { with(|st| denied_anywhere(st, "explo
 
 guard!(OnBlockExplode, BlockExplodeEvent, |e| { with(|st| denied_anywhere(st, "explosions", Some(e.target_world.get_dimension()), (e.block_pos.x, e.block_pos.y, e.block_pos.z))).unwrap_or(false) });
 
-// The ignite event has no world in the API: our patch 0066 answers it through the server handle
-guard!(OnIgnite, BlockIgniteEvent, |e, server| { with(|st| denied_anywhere(st, "fire-spread", c::event_dimension(&server), (e.block_pos.x, e.block_pos.y, e.block_pos.z))).unwrap_or(false) });
+// The ignite event has no world in the API: denied by position, a region at these coordinates in any world
+guard!(OnIgnite, BlockIgniteEvent, |e| { with(|st| denied_anywhere(st, "fire-spread", None, (e.block_pos.x, e.block_pos.y, e.block_pos.z))).unwrap_or(false) });
 
 guard!(OnBurn, BlockBurnEvent, |e| { with(|st| st.map.say("fire-spread", &e.target_world.get_dimension(), e.block_pos.x, e.block_pos.y, e.block_pos.z, None) == Say::Deny).unwrap_or(false) });
 

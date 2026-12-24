@@ -117,8 +117,8 @@ impl Map {
     }
 
     /// A flag denied at a block, for events with no player. MINEVATES PATCH: only in `world` when
-    /// the event says which (Pumpkin patch 0066); without it, a region at these coordinates in any
-    /// world counts, as before (one in the overworld spawn also stopped explosions in the End).
+    /// the event says which; without it, a region at these coordinates in any
+    /// world counts (one in the overworld spawn also stopped explosions in the End).
     pub fn denied_in(&self, flag: &str, world: Option<&str>, x: i32, y: i32, z: i32) -> bool {
         match world {
             Some(w) => self.say(flag, w, x, y, z, None) == Say::Deny,
