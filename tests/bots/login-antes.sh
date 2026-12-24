@@ -15,6 +15,7 @@ confere "antes: nao solta item" nao tem "execute if entity @e[type=minecraft:ite
 confere "antes: nao anda" nao tem "execute if entity @a[name=Eve,x=10.5,y=118,z=7.5,dx=2,dy=4,dz=2]" "Test passed"
 sleep 14
 confere "depois (controle): chat sai" grep -q "depois-ok" server.log
+sleep 2   # o bot solta o item 1 s depois do chat
 confere "depois (controle): solta item" tem "execute if entity @e[type=minecraft:item,x=8.5,y=120,z=8.5,distance=..8]" "Test passed"
 confere "depois (controle): quebra" nao bloco "8 119 8" minecraft:dirt
 confere "senha fora do log" nao grep -q "senha123" server.log
