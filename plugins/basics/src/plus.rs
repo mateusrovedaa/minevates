@@ -1,6 +1,6 @@
 //! Basics fourth set: `/repair`, `/sudo`, join and quit lines, ranks earned by play time and
 //! announcements on a boss bar. Windows are in `gui.rs`.
-use std::cell::RefCell;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use mcsv_common as c;
@@ -42,18 +42,22 @@ pub(crate) enum After {
     Canal { who: Uuid, canal: Canal },
 }
 
-thread_local! {
-    static AFTER: RefCell<Vec<After>> = const { RefCell::new(Vec::new()) };
+/// A `static`, not `thread_local!`: in wasip3 each task has its own thread locals, so what a
+/// click queued never reached the tick that runs it.
+static AFTER: Mutex<Vec<After>> = Mutex::new(Vec::new());
+
+fn queue() -> std::sync::MutexGuard<'static, Vec<After>> {
+    AFTER.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub(crate) fn after(job: After) {
-    AFTER.with(|q| q.borrow_mut().push(job));
+    queue().push(job);
 }
 
 /// Run what was queued. Call only while the state is not held.
 pub(crate) async fn run_after(server: &Server) {
     loop {
-        let jobs = AFTER.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        let jobs = std::mem::take(&mut *queue());
         if jobs.is_empty() {
             return;
         }
