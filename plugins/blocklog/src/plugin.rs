@@ -906,6 +906,14 @@ async fn is_item(stack: &ItemStack, item: &items::Item, text: &str) -> bool {
     if item.lossy { t.is_some_and(|t| items::name(&t) == item.name) } else { t.as_deref() == Some(text) }
 }
 
+/// Whether the slot still has `have` of the item (0: still empty).
+async fn holds(container: &ContainerBlockEntity, slot: u32, have: u32, item: &items::Item, text: &str) -> bool {
+    match container.get_stack(slot) {
+        None => have == 0,
+        Some(now) => u32::from(now.get_count().await) == have && is_item(&now, item, text).await,
+    }
+}
+
 /// Put items into (`count > 0`) or take them out of (`count < 0`) the container at `at`.
 async fn change_container(world: &World, at: P, text: &str, count: i64) -> Stored {
     let Some(parts) = container_parts(world, at) else { return Stored::NoContainer };
@@ -923,6 +931,10 @@ async fn change_container(world: &World, at: P, text: &str, count: i64) -> Store
                     continue;
                 }
                 let have = u32::from(stack.get_count().await);
+                // Someone may be using the container during the awaits
+                if !holds(container, slot, have, &item, text).await {
+                    continue;
+                }
                 if have <= left {
                     container.set_stack(slot, None).await;
                     left -= have;
@@ -968,6 +980,10 @@ async fn change_container(world: &World, at: P, text: &str, count: i64) -> Store
         }
         let put = left.min(max - have);
         let Some(stack) = c::make_stack(&item, (have + put) as u8).await else { return Stored::NoRoom };
+        if !holds(&containers[i], slot, have, &item, text).await {
+            // Changed under us: nothing returned yet can be tried again; half returned must not
+            return if left == count.unsigned_abs().min(100_000) as u32 { Stored::NoRoom } else { Stored::Done };
+        }
         containers[i].set_stack(slot, Some(stack)).await;
         left -= put;
     }
