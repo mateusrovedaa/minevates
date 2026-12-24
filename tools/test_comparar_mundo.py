@@ -5,9 +5,10 @@ import struct
 import tempfile
 import unittest
 import zlib
+from collections import Counter
 from pathlib import Path
 
-from comparar_mundo import comparar_mundos
+from comparar_mundo import Relatorio, comparar_chunk, comparar_mundos
 
 
 def texto(s):
@@ -79,6 +80,16 @@ class Comparador(unittest.TestCase):
 
     def test_chunk_sumido(self):
         self.assertIn("dimensions/minecraft/overworld/region | chunk | sumiu", self.comparar(chunks=()))
+
+    def test_ticks_de_fluido_renomeado(self):
+        a = {(0, 0, 0, 1, 0, "minecraft:flowing_water"): 1, (0, 0, 0, 1, 0, "minecraft:water"): 1}
+        chunk = {"pos": (0, 0), "DataVersion": 1, "status": "full", "InhabitedTime": 0, "isLightOn": True,
+                 "secoes": {}, "block_ticks": Counter(), "be": {}, "PumpkinCustomData": {}, "extra": {},
+                 "Heightmaps": {}}
+        for depois, ruim in (({(0, 0, 0, 1, 0, "minecraft:water"): 1}, False), ({}, True)):
+            rel = Relatorio()
+            comparar_chunk(chunk | {"fluid_ticks": Counter(a)}, chunk | {"fluid_ticks": Counter(depois)}, "", rel)
+            self.assertEqual(bool(rel.inesperadas()), ruim, rel.difs)
 
 
 if __name__ == "__main__":

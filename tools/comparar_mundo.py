@@ -46,6 +46,7 @@ ESPERADAS = [
     (r"^chunk \| extra\.blending_data \| sumiu", "datafix v5122"),
     (r"^chunk \| extra\.retrogen \| novo", "datafix v5116"),
     (r"^chunk \| status \| biomes -> noise_biomes$", "datafix v5116 renomeia o status"),
+    (r"^tick \| fluid_ticks \| flowing e parado", "datafix v5123: dois agendamentos do mesmo fluido no mesmo bloco"),
     (r"^luz \| SkyLight sem array acima", "restore_open_sky (chunk/format/mod.rs), como o vanilla lê"),
 ]
 
@@ -517,6 +518,14 @@ def comparar_chunk(a, b, onde, rel):
         for t, n in a[chave].items():
             if chave == "fluid_ticks" and t[5] in FLUIDOS_RENOMEADOS and t not in b[chave]:
                 rel.visto[f"tick renomeado {t[5]} -> {FLUIDOS_RENOMEADOS[t[5]]}"] += n
+        if chave == "fluid_ticks":
+            # o 26.3 agendava flowing_x e x no mesmo bloco; renomeados viram um só (o agendador não repete)
+            for t in a[chave]:
+                if t[5] in FLUIDOS_RENOMEADOS:
+                    par = (*t[:5], FLUIDOS_RENOMEADOS[t[5]])
+                    if par in a[chave] and depois[par] == 1 and antes[par] > 1:
+                        rel.dif("tick | fluid_ticks | flowing e parado no mesmo bloco viraram um", onde, antes[par] - 1)
+                        antes[par] = 1
         rel.visto[chave] += sum(antes.values())
         if faltam := sum((antes - depois).values()):
             rel.dif(f"tick | {chave} | sumiu ou mudou", onde, faltam)
