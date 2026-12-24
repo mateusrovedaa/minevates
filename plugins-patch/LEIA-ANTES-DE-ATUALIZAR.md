@@ -281,7 +281,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `graves-0.10.1-minevates.wasm`
   sha256 `1687af84ad9c8c395f298f950b8a5a43beec0f82b4555584754b36364d3f9e8d`
 - `login-0.10.1-minevates.wasm`
-  sha256 `b7f24373d9af45228ca431e8cf7890ce90913745a044272db6d213675e4370f7`
+  sha256 `3a5fb95d8f99250431c8cf912b2f0e026bf99156077dd93bcb80f8753ac01e4e`
 - `oldpvp-minevates.wasm`
   sha256 `35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a`
 - `perms-0.10.1-minevates.wasm`
