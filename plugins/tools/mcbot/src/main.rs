@@ -366,6 +366,11 @@ fn packet_name(id: i32) -> String {
     known.iter().find(|(n, _)| *n == id).map_or_else(|| format!("packet_{id}"), |(_, name)| (*name).to_owned())
 }
 
+/// The newest entity of a type that the server still shows us (`type=N` in a script).
+fn newest(seen: &[(i32, i32)], kind: i32) -> Option<i32> {
+    seen.iter().rev().find(|(k, _)| *k == kind).map(|(_, eid)| *eid)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
@@ -460,8 +465,8 @@ fn main() {
     let pos = Arc::new(Mutex::new(None::<Pos>));
     // The window that is open (0 = the player's own inventory) and its latest state id
     let window = Arc::new(Mutex::new((0i32, 0i32)));
-    // The newest entity of each type the server showed us (type number -> entity id)
-    let seen = Arc::new(Mutex::new(std::collections::HashMap::<i32, i32>::new()));
+    // The entities the server is showing us, oldest first: (type number, entity id)
+    let seen = Arc::new(Mutex::new(Vec::<(i32, i32)>::new()));
     // MCBOT_META=1: print what entities are told (`META`, `PASSENGERS`, `REMOVED`) and count
     // every play packet for the `counts` step
     let meta = std::env::var("MCBOT_META").is_ok_and(|v| !v.is_empty() && v != "0");
@@ -506,7 +511,7 @@ fn main() {
                     let eid = r.varint().unwrap_or(-1);
                     let _uuid = r.take(16);
                     let kind = r.varint().unwrap_or(-1);
-                    seen.lock().unwrap().insert(kind, eid);
+                    seen.lock().unwrap().push((kind, eid));
                     kinds.insert(eid, kind);
                     // then x y z, velocity (LpVec3: 0, or 6 bytes plus a varint when bit 4 is set),
                     // three rotation bytes, data (owner id of a projectile, facing of a frame...)
@@ -568,10 +573,14 @@ fn main() {
                 } else if meta && id == cb::play::SET_ENTITY_LINK.0 {
                     let (attached, holder) = (r.i32().unwrap_or(-1), r.i32().unwrap_or(-1));
                     println!("LINK {attached} {holder}");
-                } else if meta && id == cb::play::REMOVE_ENTITIES.0 {
+                } else if id == cb::play::REMOVE_ENTITIES.0 {
                     let n = r.varint().unwrap_or(0);
-                    let ids: Vec<String> = (0..n).filter_map(|_| r.varint()).map(|v| v.to_string()).collect();
-                    println!("REMOVED [{}]", ids.join(","));
+                    let ids: Vec<i32> = (0..n).filter_map(|_| r.varint()).collect();
+                    seen.lock().unwrap().retain(|(_, eid)| !ids.contains(eid));
+                    if meta {
+                        let ids: Vec<String> = ids.iter().map(i32::to_string).collect();
+                        println!("REMOVED [{}]", ids.join(","));
+                    }
                 } else if id == cb::play::KEEP_ALIVE.0 {
                     let _ = conn.lock().unwrap().send(sb::play::KEEP_ALIVE.0, &body);
                 } else if id == cb::play::PING.0 {
@@ -993,7 +1002,7 @@ fn main() {
                 // interact <entity id | type=N>: right click an entity (26.1+ layout: id, hand, where,
                 // sneaking). `type=N` picks the newest entity of that type the server showed us.
                 let target = match rest.trim().strip_prefix("type=") {
-                    Some(kind) => kind.parse::<i32>().ok().and_then(|k| seen.lock().unwrap().get(&k).copied()),
+                    Some(kind) => kind.parse::<i32>().ok().and_then(|k| newest(&seen.lock().unwrap(), k)),
                     None => rest.trim().parse::<i32>().ok(),
                 };
                 if let Some(eid) = target {
@@ -1014,7 +1023,7 @@ fn main() {
                     Some(kind) => {
                         let (kind, add) = kind.split_once('+').unwrap_or((kind, "0"));
                         let add = add.parse::<i32>().unwrap_or(0);
-                        kind.parse::<i32>().ok().and_then(|k| seen.lock().unwrap().get(&k).copied()).map(|id| id + add)
+                        kind.parse::<i32>().ok().and_then(|k| newest(&seen.lock().unwrap(), k)).map(|id| id + add)
                     }
                     None => rest.trim().parse::<i32>().ok(),
                 };
@@ -1114,4 +1123,16 @@ fn main() {
         }
     }
     let _ = conn.lock().unwrap().stream.shutdown(std::net::Shutdown::Both);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn newest_of_a_type_falls_back_when_the_last_one_is_removed() {
+        let mut seen = vec![(145, 1), (30, 2), (145, 3)];
+        assert_eq!(super::newest(&seen, 145), Some(3));
+        seen.retain(|(_, eid)| *eid != 3);
+        assert_eq!(super::newest(&seen, 145), Some(1));
+        assert_eq!(super::newest(&seen, 7), None);
+    }
 }
