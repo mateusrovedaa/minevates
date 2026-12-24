@@ -135,10 +135,6 @@ guard!(OnPlace, BlockPlaceEvent, |e| { refused(&e.player, "build", (e.block_pos.
 /// `fire-spread` for flint and steel and fire charges, checked on the
 /// player's click: it has the player, so also the world.
 async fn may_not_light(e: &pumpkin_plugin_api::events_wit::PlayerInteractEvent, at: (i32, i32, i32)) -> bool {
-    let held = match e.player.get_inventory().get_item_in_hand(e.hand) {
-        Some(s) => c::game::kind_of(&s).await,
-        None => return false,
-    };
     let step = match e.clicked_face {
         Some(BlockDirection::Down) => (0, -1, 0),
         Some(BlockDirection::Up) => (0, 1, 0),
@@ -148,9 +144,17 @@ async fn may_not_light(e: &pumpkin_plugin_api::events_wit::PlayerInteractEvent, 
         Some(BlockDirection::East) => (1, 0, 0),
         None => (0, 0, 0),
     };
-    let Some(spots) = defs::fire_spots(&held, &e.block, e.player.as_entity().is_sneaking(), at, step) else { return false };
+    // The places first: the item is only read where fire is refused
     let world = e.player.get_world().get_dimension();
-    let no = with(|st| spots.iter().any(|s| st.map.say("fire-spread", &world, s.0, s.1, s.2, None) == Say::Deny)).unwrap_or(false);
+    let denied = with(|st| defs::fire_spots(at, step).iter().any(|s| st.map.say("fire-spread", &world, s.0, s.1, s.2, None) == Say::Deny));
+    if denied != Some(true) {
+        return false;
+    }
+    let held = match e.player.get_inventory().get_item_in_hand(e.hand) {
+        Some(s) => c::game::kind_of(&s).await,
+        None => return false,
+    };
+    let no = defs::lights(&held, &e.block, e.player.as_entity().is_sneaking());
     if no {
         with(|st| deny(st, &e.player, "fire-spread"));
     }
