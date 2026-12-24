@@ -11,7 +11,7 @@ o mundo, converte-se e envia-se o resultado.
   máquina da conversão (o formato do mundo não depende do sistema);
 - um clone do Pumpkin com o commit do 26.3 (tabelas de IDs para o comparador);
 - Python 3.14+ (ou o comando `zstd`);
-- cerca de **12 GB livres** para um mundo de 2 GB (veja os números abaixo).
+- espaço livre de 5x o mundo (11 GB para 2 GB). O script confere antes de começar.
 
 ## Passos
 
@@ -26,28 +26,50 @@ o mundo, converte-se e envia-se o resultado.
    O script roda, numa cópia:
 
        pumpkin-263 --convert-world anvil      # pump v1 -> anvil
+       python3 tools/preparar_luz.py world    # ver "Luz" abaixo
        pumpkin-264 --force-upgrade            # datafix; ao subir, anvil -> pump v4; "stop"
        python3 tools/comparar_mundo.py ORIGEM pasta-nova/world --fonte263 Pumpkin
 
-3. Ler `pasta-nova/3-comparacao.txt`. Ele sempre lista o que o servidor novo muda
-   por ter ligado: `level.dat` (`LastPlayed`, `Version`), o relógio, o `tick` das
-   raids, o `spawn_delay` do vendedor ambulante e dois arquivos novos
-   (`maps/last_id.dat` e `ender_dragon_fight.dat`). Qualquer outra linha em
-   INESPERADAS: não envie o mundo.
-4. Com o servidor parado, **apagar** (ou renomear) o `world/` do painel e enviar o
+   Ele só sai com 0 se a comparação não achou nada inesperado, e então grava
+   `pasta-nova/manifesto.sha256`. Com qualquer outra saída, não envie o mundo.
+3. Ler `pasta-nova/3-comparacao.txt`: cada diferença esperada vem com o motivo
+   (datafix, ou o que o servidor muda só por ter ligado e desligado).
+4. Procurar nos arquivos de jogador itens com componentes que a master renomeou ou
+   mudou de formato: a master **não aplica datafix a `players/data`**.
+
+       python3 -c 'import gzip,sys; [print(p) for p in sys.argv[1:] if any(k in gzip.open(p).read() for k in (b"minecraft:equippable", b"minecraft:consumable"))]' pasta-nova/world/players/data/*.dat
+
+   Não deve listar nada. Se listar, parar e olhar o item antes de enviar.
+5. Com o servidor parado, **apagar** (ou renomear) o `world/` do painel e enviar o
    novo inteiro. Não copiar por cima: não pode sobrar arquivo antigo. Trocar o
    binário na mesma parada. Não enviar o `pumpkin.toml` da conversão.
-5. Ligar, ler o log, entrar no Overworld, no Nether e no End.
+6. **Antes de ligar**, conferir o que chegou: baixar o `world/` enviado (ou conferir
+   no próprio servidor) e rodar, de dentro dele,
+
+       shasum -a 256 -c /caminho/pasta-nova/manifesto.sha256    # ou sha256sum -c
+
+   Tudo `OK`. Um arquivo cortado no envio não pode chegar ao servidor ligado: um
+   chunk ilegível por erro que não seja de versão é **gerado de novo por cima**
+   pela master (`chunk_system/worker_logic.rs`), sem parar.
+7. Ligar, ler o log, entrar no Overworld, no Nether e no End.
 
 Voltar atrás: binário 26.3 e o `world/` guardado no passo 1 (o 26.3 não lê pump v4).
+
+## Luz
+
+Chunk ainda não iluminado (`isLightOn` falso) pode não ter array de SkyLight em
+seções com bloco; o 26.3 as lia como escuras. A master trata toda seção sem array
+acima da última com array como céu aberto, e a luz 15 dentro da pedra continuava
+depois de o chunk ser carregado. `preparar_luz.py` grava zeros nessas seções antes
+da conversão, até a mais alta com bloco; acima, onde só há ar, o céu fica aberto.
 
 ## Cuidados
 
 - Nunca rodar `--convert-world` no mundo original: o conversor apaga cada região de
   origem depois de gravar o destino.
 - O conversor do 26.3 só avisa (`has an invalid entry`) e pula uma entrada de
-  índice inválida num `.pump`, e depois apaga o arquivo. O comparador para nesse
-  caso (lê o original).
+  índice inválida num `.pump`, e depois apaga o arquivo. O script para nesse aviso,
+  e o comparador também acusa (lê o original).
 - Sem `--force-upgrade` (só `--convert-world pump`), um chunk de terreno que a
   master não consegue ler é copiado cru, sem erro, e as entidades ficam na
   DataVersion antiga. Por isso o roteiro usa `--force-upgrade`, que aborta.
@@ -64,5 +86,6 @@ Voltar atrás: binário 26.3 e o `world/` guardado no passo 1 (o 26.3 não lê p
 | 26.3 para anvil | 34 s, 610 MB de RAM |
 | 26.4.1 (`--force-upgrade` e volta para pump) | cerca de 75 s, 1,2 GB de RAM |
 | comparação do mundo inteiro | 3 min, 5 processos |
+| o script inteiro, com a máquina ocupada por outras tarefas | 9 min 24 s, 1,1 GB no maior processo |
 
 No servidor com pouco disco não cabe (10 GB além do backup): converter fora.
