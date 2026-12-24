@@ -633,7 +633,12 @@ async fn run_money(sender: &CommandSender, server: &Server, w: &[String]) -> Opt
                     let pago = c::game::money::deposit(&name, v).await.is_some();
                     // ponytail: if the state is busy here the bank keeps the withdrawal in memory; never seen, the guest has one thread
                     let _ = with(|st| {
-                        let Some(cl) = st.book.clans.iter_mut().find(|cl| cl.tag == tag) else { return };
+                        let Some(cl) = st.book.clans.iter_mut().find(|cl| cl.tag == tag) else {
+                            if !pago {
+                                c::log_info(&format!("clans: {v} pilas do caixa de [{tag}] nao chegaram a {name}, e o clan foi desfeito"));
+                            }
+                            return;
+                        };
                         if !pago {
                             cl.caixa += v;
                             return;
