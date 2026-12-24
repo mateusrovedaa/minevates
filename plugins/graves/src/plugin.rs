@@ -7,7 +7,7 @@
 //! inventory slots at a death and keeps armor on the player; with `take-armor` the grave takes
 //! armor and the off hand too, as the game itself does.
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use mcsv_common as c;
@@ -71,6 +71,8 @@ const JANELA_LONGE: f64 = 6.0;
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// A tick still suspended at an await: the next one waits for it.
 static TICKING: AtomicBool = AtomicBool::new(false);
+/// Whose grave window is being opened right now (see `OnClose`).
+static OPENING: Mutex<Option<String>> = Mutex::new(None);
 
 fn try_lock() -> Option<std::sync::MutexGuard<'static, Option<State>>> {
     match STATE.try_lock() {
@@ -368,15 +370,16 @@ async fn abrir_janela(p: &Player, g: &Grave, th: bool) {
         c::action_bar(p, &msg(th, "&cมีคนกำลังเปิดหลุมศพนี้อยู่", "&cAlguem esta mexendo neste tumulo agora, espere"));
         return;
     }
+    let _opening = c::Opening::mark(&OPENING, k.clone());
     p.open_gui(gui).await;
 }
 
-/// What the window holds now, slot by slot.
-async fn ler(inv: &Inventory) -> Vec<Option<(String, u8)>> {
+/// What these window stacks are, slot by slot.
+async fn ler(stacks: Vec<Option<ItemStack>>) -> Vec<Option<(String, u8)>> {
     let mut out = Vec::with_capacity(JANELA as usize);
-    for i in 0..JANELA {
+    for stack in stacks {
         let mut v = None;
-        if let Some(s) = inv.get_item(i)
+        if let Some(s) = stack
             && !c::game::is_empty_stack(&s).await
             && let Some(t) = c::item_text(&s, MAX_ITEM).await
         {
@@ -387,39 +390,61 @@ async fn ler(inv: &Inventory) -> Vec<Option<(String, u8)>> {
     out
 }
 
+/// The grave becomes what `agora` says is left of its window. False when it is gone or empty.
+fn aplicar(st: &mut State, j: &mut Janela, agora: Vec<Option<(String, u8)>>) -> bool {
+    let Some(at) = st.yard.graves.iter().position(|g| g.id == j.grave) else { return false };
+    if agora == j.visto {
+        return true;
+    }
+    let g = &mut st.yard.graves[at];
+    // ponytail: a grave holds at most 41 items (36 + armor + off hand), all in the 45-slot window;
+    // more would need pages
+    g.items = defs::depois_da_janela(&j.slots, &agora);
+    j.visto = agora;
+    let vazio = g.items.is_empty();
+    let id = g.id;
+    if vazio {
+        st.yard.graves.remove(at);
+        hide(st, id);
+    }
+    save(st);
+    !vazio
+}
+
 /// Bring the grave in line with its window. False when the grave is gone or empty now.
 async fn sincronizar(k: &str) -> bool {
     let Some(Some(inv)) = with(|st| st.janelas.get(k).map(|j| j.inv.clone())) else { return false };
-    let agora = ler(&inv).await;
+    // One read of the whole window: an item moved meanwhile is not counted twice or missed
+    let agora = ler(inv.get_all_items()).await;
     with(|st| {
-        let Some(j) = st.janelas.get_mut(k) else { return false };
-        let Some(at) = st.yard.graves.iter().position(|g| g.id == j.grave) else { return false };
-        if agora == j.visto {
-            return true;
-        }
-        let g = &mut st.yard.graves[at];
-        // ponytail: a grave holds at most 41 items (36 + armor + off hand), all in the 45-slot window;
-        // more would need pages
-        g.items = defs::depois_da_janela(&j.slots, &agora);
-        j.visto = agora;
-        let vazio = g.items.is_empty();
-        let id = g.id;
-        if vazio {
-            st.yard.graves.remove(at);
-            hide(st, id);
-        }
-        save(st);
-        !vazio
+        let Some(mut j) = st.janelas.remove(k) else { return false };
+        let vivo = aplicar(st, &mut j, agora);
+        st.janelas.insert(k.to_owned(), j);
+        vivo
     })
     .unwrap_or(false)
 }
 
-/// End a window: last changes reach the grave and nothing is left in it to take.
+/// End a window: what is left in it goes back to the grave and nothing is left in it to take.
 async fn fechar(k: &str) {
-    sincronizar(k).await;
-    if let Some(Some(j)) = with(|st| st.janelas.remove(k)) {
-        j.inv.clear().await;
+    // `abrindo` while the items come out, so that nobody opens the grave as it was before
+    let Some(Some(mut j)) = with(|st| {
+        let j = st.janelas.remove(k)?;
+        st.abrindo.insert(j.grave);
+        Some(j)
+    }) else {
+        return;
+    };
+    // Slot by slot, each taken out in one host call: it is either still here or the player's
+    let mut stacks = Vec::with_capacity(JANELA as usize);
+    for i in 0..JANELA {
+        stacks.push(j.inv.remove_item(i).await);
     }
+    let agora = ler(stacks).await;
+    with(|st| {
+        aplicar(st, &mut j, agora);
+        st.abrindo.remove(&j.grave);
+    });
 }
 
 /// Every few ticks: windows follow their graves; one whose player left, walked away or whose
@@ -450,11 +475,8 @@ async fn olhar_janelas(server: &Server) {
 }
 
 async fn on_tick(server: Server) {
-    if TICKING.swap(true, Ordering::Relaxed) {
-        return;
-    }
+    let Some(_ticking) = c::Up::take(&TICKING) else { return };
     tick(&server).await;
-    TICKING.store(false, Ordering::Relaxed);
 }
 
 async fn tick(server: &Server) {
@@ -555,7 +577,7 @@ impl EventHandler<InventoryCloseEvent> for OnClose {
     async fn handle(&self, _server: Server, ev: EventRef<'_, InventoryCloseEvent>) {
         let Ok(e) = ev.get() else { return };
         let k = c::game::key(&e.player);
-        if with(|st| st.janelas.contains_key(&k)) == Some(true) {
+        if !c::Opening::is(&OPENING, &k) && with(|st| st.janelas.contains_key(&k)) == Some(true) {
             fechar(&k).await;
         }
     }
