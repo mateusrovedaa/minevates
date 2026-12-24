@@ -1,6 +1,7 @@
 #!/bin/bash
 # Beacon (patch 0033, issue #44): a tela abre com os niveis da piramide, o efeito escolhido pega
-# e custa 1 barra, e a barra que ficou na tela volta para o inventario ao fechar.
+# e custa 1 barra, e a barra que ficou na tela nao se perde ao fechar: como no jogo oficial (26.4) ela
+# e jogada no chao, de onde o jogador pode pegar de volta.
 source "$(dirname "$0")/lib.sh"
 servidor
 # Janela do beacon: 0 e o pagamento, 28 e o primeiro lugar da barra de itens. Velocidade e o efeito 0.
@@ -21,6 +22,16 @@ janelas() { [ "$(grep -c '^WINDOW ' "$W/Zed.log")" -ge 2 ]; }
 for _ in $(seq 20); do janelas && break; sleep 1; done
 confere "a tela abre de novo" janelas
 sleep 8
-confere "fechar sem escolher devolve a barra" tem "clear Zed minecraft:iron_ingot 0" " 4 "
+# barras no inventario mais as soltas no chao: nem perdida (3) nem duplicada (5)
+barras() {
+  local inv chao
+  inv=$(q "clear Zed minecraft:iron_ingot 0" | grep -oE 'Found [0-9]+' | grep -oE '[0-9]+')
+  chao=$(q "execute as @e[type=minecraft:item] run data get entity @s Item" | grep 'minecraft:iron_ingot' |
+    grep -oE 'count: [0-9]+' | awk '{s += $2} END {print s + 0}')
+  echo "  barras: ${inv:-0} no inventario, $chao no chao"
+  [ $((${inv:-0} + chao)) -eq 4 ]
+}
+barras   # a chamada solta mostra a conta; confere cala a saida
+confere "fechar sem escolher nao perde nem duplica a barra" barras
 confere "o jogador nao foi desconectado" nao grep -q "^KICK" "$W/Zed.log"
 fim
