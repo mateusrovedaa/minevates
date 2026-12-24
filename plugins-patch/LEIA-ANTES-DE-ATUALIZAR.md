@@ -284,7 +284,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
   sha256 `35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a`
 - `perms-0.10.1-minevates.wasm`
   sha256 `11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac`
-- `market-0.10.1-minevates.wasm` — SHA-256 `19806f1f56e6915d83348c6f133ef24e9b66aa89bf8d25417c1d4f0a02ac5908`
+- `market-0.10.1-minevates.wasm` — SHA-256 `ae089ca25e1cae072cac2da790cd7f96f171b8a4423dde2699524436707bad87`
 - `regions-0.10.1-minevates.wasm`
   sha256 `baeef8120f8d9aa969565dd49adbe075689a6105f0bdac52f261cc95ea41ab99`
 - `rewards-0.10.1-minevates.wasm`
