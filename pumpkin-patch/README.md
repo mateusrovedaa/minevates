@@ -332,6 +332,23 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0087 (issue #165; o 0086 está reservado para o PR #164) a farm de raid funciona. O 0081 ainda
+deixava a onda sem lugar numa farm feita para o jogo oficial: a barra enchia, esvaziava e ficava
+lá, sem nenhum mob. Quatro diferenças no `Raid`, todas como no jogo oficial: os pés ficam um bloco
+acima do topo da coluna (o heightmap dá o bloco do topo, e o 0081 punha os pés dentro dele, então
+só valia chão com grama baixa, neve ou tapete em cima, nunca pedra lisa); X e Z da coluna sorteada
+são arredondados para baixo (`floor`; o `as i32` arredondava para o zero e, no fim da contagem,
+perdia o passo aleatório de 0 a 2 blocos: com a contagem em 0 o oficial alcança 180 colunas e o
+Pumpkin alcançava 56); com mais de 7 s de contagem, coluna dentro da vila (`is_village`) é
+recusada; e, na 6ª busca sem lugar no mesmo tick, a raid acaba e a barra some (o 0081 esperava o
+tick seguinte até o limite de 40 min). O centro da raid passa a ser a média dos pontos de
+interesse ocupados da vila (camas, bancadas, sinos) a até 64 blocos de onde o omen virou raid; a
+posição do jogador só vale sem nenhum (antes era sempre a do jogador, e o bloco da farm ficava
+fora do lugar). Testes de unidade em `raid.rs` (arredondamento, média, contagem das buscas) e
+teste com bots `tests/bots/raid-farm.sh`: plataforma de pedra lisa cercada de água, um único bloco
+numa coluna que só o `floor` alcança, nenhum lugar válido (a barra some) e jogador longe da
+bancada (o centro é o da vila); sem o 0087, os quatro falham.
+
 0085 (issue #95) DAB (dynamic activation of brain, a ideia do Pufferfish), desligado por padrão
 (`[world.dab]` no `pumpkin.toml`, `enabled = false`). Ligado, o mob longe de todos os jogadores
 escolhe objetivos (os dois `GoalSelector`) e roda o cérebro (`tick_brain`: sensores e

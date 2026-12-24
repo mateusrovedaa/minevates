@@ -1,0 +1,265 @@
+From d403aac790328ced207a960cd878793f31086150 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Thu, 24 Dec 2026 09:37:10 -0300
+Subject: [PATCH] minevates: a raid wave finds the spot of a raid farm, as
+ vanilla (#165)
+
+The 0081 still left the wave of a vanilla raid farm without a place: the
+bar filled, emptied and stayed. As vanilla: the feet go one above the
+heightmap's top block, the column's X and Z are floored, a column inside
+the village is refused with more than 7 s to go, the sixth search without
+a place in the same tick stops the raid (its bar goes away), and the raid
+is centred on the mean of the occupied village POIs within 64 blocks.
+---
+ crates/pumpkin-core/src/world/raid.rs | 183 +++++++++++++++++++++++---
+ 1 file changed, 162 insertions(+), 21 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/world/raid.rs b/crates/pumpkin-core/src/world/raid.rs
+index 2a0b9a98c..4ff450a4e 100644
+--- a/crates/pumpkin-core/src/world/raid.rs
++++ b/crates/pumpkin-core/src/world/raid.rs
+@@ -9,11 +9,13 @@ use pumpkin_data::entity::EntityType;
+ use pumpkin_data::environment_attribute::EnvironmentAttribute;
+ use pumpkin_data::potion::Effect;
+ use pumpkin_data::sound::Sound;
++use pumpkin_data::tag::{PointOfInterestType, Taggable};
+ use pumpkin_util::difficulty::Difficulty;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::math::vector3::Vector3;
+ use pumpkin_util::text::TextComponent;
+ use pumpkin_world::chunk::ChunkHeightmapType;
++use pumpkin_world::poi::Occupancy;
+ use pumpkin_world::world_info::data_files::{RaidSaveEntry, RaidsData};
+ 
+ use crate::entity::EntityBase;
+@@ -563,6 +565,10 @@ impl Raid {
+     // could spawn on (not in water, not in the air, not inside blocks), in a loaded chunk; a bad
+     // column is skipped. It used the village centre's height for every column and took the first.
+     // The returned position is the block under the feet: `spawn_group` adds 1.
++    // MINEVATES PATCH (0087, #165): as vanilla, the feet go one above the top block (the heightmap
++    // gives the top block itself, so the feet were inside smooth solid ground), X and Z are
++    // floored (`as i32` rounded towards zero and lost the 0..2 random step near the end of the
++    // countdown), and with more than 7 s to go a column inside the village is refused.
+     pub fn find_random_spawn_pos(&self, world: &Arc<World>, max_tries: usize) -> Option<BlockPos> {
+         let seconds_remaining = self.raid_cooldown_ticks / 20;
+         let how_far = 0.22 * (seconds_remaining as f32) - 0.24;
+@@ -571,28 +577,52 @@ impl Raid {
+         for i in 0..max_tries {
+             let angle = start_angle + std::f32::consts::PI * (i as f32) / 8.0;
+             let spawn_x = self.center.0.x
+-                + ((angle.cos() * 32.0 * how_far) as i32)
+-                + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
++                + spawn_offset(angle.cos(), how_far, rand::random::<i32>().rem_euclid(3));
+             let spawn_z = self.center.0.z
+-                + ((angle.sin() * 32.0 * how_far) as i32)
+-                + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
++                + spawn_offset(angle.sin(), how_far, rand::random::<i32>().rem_euclid(3));
+             if !world.is_loaded(&BlockPos::new(spawn_x, self.center.0.y, spawn_z)) {
+                 continue;
+             }
+             let spawn_y =
+-                world.get_heightmap_height(ChunkHeightmapType::WorldSurface, spawn_x, spawn_z);
++                world.get_heightmap_height(ChunkHeightmapType::WorldSurface, spawn_x, spawn_z) + 1;
+             let feet = BlockPos::new(spawn_x, spawn_y, spawn_z);
++            if (spawn_y - self.center.0.y).abs() > 96
++                || (seconds_remaining > 7 && world.is_village(&feet))
++            {
++                continue;
++            }
+             let on_ground = is_spawn_position_ok(world, &feet, &EntityType::PILLAGER)
+                 || (world.get_block(&feet.down()) == &Block::SNOW
+                     && world.get_block_state(&feet).is_air());
+-
+-            if (spawn_y - self.center.0.y).abs() <= 96 && on_ground {
++            if on_ground {
+                 return Some(feet.down());
+             }
+         }
+         None
+     }
+ 
++    /// Spawns the waves that are due. `find` gives where a wave stands; like vanilla, the sixth
++    /// search without a place in the same tick gives up. Returns false when the raid must stop.
++    // MINEVATES PATCH (0087, #165): the 0081 waited for the next tick forever (the bar stayed).
++    fn spawn_due_groups(
++        &mut self,
++        mut find: impl FnMut(&Self) -> Option<BlockPos>,
++        mut spawn: impl FnMut(&mut Self, BlockPos),
++    ) -> bool {
++        let mut failed_searches = 0;
++        while self.should_spawn_group() {
++            if let Some(pos) = find(self) {
++                spawn(self, pos);
++            } else {
++                failed_searches += 1;
++                if failed_searches > 5 {
++                    return false;
++                }
++            }
++        }
++        true
++    }
++
+     pub fn play_sound(&self, world: &World, pos: BlockPos) {
+         let sound_pos = pos.to_centered_f64();
+         world.play_sound_fine(
+@@ -820,19 +850,23 @@ impl Raid {
+                 self.update_bossbar(world);
+             }
+ 
+-            while self.should_spawn_group() {
+-                // MINEVATES PATCH: no valid ground nearby: the wave waits and the next tick tries
+-                // again (it fell back to the village centre, which may be in the water too).
+-                let Some(spawn_pos) = self
+-                    .wave_spawn_pos
+-                    .or_else(|| self.find_random_spawn_pos(world, 20))
+-                else {
+-                    break;
+-                };
+-
+-                self.started = true;
+-                self.spawn_group(world, spawn_pos);
+-                self.play_sound(world, spawn_pos);
++            // MINEVATES PATCH: no valid ground nearby: it fell back to the village centre, which
++            // may be in the water too. (0087, #165) After 5 searches without a place the raid
++            // stops and its bar goes away, as vanilla.
++            let spawned = self.spawn_due_groups(
++                |raid| {
++                    raid.wave_spawn_pos
++                        .or_else(|| raid.find_random_spawn_pos(world, 20))
++                },
++                |raid, spawn_pos| {
++                    raid.started = true;
++                    raid.spawn_group(world, spawn_pos);
++                    raid.play_sound(world, spawn_pos);
++                },
++            );
++            if !spawned {
++                self.stop(world);
++                return;
+             }
+ 
+             let raiders_alive = self.get_total_raiders_alive();
+@@ -987,7 +1021,23 @@ impl Raids {
+         {
+             return None;
+         }
+-        let raid_center_pos = raid_position;
++        // MINEVATES PATCH (0087, #165): like vanilla, the raid is centred on the mean of the
++        // occupied village POIs (beds, job sites, bells) within 64 blocks; the given position
++        // (the player's) only without any. A farm built for that centre had its spawn spot moved.
++        let occupied: Vec<BlockPos> = world
++            .portal_poi
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .get_records_in_range(
++                &|poi_type| poi_type.has_tag(&PointOfInterestType::MINECRAFT_VILLAGE),
++                raid_position,
++                64,
++                Occupancy::IsOccupied,
++            )
++            .iter()
++            .map(|record| record.pos)
++            .collect();
++        let raid_center_pos = mean_pos(&occupied).unwrap_or(raid_position);
+ 
+         let existing_id = self.raid_map.iter().find_map(|(&id, r)| {
+             let dist = r
+@@ -1037,3 +1087,94 @@ impl Raids {
+         }
+     }
+ }
++
++// MINEVATES PATCH (0087, #165): vanilla `Mth.floor` on both terms of a wave column's offset.
++fn spawn_offset(trig: f32, how_far: f32, roll: i32) -> i32 {
++    (trig * 32.0 * how_far).floor() as i32 + roll * how_far.floor() as i32
++}
++
++// MINEVATES PATCH (0087, #165): vanilla `BlockPos.containing` of the mean; `None` without points.
++fn mean_pos(points: &[BlockPos]) -> Option<BlockPos> {
++    if points.is_empty() {
++        return None;
++    }
++    let n = points.len() as f64;
++    let sum = points.iter().fold(Vector3::new(0.0, 0.0, 0.0), |sum, p| {
++        sum + Vector3::new(f64::from(p.0.x), f64::from(p.0.y), f64::from(p.0.z))
++    });
++    Some(BlockPos::floored(sum.x / n, sum.y / n, sum.z / n))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn spawn_offset_floors_like_vanilla() {
++        // end of the countdown: how_far is -0.24, so -7.68 floors to -8 (not -7) and the random
++        // step of 0..2 blocks moves -1 per unit (it was multiplied by 0)
++        assert_eq!(spawn_offset(1.0, -0.24, 0), -8);
++        assert_eq!(spawn_offset(1.0, -0.24, 2), -10);
++        assert_eq!(spawn_offset(-1.0, -0.24, 1), 6);
++        // 1 s left: how_far -0.02 reaches -3..0, not only the centre column
++        assert_eq!(spawn_offset(0.5, -0.02, 2), -3);
++        assert_eq!(spawn_offset(-0.5, -0.02, 0), 0);
++        assert_eq!(spawn_offset(1.0, 1.08, 2), 34 + 2);
++    }
++
++    #[test]
++    fn mean_pos_floors_the_mean() {
++        assert_eq!(mean_pos(&[]), None);
++        let points = [BlockPos::new(-1, 64, 3), BlockPos::new(0, 65, 4)];
++        assert_eq!(mean_pos(&points), Some(BlockPos::new(-1, 64, 3)));
++        let points = [
++            BlockPos::new(10, 70, -10),
++            BlockPos::new(20, 70, -20),
++            BlockPos::new(30, 73, -30),
++        ];
++        assert_eq!(mean_pos(&points), Some(BlockPos::new(20, 71, -20)));
++    }
++
++    fn raid_due() -> Raid {
++        let mut raid = Raid::new(1, BlockPos::new(0, 64, 0), Difficulty::Normal);
++        raid.raid_cooldown_ticks = 0;
++        raid
++    }
++
++    #[test]
++    fn sixth_search_without_a_place_stops_the_raid() {
++        let mut raid = raid_due();
++        let mut searches = 0;
++        let spawned = raid.spawn_due_groups(
++            |_| {
++                searches += 1;
++                None
++            },
++            |_, _| unreachable!(),
++        );
++        assert!(!spawned);
++        assert_eq!(searches, 6);
++    }
++
++    #[test]
++    fn a_place_found_within_five_failed_searches_spawns_the_wave() {
++        let mut raid = raid_due();
++        let mut searches = 0;
++        let mut spawned_at = None;
++        let spawned = raid.spawn_due_groups(
++            |_| {
++                searches += 1;
++                (searches == 6).then(|| BlockPos::new(1, 64, 1))
++            },
++            |raid, pos| {
++                spawned_at = Some(pos);
++                raid.group_raider_map
++                    .entry(1)
++                    .or_default()
++                    .insert(Uuid::new_v4());
++            },
++        );
++        assert!(spawned);
++        assert_eq!(spawned_at, Some(BlockPos::new(1, 64, 1)));
++    }
++}
+-- 
+2.55.0
+
