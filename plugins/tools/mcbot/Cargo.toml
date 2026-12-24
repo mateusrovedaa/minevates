@@ -8,5 +8,5 @@ description = "Headless Java test client for the Pumpkin release we build agains
 
 [dependencies]
 # Packet ids come from the same Pumpkin tag, so the bot follows protocol changes.
-pumpkin-data = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.2.2+26.3-26.60" }
+pumpkin-data = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "c61deff10fb213c108d61c22c55c8946ec143215" }
 flate2 = "1"

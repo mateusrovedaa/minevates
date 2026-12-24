@@ -47,9 +47,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::{clientbound as cb, serverbound as sb};
 
-const PROTOCOL: i32 = 777; // 26.3, matches the pinned Pumpkin tag
+const PROTOCOL: i32 = 779; // 26.4.1, matches the pinned Pumpkin rev
 
 // ---- wire -----------------------------------------------------------------
 
@@ -389,14 +390,16 @@ fn main() {
     b.extend_from_slice(&[0u8; 16]);
     conn.send(sb::login::HELLO.0, &b).expect("login start");
 
-    // Login
+    // Login. Since 26.4 the compression announced here only starts after our acknowledgement.
+    let mut threshold = None;
     loop {
         let (id, body) = conn.recv().expect("login read");
         let mut r = Rd(&body);
-        if id == cb::login::LOGIN_COMPRESSION.0 {
-            conn.threshold = r.varint().map(|t| t.max(0) as usize);
+        if id == cb::login::SETUP_COMPRESSION.0 {
+            threshold = r.varint().map(|t| t.max(0) as usize);
         } else if id == cb::login::LOGIN_FINISHED.0 {
             conn.send(sb::login::LOGIN_ACKNOWLEDGED.0, &[]).expect("login ack");
+            conn.threshold = threshold;
             println!("LOGIN ok");
             break;
         } else if id == cb::login::LOGIN_DISCONNECT.0 {
@@ -538,8 +541,8 @@ fn main() {
                 } else if id == cb::play::SET_ENTITY_DATA.0 {
                     let eid = r.varint().unwrap_or(-1);
                     let data = entity_data(&mut r);
-                    // A fishing bobber (type 160) whose "biting" flag (index 9) turned on: the `fish` step reels in
-                    if kinds.get(&eid) == Some(&160) && data.split(' ').any(|d| d == "9:true") {
+                    // A fishing bobber whose "biting" flag (index 9) turned on: the `fish` step reels in
+                    if kinds.get(&eid) == Some(&i32::from(EntityType::FISHING_BOBBER.id)) && data.split(' ').any(|d| d == "9:true") {
                         bite.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                     if meta {
@@ -1027,7 +1030,8 @@ fn main() {
                 // dialog <id>: press a dialog button whose action is a custom click with that id
                 let mut b = Vec::new();
                 put_str(&mut b, rest.trim());
-                b.push(0); // no payload
+                put_varint(&mut b, 1); // payload length
+                b.push(0); // an End tag: no payload
                 let _ = conn.lock().unwrap().send(sb::play::CUSTOM_CLICK_ACTION.0, &b);
                 println!("DIALOGCLICK {}", rest.trim());
             }
