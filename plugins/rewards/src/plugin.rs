@@ -5,7 +5,7 @@
 //! minute. `players.json` keeps rows and time played.
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use mcsv_common as c;
 use pumpkin_plugin_api::command::{ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType};
@@ -45,6 +45,8 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// A tick still suspended at an await: the next one waits for it.
 static TICKING: AtomicBool = AtomicBool::new(false);
+/// Whose window is being opened right now (see `OnClose`).
+static OPENING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn try_lock() -> Option<std::sync::MutexGuard<'static, Option<State>>> {
     match STATE.try_lock() {
@@ -209,9 +211,10 @@ async fn open(p: &Player) {
         }
         inv.set_item(i as u32, Some(stack)).await;
     }
+    let me = c::game::key(p);
+    with(|st| st.wins.insert(me.clone()));
+    let _opening = c::Opening::mark(&OPENING, me);
     p.open_gui(gui).await;
-    // After the open: it closes the window that was there, and that close forgets the player
-    with(|st| st.wins.insert(c::game::key(p)));
 }
 
 async fn count_minute(server: &Server) {
@@ -246,11 +249,8 @@ async fn count_minute(server: &Server) {
 }
 
 async fn on_tick(server: Server) {
-    if TICKING.swap(true, Ordering::Relaxed) {
-        return;
-    }
+    let Some(_ticking) = c::Up::take(&TICKING) else { return };
     tick(&server).await;
-    TICKING.store(false, Ordering::Relaxed);
 }
 
 async fn tick(server: &Server) {
@@ -318,7 +318,11 @@ struct OnClose;
 impl EventHandler<InventoryCloseEvent> for OnClose {
     async fn handle(&self, _server: Server, ev: EventRef<'_, InventoryCloseEvent>) {
         let Ok(e) = ev.get() else { return };
-        with(|st| st.wins.remove(&c::game::key(&e.player)));
+        let k = c::game::key(&e.player);
+        // Opening: this is the server closing the window that was there before
+        if !c::Opening::is(&OPENING, &k) {
+            with(|st| st.wins.remove(&k));
+        }
     }
 }
 
@@ -445,7 +449,7 @@ impl Plugin for Rewards {
         let cmd = Command::new(&["daily".to_owned(), NS.to_owned()], "Rewards").execute(Cmd).then(CommandNode::argument("args", &ArgumentType::String(StringType::Greedy)).execute(Cmd));
         context.register_command(cmd, format!("{NS}:use")).await;
         context.register_event_handler(OnClick, EventPriority::Normal, true);
-        context.register_event_handler(OnClose, EventPriority::Normal, false);
+        context.register_event_handler(OnClose, EventPriority::Normal, true);
         context.register_event_handler(OnJoin, EventPriority::Normal, false);
         schedule_repeating_task(1, 1, on_tick);
         c::mark_running(VERSION);
