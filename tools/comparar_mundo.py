@@ -39,15 +39,30 @@ STATUS = ["empty", "structure_starts", "structure_references", "biomes", "terrai
           "initialize_light", "light", "spawn", "full", "noise_biomes"]
 FLUIDOS_RENOMEADOS = {"minecraft:flowing_water": "minecraft:water", "minecraft:flowing_lava": "minecraft:lava"}
 
-# (regex sobre a categoria, motivo no código do Pumpkin). Só o que o datafix faz de propósito.
+# (regex sobre a categoria inteira, motivo). Ancoradas: o que não casar exatamente é inesperado.
+ARQUIVOS_DV = r"(level\.dat(_old)?|data/minecraft/\w+\.dat|dimensions/minecraft/\w+/data/minecraft/\w+\.dat)"
 ESPERADAS = [
-    (r"\bDataVersion\b", "datafix atualiza a DataVersion"),
-    (r"^chunk \| Heightmaps\.", "datafix v5138 apaga os heightmaps; o servidor recalcula"),
-    (r"^chunk \| extra\.blending_data \| sumiu", "datafix v5122"),
-    (r"^chunk \| extra\.retrogen \| novo", "datafix v5116"),
+    # datafix
+    (r"^(chunk|entidades) \| DataVersion \| valor mudou$", "datafix atualiza a DataVersion"),
+    (rf"^{ARQUIVOS_DV} \| ([Dd]ata\.)?DataVersion \| valor mudou$", "datafix atualiza a DataVersion"),
+    (r"^chunk \| Heightmaps\.\w+ \| sumiu$", "datafix v5138 apaga os heightmaps; o servidor recalcula"),
+    (r"^chunk \| extra\.retrogen \| novo$", "datafix v5116"),
     (r"^chunk \| status \| biomes -> noise_biomes$", "datafix v5116 renomeia o status"),
-    (r"^tick \| fluid_ticks \| flowing e parado", "datafix v5123: dois agendamentos do mesmo fluido no mesmo bloco"),
-    (r"^luz \| SkyLight sem array acima", "restore_open_sky (chunk/format/mod.rs), como o vanilla lê"),
+    (r"^tick \| fluid_ticks \| flowing e parado no mesmo bloco viraram um$",
+     "datafix v5123: dois agendamentos do mesmo fluido no mesmo bloco"),
+    (r"^luz \| SkyLight sem array, só ar na seção e acima, virou céu aberto$",
+     "restore_open_sky (chunk/format/mod.rs), como o vanilla lê"),
+    # o que o servidor muda só por ter ligado e desligado
+    (r"^level\.dat(_old)? \| Data\.LastPlayed \| valor mudou$", "o servidor ligou"),
+    (r"^level\.dat(_old)? \| Data\.Version\.(Name|Id) \| valor mudou$", "versão do servidor que gravou"),
+    (r"^data/minecraft/world_clocks\.dat \| data\.minecraft:overworld\.total_ticks \| valor mudou$",
+     "o relógio andou"),
+    (r"^dimensions/minecraft/\w+/data/minecraft/raids\.dat \| data\.tick \| valor mudou$", "o tick das raids andou"),
+    (r"^data/minecraft/wandering_trader\.dat \| data\.spawn_delay \| valor mudou$",
+     "o contador do vendedor ambulante andou"),
+    (r"^data/minecraft/maps/last_id\.dat \| arquivo novo$", "a master passa a gravar o último id de mapa"),
+    (r"^dimensions/minecraft/the_end/data/minecraft/ender_dragon_fight\.dat \| arquivo novo$",
+     "a master passa a gravar o estado do dragão (o 26.3 recriava a cada boot)"),
 ]
 
 
@@ -274,7 +289,7 @@ class Leitor:
 
 
 def chunk_pump(buf, tab):
-    """PCHK v1-v4. Cubo = (paleta de nomes, índices ou None se o cubo é de um só)."""
+    """PCHK v1-v4; `tab()` dá as tabelas do 26.3. Cubo = (paleta de nomes, índices ou None se o cubo é de um só)."""
     r = Leitor(buf)
     assert r.bytes(4) == b"PCHK"
     ver, dv, x, z, min_y, status, flags, habitado = r.ler("BiiiiBBQ")
@@ -292,8 +307,7 @@ def chunk_pump(buf, tab):
         t_blocos = [r.texto() for _ in range(r.ler("H"))]
         t_fluidos = [r.texto() for _ in range(r.ler("H"))]
     else:
-        assert tab, "mundo .pump antigo: passe --fonte263"
-        estados, t_blocos, t_fluidos, biomas = tab
+        estados, t_blocos, t_fluidos, biomas = tab()
         for bit, nome in ((2, "WORLD_SURFACE"), (4, "MOTION_BLOCKING"), (8, "MOTION_BLOCKING_NO_LEAVES")):
             if flags & bit:
                 alturas[nome] = (12, r.bytes(37 * 8))
@@ -378,6 +392,7 @@ def desempacotar(dados, bits, n):
     longs = struct.unpack(f">{len(dados) // 8}Q", dados)
     por_long, mascara = 64 // bits, (1 << bits) - 1
     out = [(v >> (bits * i)) & mascara for v in longs for i in range(por_long)]
+    assert len(out) >= n, "array de índices truncado"
     return tuple(out[:n])
 
 
@@ -509,8 +524,10 @@ def comparar_chunk(a, b, onde, rel):
         for i, nome in ((2, "BlockLight"), (3, "SkyLight")):
             if sa[i] != sb[i]:
                 vazio = (None, bytes(2048))
-                if sa[i] is None and sb[i] == b"\xff" * 2048 and nome == "SkyLight":
-                    rel.dif("luz | SkyLight sem array acima do topo virou céu aberto", onde)
+                if sa[i] is None and sb[i] == b"\xff" * 2048 and nome == "SkyLight" and not a["isLightOn"]:
+                    coberto = any(n != "minecraft:air" for s, v in a["secoes"].items() if s >= y for n in v[0][0])
+                    rel.dif("luz | SkyLight virou 15 em seção com bloco nela ou acima" if coberto
+                            else "luz | SkyLight sem array, só ar na seção e acima, virou céu aberto", onde)
                 elif sa[i] not in vazio or sb[i] not in vazio:
                     rel.dif(f"luz | {nome} da seção mudou", onde)
     for chave in ("block_ticks", "fluid_ticks"):
@@ -592,7 +609,7 @@ def area_de(chave):
     return "/".join(pastas) or chave
 
 
-def comparar_arquivo(chave, pa, pb, tab, rel):
+def comparar_arquivo(chave, pa, pb, tab, versao, rel):
     pasta = chave.split("/")[-2] if "/" in chave else ""
     if chave.endswith(".regiao"):
         ra, rb = ler_regiao(pa), ler_regiao(pb)
@@ -607,9 +624,16 @@ def comparar_arquivo(chave, pa, pb, tab, rel):
             rel.visto[f"chunks {area}"] += 1
             if pasta == "region":
                 ca, cb = (chunk_pump(x, tab) if x[:4] == b"PCHK" else chunk_anvil(nbt(x)) for x in (ra[i], rb[i]))
+                if rb[i][:5] != b"PCHK\x04":
+                    rel.dif("chunk | depois não é PCHK v4", onde)
+                if cb["DataVersion"] != versao:
+                    rel.dif("chunk | DataVersion do depois diferente da do level.dat", onde)
                 comparar_chunk(ca, cb, onde, rel)
             elif pasta == "entities":
-                comparar_entidades(nbt(ra[i]), nbt(rb[i]), onde, rel)
+                ea, eb = nbt(ra[i]), nbt(rb[i])
+                if val(eb.get("DataVersion")) != versao:
+                    rel.dif("entidades | DataVersion do depois diferente da do level.dat", onde)
+                comparar_entidades(ea, eb, onde, rel)
             else:
                 rel.visto[f"chunks de {pasta}"] += 1
                 comparar(nbt(ra[i]), nbt(rb[i]), pasta, "", onde, rel)
@@ -631,10 +655,14 @@ def comparar_arquivo(chave, pa, pb, tab, rel):
 
 
 def _um(args):
-    chave, pa, pb, fonte, rev, exemplos = args
+    chave, pa, pb, fonte, rev, exemplos, versao = args
     rel = Relatorio(exemplos)
     try:
-        comparar_arquivo(chave, pa, pb, fonte and tabelas(fonte, rev), rel)
+        def tab():
+            assert fonte, "mundo .pump antigo: passe --fonte263"
+            return tabelas(fonte, rev)
+
+        comparar_arquivo(chave, pa, pb, tab, versao, rel)
     except Exception as e:  # um arquivo ilegível é uma diferença, não o fim do relatório
         rel.dif(f"ERRO ao ler {area_de(chave)} | {type(e).__name__}: {str(e)[:80]}", chave)
     return rel
@@ -642,27 +670,31 @@ def _um(args):
 
 def comparar_mundos(antes, depois, fonte=None, rev=REV_263, exemplos=0, processos=4):
     antes, depois = Path(antes), Path(depois)
+    if antes.samefile(depois):
+        raise SystemExit("antes e depois são o mesmo diretório")
     (a, rep_a), (b, rep_b) = inventario(antes), inventario(depois)
     assert a and b, "mundo vazio ou caminho errado"
     rel = Relatorio(exemplos)
     for lado, rep in (("antes", rep_a), ("depois", rep_b)):
         for chave in rep:
             rel.dif(f"{area_de(chave)} | região em .mca e .pump ao mesmo tempo ({lado})", chave)
-    nivel = depois / "level.dat"
-    if nivel.is_file():
-        versao = val(nbt(gzip.decompress(nivel.read_bytes()))["Data"]["DataVersion"])
-        for chave, p in b.items():
-            if chave.startswith("players/advancements/") and json.loads(p.read_bytes()).get("DataVersion", versao) != versao:
-                rel.dif("players/advancements | DataVersion diferente da do level.dat: o servidor recusa o arquivo", chave)
+    versao = val(nbt(gzip.decompress((depois / "level.dat").read_bytes()))["Data"]["DataVersion"])
+    for chave, p in b.items():
+        if chave.startswith("players/advancements/") and json.loads(p.read_bytes()).get("DataVersion", versao) != versao:
+            rel.dif("players/advancements | DataVersion diferente da do level.dat: o servidor recusa o arquivo", chave)
     for chave in a.keys() ^ b.keys():
-        rotulo = f"{area_de(chave)} | arquivo {Path(chave).suffix} " + ("sumiu" if chave in a else "novo")
+        # nome inteiro, menos quando é de jogador (UUID)
+        onde = f"{area_de(chave)}/<uuid>" if re.search(r"[0-9a-f]{8}-", chave) else chave
+        rotulo = f"{onde} | arquivo " + ("sumiu" if chave in a else "novo")
         if chave in a and chave.endswith(".regiao") and not ler_regiao(a[chave]):
             rotulo += " (região sem chunk)"
         rel.dif(rotulo, chave)
-    trabalhos = [(k, a[k], b[k], fonte, rev, exemplos) for k in sorted(a.keys() & b.keys())]
+    trabalhos = [(k, a[k], b[k], fonte, rev, exemplos, versao) for k in sorted(a.keys() & b.keys())]
     with ProcessPoolExecutor(processos) as pool:
         for r in pool.map(_um, trabalhos, chunksize=1):
             rel.junta(r)
+    if rel.visto["chunks"] and not rel.difs["chunk | DataVersion | valor mudou"]:
+        rel.dif("chunk | nenhum mudou de DataVersion: o depois não foi convertido", str(depois))
     return rel
 
 
