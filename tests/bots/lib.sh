@@ -21,16 +21,18 @@ W=${TMPDIR:-/tmp}/minevates-bots/$NOME-$PORTA   # a porta no nome: dois testes i
 OKS=0; FALHAS=0; SP=
 
 # servidor <plugin>...: pasta limpa, config do repo com ajustes de laboratorio, e liga.
+# Bedrock, telemetria e aviso de versao ficam desligados: servidor de teste nao manda nada para fora.
 servidor() {
   rm -rf "$W" && mkdir -p "$W/plugins/data" && cd "$W" || exit 2
   sed -e "s|^address = \"0.0.0.0:26568\"|address = \"127.0.0.1:$PORTA\"|" \
       -e 's/^encryption = true/encryption = false/' -e 's/^allow_flight = false/allow_flight = true/' \
       -e 's/^spawn_protection = 16/spawn_protection = 0/' "$RAIZ/server/pumpkin.toml" |
-    awk '/^\[networking.bedrock\]/{b=1} /^\[/&&!/bedrock\]/{b=0} b&&/^enabled = true/{$0="enabled = false"} 1' > pumpkin.toml
+    awk '/^\[(networking.bedrock|telemetry|update_checker)\]/{b=1} /^\[/&&!/(bedrock|telemetry|update_checker)\]/{b=0} b&&/^enabled = true/{$0="enabled = false"} 1' > pumpkin.toml
   [ -n "${AJUSTE:-}" ] && sed -i '' -e "$AJUSTE" pumpkin.toml
   [ -n "${CONFIG:-}" ] && CONFIG="$CONFIG" awk '{print} /^\[world\]$/{print ENVIRON["CONFIG"]}' pumpkin.toml > p.tmp && mv p.tmp pumpkin.toml
   for p in "$@"; do
-    local f; f=$(ls "$WASM_DIR"/"$p"-*.wasm "$WASM_DIR"/"$p".wasm "$RAIZ/tests/bots/wasm/$p.wasm" 2>/dev/null | head -1)
+    # nesta ordem (o ls ordenava por caminho e um oficial velho de tests/bots/wasm passava na frente)
+    local f; for f in "$WASM_DIR/$p"-*.wasm "$WASM_DIR/$p.wasm" "$RAIZ/tests/bots/wasm/$p.wasm" ""; do [ -f "$f" ] && break; done
     [ -n "$f" ] || { echo "sem wasm de $p (oficial? tools/painel.py baixar plugins/$p.wasm tests/bots/wasm/$p.wasm)"; exit 2; }
     cp "$f" "plugins/$p.wasm"
     [ -d "$RAIZ/server/plugins/data/$p" ] && cp -R "$RAIZ/server/plugins/data/$p" plugins/data/
