@@ -9,6 +9,8 @@ bot Neve "wait 12; dig 1 120 0 1; wait 12; dig 1 120 0 1; wait 6; quit"
 c "tp Neve 0.5 120 0.5"; c "gamemode survival Neve"; sleep 1
 c "fill -4 119 -4 4 119 4 minecraft:stone"; c "fill -4 120 -4 4 123 4 minecraft:air"; c "clear Neve"
 c "give Neve minecraft:diamond_shovel"
+# vidro nos outros lados do bloco: sem isso as bolas as vezes caiam fora do alcance de pegar
+c "setblock 2 120 0 minecraft:glass"; c "setblock 1 120 -1 minecraft:glass"; c "setblock 1 120 1 minecraft:glass"
 c "setblock 1 120 0 minecraft:snow[layers=3]"
 confere "camada de 3 com pa da 3 bolas" bolas 3
 c "setblock 1 120 0 minecraft:snow_block"
