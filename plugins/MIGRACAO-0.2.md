@@ -22,11 +22,10 @@ a matching implementation was not found in the linker
 
 ```sh
 rustup target add wasm32-wasip3        # once
-cd mv-264/plugins
-cargo build --release --target wasm32-wasip3 -p <crate> \
-  --target-dir /private/tmp/claude-501/s/184655200095/scratchpad/mv-264-target
-# -> mv-264-target/wasm32-wasip3/release/<crate>.wasm
-cargo test -p <crate> --target-dir /private/tmp/claude-501/s/184655200095/scratchpad/mv-264-target   # host tests of the pure logic
+cd plugins
+cargo build --release --target wasm32-wasip3 -p <crate>
+# -> target/wasm32-wasip3/release/<crate>.wasm
+cargo test -p <crate>   # host tests of the pure logic
 ```
 
 Update the `# WASM component plugin: build with ...` comment in the plugin's `Cargo.toml` to `wasm32-wasip3`.
