@@ -45,6 +45,8 @@ ESPERADAS = [
     (r"^chunk \| Heightmaps\.", "datafix v5138 apaga os heightmaps; o servidor recalcula"),
     (r"^chunk \| extra\.blending_data \| sumiu", "datafix v5122"),
     (r"^chunk \| extra\.retrogen \| novo", "datafix v5116"),
+    (r"^chunk \| status \| biomes -> noise_biomes$", "datafix v5116 renomeia o status"),
+    (r"^luz \| SkyLight sem array acima", "restore_open_sky (chunk/format/mod.rs), como o vanilla lê"),
 ]
 
 
@@ -494,7 +496,7 @@ def comparar_chunk(a, b, onde, rel):
     rel.visto["chunks"] += 1
     for k in ("pos", "DataVersion", "status", "InhabitedTime", "isLightOn"):
         if a[k] != b[k]:
-            rel.dif(f"chunk | {k} | {a[k] if k == 'status' else 'valor'} mudou", onde)
+            rel.dif(f"chunk | {k} | " + (f"{a[k]} -> {b[k]}" if k == "status" else "valor mudou"), onde)
     for y in a["secoes"].keys() | b["secoes"].keys():
         sa, sb = a["secoes"].get(y), b["secoes"].get(y)
         if sa is None or sb is None:
@@ -506,7 +508,9 @@ def comparar_chunk(a, b, onde, rel):
         for i, nome in ((2, "BlockLight"), (3, "SkyLight")):
             if sa[i] != sb[i]:
                 vazio = (None, bytes(2048))
-                if sa[i] not in vazio or sb[i] not in vazio:
+                if sa[i] is None and sb[i] == b"\xff" * 2048 and nome == "SkyLight":
+                    rel.dif("luz | SkyLight sem array acima do topo virou céu aberto", onde)
+                elif sa[i] not in vazio or sb[i] not in vazio:
                     rel.dif(f"luz | {nome} da seção mudou", onde)
     for chave in ("block_ticks", "fluid_ticks"):
         antes, depois = (_renomeados(c[chave], chave) for c in (a, b))
