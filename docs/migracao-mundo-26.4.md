@@ -58,7 +58,7 @@ Voltar atrás: binário 26.3 e o `world/` guardado no passo 1 (o 26.3 não lê p
 
 | | |
 |---|---|
-| mundo antes / depois | 2,0 GB / 1,8 GB |
+| mundo antes / depois | 2,1 GB / 1,8 GB |
 | depois do passo anvil | 5,0 GB |
 | pico (dentro do `--force-upgrade`, que dobra as regiões anvil) | 9,9 GB |
 | 26.3 para anvil | 34 s, 610 MB de RAM |
