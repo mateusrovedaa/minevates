@@ -108,8 +108,9 @@ impl Rd<'_> {
     }
 }
 
-/// Collect the visible text of a network-NBT text component (strings of `text`, `translate`, list items).
-fn nbt_text(data: &[u8]) -> String {
+/// Collect the visible text of a network-NBT text component (strings of `text`, `translate`, list items),
+/// consuming it from `r`.
+fn nbt_read(r: &mut Rd) -> String {
     fn walk(r: &mut Rd, tag: u8, key: &str, out: &mut Vec<String>) -> Option<()> {
         match tag {
             1 => drop(r.take(1)?),
@@ -155,13 +156,15 @@ fn nbt_text(data: &[u8]) -> String {
         }
         Some(())
     }
-    let mut r = Rd(data);
     let mut out = Vec::new();
-    if let Some(&t) = r.0.first() {
-        r.0 = &r.0[1..];
-        let _ = walk(&mut r, t, "", &mut out);
+    if let Some(&[t]) = r.take(1) {
+        let _ = walk(r, t, "", &mut out);
     }
     out.join("")
+}
+
+fn nbt_text(data: &[u8]) -> String {
+    nbt_read(&mut Rd(data))
 }
 
 struct Conn {
@@ -364,6 +367,71 @@ fn packet_name(id: i32) -> String {
         (cb::play::UPDATE_RECIPES.0, "update_recipes"),
     ];
     known.iter().find(|(n, _)| *n == id).map_or_else(|| format!("packet_{id}"), |(_, name)| (*name).to_owned())
+}
+
+/// The lines of a player info update: `LISTED true|false` when that is all it changes, `INFO <name>
+/// skin=..` for each added player (whether a skin, the textures property, came with them). The fields
+/// of an entry come in the order of the action bits, and all are read to reach the next entry.
+fn player_info(body: &[u8]) -> Vec<String> {
+    fn entry(r: &mut Rd, actions: u8, out: &mut Vec<String>) -> Option<()> {
+        r.take(16)?; // uuid
+        let mut add = None;
+        if actions & 0x01 != 0 {
+            let name = r.string()?;
+            let mut skin = String::from("none");
+            for _ in 0..r.varint()? {
+                let (key, value) = (r.string()?, r.string()?);
+                let signed = r.take(1)?[0] != 0;
+                if signed {
+                    r.string()?;
+                }
+                if key == "textures" {
+                    // The value is base64 JSON; its length and tail tell two skins apart
+                    skin = format!("{}:{}:signed={signed}", value.len(), &value[value.len().saturating_sub(12)..]);
+                }
+            }
+            add = Some(format!("INFO {name} skin={skin}"));
+        }
+        out.extend(add);
+        if actions & 0x02 != 0 && r.take(1)?[0] != 0 {
+            r.take(24)?; // chat session: id, expiry
+            for _ in 0..2 {
+                let n = r.varint()? as usize; // public key, signature
+                r.take(n)?;
+            }
+        }
+        if actions & 0x04 != 0 {
+            r.varint()?; // game mode
+        }
+        if actions & 0x08 != 0 {
+            let listed = r.take(1)?[0] != 0;
+            if actions == 0x08 {
+                out.push(format!("LISTED {listed}"));
+            }
+        }
+        if actions & 0x10 != 0 {
+            r.varint()?; // latency
+        }
+        if actions & 0x20 != 0 && r.take(1)?[0] != 0 {
+            nbt_read(r); // display name
+        }
+        if actions & 0x40 != 0 {
+            r.varint()?; // list order
+        }
+        if actions & 0x80 != 0 {
+            r.take(1)?; // hat
+        }
+        Some(())
+    }
+    let mut r = Rd(body);
+    let mut out = Vec::new();
+    let actions = r.take(1).map_or(0, |b| b[0]);
+    for _ in 0..r.varint().unwrap_or(0) {
+        if entry(&mut r, actions, &mut out).is_none() {
+            break;
+        }
+    }
+    out
 }
 
 /// The newest entity of a type that the server still shows us (`type=N` in a script).
@@ -719,54 +787,8 @@ fn main() {
                     let hex: String = r.take(16).unwrap_or_default().iter().map(|b| format!("{b:02x}")).collect();
                     println!("PACKPOP {}", if all { "all".to_owned() } else { hex });
                 } else if id == cb::play::PLAYER_INFO_UPDATE.0 {
-                    // "Add player" entries: who, and whether a skin (the textures property) came with them.
-                    // Entries are read as long as their other fields are the plain ones (no chat session, no display name).
-                    let actions = r.take(1).map_or(0, |b| b[0]);
-                    let count = r.varint().unwrap_or(0);
-                    if actions == 0x08 {
-                        // Only "update listed": shown in or hidden from the tab list
-                        for _ in 0..count.min(64) {
-                            let _uuid = r.take(16);
-                            println!("LISTED {}", r.take(1).is_some_and(|b| b[0] != 0));
-                        }
-                    }
-                    if actions & 1 != 0 {
-                        for _ in 0..count.min(64) {
-                            let _uuid = r.take(16);
-                            let name = r.string().unwrap_or_default();
-                            let props = r.varint().unwrap_or(0);
-                            let mut skin = String::from("none");
-                            for _ in 0..props.min(4) {
-                                let (key, value) = (r.string().unwrap_or_default(), r.string().unwrap_or_default());
-                                let signed = r.take(1).is_some_and(|b| b[0] != 0);
-                                if signed {
-                                    let _ = r.string();
-                                }
-                                if key == "textures" {
-                                    // The value is base64 JSON; its length and tail tell two skins apart
-                                    skin = format!("{}:{}:signed={signed}", value.len(), &value[value.len().saturating_sub(12)..]);
-                                }
-                            }
-                            println!("INFO {name} skin={skin}");
-                            if actions & 0x22 != 0 {
-                                break;
-                            }
-                            if actions & 0x04 != 0 {
-                                let _ = r.varint();
-                            }
-                            if actions & 0x08 != 0 {
-                                let _ = r.take(1);
-                            }
-                            if actions & 0x10 != 0 {
-                                let _ = r.varint();
-                            }
-                            if actions & 0x40 != 0 {
-                                let _ = r.varint();
-                            }
-                            if actions & 0x80 != 0 {
-                                let _ = r.take(1);
-                            }
-                        }
+                    for line in player_info(&body) {
+                        println!("{line}");
                     }
                 } else if id == cb::play::PLAYER_INFO_REMOVE.0 {
                     println!("INFOREMOVE {}", r.varint().unwrap_or(0));
@@ -1127,6 +1149,23 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn player_info_reads_every_entry_past_a_display_name() {
+        // add + listed + display name + list order, two players
+        let mut body = vec![0x01 | 0x08 | 0x20 | 0x40, 2];
+        for name in ["Ana", "Bia"] {
+            body.extend_from_slice(&[0; 16]);
+            body.push(3);
+            body.extend_from_slice(name.as_bytes());
+            body.push(0); // no properties
+            body.push(1); // listed
+            body.push(1); // has a display name: {text:"x"}
+            body.extend_from_slice(&[10, 8, 0, 4, b't', b'e', b'x', b't', 0, 1, b'x', 0]);
+            body.push(5); // list order
+        }
+        assert_eq!(super::player_info(&body), ["INFO Ana skin=none", "INFO Bia skin=none"]);
+    }
+
     #[test]
     fn newest_of_a_type_falls_back_when_the_last_one_is_removed() {
         let mut seen = vec![(145, 1), (30, 2), (145, 3)];
