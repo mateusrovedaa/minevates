@@ -305,7 +305,10 @@ async fn open(p: &Player, id: u64) {
     let mut moved = Vec::new();
     for (i, slot) in plan {
         let k = &g.items[i];
-        if let Some(stack) = c::make_stack(&c::items::decode(&k.item), k.count).await {
+        // The slot is checked again: something may have landed there since `livres` was read
+        if let Some(stack) = c::make_stack(&c::items::decode(&k.item), k.count).await
+            && read_slot(p, slot).await.is_none()
+        {
             write_slot(p, slot, Some(stack)).await;
             moved.push(i);
         }
