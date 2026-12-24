@@ -252,9 +252,6 @@ pub(crate) struct State {
     pub holos: store::Holos,
     /// Teleports we queued, by player: where to. `OnTeleport` skips them (see `tp_later`).
     pub own_tp: HashMap<String, (f64, f64, f64)>,
-    /// When we last opened a window for each player: the close the server fires for the window
-    /// that was there before is not the player closing ours.
-    pub opened: HashMap<String, Instant>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -1350,7 +1347,6 @@ impl EventHandler<PlayerLeaveEvent> for OnLeave {
             more::on_leave(st, &e.player);
             st.tp_guard.remove(&k);
             st.own_tp.remove(&k);
-            st.opened.remove(&k);
             st.reply.remove(&k);
             st.canais.remove(&k);
             st.avisos_perto.remove(&k);
@@ -1492,11 +1488,13 @@ struct OnClose;
 impl EventHandler<InventoryCloseEvent> for OnClose {
     async fn handle(&self, server: Server, ev: EventRef<'_, InventoryCloseEvent>) {
         let Ok(e) = ev.get() else { return };
-        // Busy, or a window of ours just opened: the server closing the window that was there
-        // before. The code that opened ours has ended the old one already.
+        // A window of ours is opening: this is the server closing the one that was there before.
+        // The code that opens ours has ended the old one already.
+        if c::Opening::is(&crate::plus::OPENING, &key(&e.player.get_id())) {
+            return;
+        }
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
-            let opening = st.opened.get(&key(&e.player.get_id())).is_some_and(|t| t.elapsed().as_millis() < 500);
-            if !st.wins.is_empty() && !opening {
+            if !st.wins.is_empty() {
                 gui::on_close(st, &server, &e.player);
             }
         }
@@ -1730,7 +1728,6 @@ impl Plugin for Basics {
             bar: None,
             holos: holo::load(),
             own_tp: HashMap::new(),
-            opened: HashMap::new(),
             players: HashMap::new(),
             warps: BTreeMap::new(),
             spawn: None,

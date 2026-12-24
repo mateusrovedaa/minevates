@@ -775,13 +775,22 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
                         if take == 0 {
                             continue;
                         }
-                        *st.data(&p).sold.entry(short).or_insert(0) += take;
                     }
-                    if take == u32::from(n) {
-                        c::block_on(p.set_inventory_item(slot, None));
-                    } else {
+                    if take < u32::from(n) {
                         c::block_on(s.set_count(n - take as u8));
-                        c::block_on(p.set_inventory_item(slot, Some(s)));
+                    }
+                    // The player kept playing: pay only for a stack that is still all there
+                    // ponytail: `remove_item` would be atomic but its leftover may not fit back in the
+                    // same slot; a drop between this read and the write below still gets through
+                    let Some(now) = p.get_inventory_item(slot) else { continue };
+                    let same = |x: &pumpkin_plugin_api::ItemStack| c::block_on(c::item_text(x, usize::MAX));
+                    if item_of(&now).1 != n || same(&now) != same(&s) {
+                        continue;
+                    }
+                    c::block_on(p.set_inventory_item(slot, (take < u32::from(n)).then_some(s)));
+                    if st.worth.limit(&id).is_some() {
+                        let short = id.strip_prefix("minecraft:").unwrap_or(&id).to_owned();
+                        *st.data(&p).sold.entry(short).or_insert(0) += take;
                     }
                     total += price * f64::from(take);
                     count += take;

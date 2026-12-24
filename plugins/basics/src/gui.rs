@@ -176,7 +176,7 @@ fn online(server: &Server, k: &str) -> Option<Player> {
 
 /// End the window a player has, the way a close would: last edits of a mirror reach the target,
 /// a trash can is emptied. Call before opening another window: the close event the server fires
-/// from inside `open_gui` is skipped (`State::opened`).
+/// from inside `open_gui` is skipped (`plus::OPENING`).
 pub(crate) fn finish(st: &mut State, server: &Server, p: &Player) {
     let k = key(&p.get_id());
     let Some(mut win) = st.wins.remove(&k) else { return };
@@ -210,8 +210,7 @@ fn close_for(st: &mut State, server: &Server, p: &Player) {
 
 /// Open the window once the state is released: the server closes the old window from inside
 /// `open_gui`, and that close event must not end the new one (see `OnClose`).
-fn show(st: &mut State, p: &Player, gui: Gui) {
-    st.opened.insert(key(&p.get_id()), Instant::now());
+fn show(p: &Player, gui: Gui) {
     crate::plus::after(crate::plus::After::Gui { who: p.get_id(), gui });
 }
 
@@ -221,7 +220,7 @@ pub(crate) fn open_trash(st: &mut State, server: &Server, p: &Player) {
     finish(st, server, p);
     let (gui, inv) = new_gui(Screen::Generic9x4, text(&st.cfg.language, "trash_title"), false);
     st.wins.insert(key(&p.get_id()), Win { kind: Kind::Trash, screen: Screen::Generic9x4, size: TRASH_SIZE, inv, snap: Vec::new() });
-    show(st, p, gui);
+    show(p, gui);
 }
 
 // ---- mirrors (/invsee, /ec <player>) ----------------------------------------
@@ -277,7 +276,7 @@ pub(crate) fn open_mirror(st: &mut State, server: &Server, viewer: &Player, targ
     }
     let kind = Kind::Mirror { target: key(&target.get_id()), ender, modify };
     st.wins.insert(key(&viewer.get_id()), Win { kind, screen, size, inv, snap });
-    show(st, viewer, gui);
+    show(viewer, gui);
 }
 
 /// Every few ticks: keep mirrors equal to their targets; close the ones whose target left.
@@ -441,7 +440,7 @@ pub(crate) fn open_shop(st: &mut State, server: &Server, p: &Player, cat: Option
     let (gui, inv) = new_gui(Screen::Generic9x6, &title, true);
     st.wins.insert(key(&p.get_id()), Win { kind: Kind::Shop { cat, page: 0 }, screen: Screen::Generic9x6, size: SHOP_SIZE, inv, snap: Vec::new() });
     draw_shop(st, p);
-    show(st, p, gui);
+    show(p, gui);
     Vec::new()
 }
 

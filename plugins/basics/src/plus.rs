@@ -45,6 +45,8 @@ pub(crate) enum After {
 /// A `static`, not `thread_local!`: in wasip3 each task has its own thread locals, so what a
 /// click queued never reached the tick that runs it.
 static AFTER: Mutex<Vec<After>> = Mutex::new(Vec::new());
+/// Whose window is being opened right now (see `OnClose`).
+pub(crate) static OPENING: Mutex<Option<String>> = Mutex::new(None);
 
 fn queue() -> std::sync::MutexGuard<'static, Vec<After>> {
     AFTER.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -82,6 +84,7 @@ async fn run_job(server: &Server, job: After) {
         }
         After::Gui { who, gui } => {
             if let Some(p) = player(who) {
+                let _opening = c::Opening::mark(&OPENING, crate::plugin::key(&who));
                 p.open_gui(gui).await;
             }
         }
