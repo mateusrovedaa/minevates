@@ -101,7 +101,7 @@ impl Config {
 
     /// Cheapest current offer, then the item's range midpoint, otherwise the general suggestion.
     pub fn suggestion(&self, book: &Book, item: &str) -> f64 {
-        book.of_kind(name(item)).first().map_or_else(
+        book.of_kind(kind(item)).first().map_or_else(
             || self.prices.get(name(item)).map_or(self.suggested_price, |r| (r.min + r.max) / 2.0),
             |l| l.unit(),
         )
@@ -115,6 +115,16 @@ impl Config {
 /// `diamond` of `diamond`, `minecraft:diamond` or `diamond_sword|<data>` (as `mcsv_common::items::name`).
 pub fn name(item: &str) -> &str {
     item.split('|').next().unwrap_or(item).trim_start_matches("minecraft:")
+}
+
+/// What the market groups listings by: the item, or for items that differ only by their data (an
+/// enchanted book's enchantments, a potion's effect) the item with its data, so a Mending book and an
+/// Unbreaking book are separate entries showing their enchantment.
+pub fn kind(item: &str) -> &str {
+    match name(item) {
+        "enchanted_book" | "potion" | "splash_potion" | "lingering_potion" | "tipped_arrow" => item.trim_start_matches("minecraft:"),
+        n => n,
+    }
 }
 
 /// Portuguese names for the configured price ranges; other identifiers remain readable.
@@ -291,7 +301,7 @@ impl Book {
     pub fn kinds(&self) -> Vec<Kind> {
         let mut by: BTreeMap<&str, Kind> = BTreeMap::new();
         for l in &self.listings {
-            let n = name(&l.item);
+            let n = kind(&l.item);
             let k = by.entry(n).or_insert_with(|| Kind { name: n.to_owned(), cheapest: f64::INFINITY, listings: 0, quantity: 0 });
             k.cheapest = k.cheapest.min(l.unit());
             k.listings += 1;
@@ -300,9 +310,9 @@ impl Book {
         by.into_values().collect()
     }
 
-    /// The listings of one item, cheapest per unit first (then the oldest).
+    /// The listings of one [`kind`], cheapest per unit first (then the oldest).
     pub fn of_kind(&self, item: &str) -> Vec<&Listing> {
-        let mut all: Vec<&Listing> = self.listings.iter().filter(|l| name(&l.item) == item).collect();
+        let mut all: Vec<&Listing> = self.listings.iter().filter(|l| kind(&l.item) == item).collect();
         all.sort_by(|a, b| a.unit().total_cmp(&b.unit()).then(a.listed.cmp(&b.listed)).then(a.id.cmp(&b.id)));
         all
     }
@@ -337,6 +347,20 @@ mod tests {
         // One sold or taken back: room for another
         book.take(1);
         assert_eq!(may_list(&cfg, &book, "a", Some("diamond"), 10.0, 0), Ok(()));
+    }
+
+    #[test]
+    fn books_group_by_enchantment() {
+        let cfg = Config { free_listings: 9, ..Config::default() };
+        let mut book = Book::default();
+        book.add(&cfg, "a", "A", "enchanted_book|002d00000003011701".into(), 1, 150.0, 0);
+        book.add(&cfg, "a", "A", "enchanted_book|002d00000003011601".into(), 1, 40.0, 0);
+        book.add(&cfg, "a", "A", "enchanted_book|002d00000003011701".into(), 1, 120.0, 0);
+        book.add(&cfg, "a", "A", "diamond|0000".into(), 1, 10.0, 0);
+        let kinds: Vec<_> = book.kinds().into_iter().map(|k| (k.name, k.listings)).collect();
+        assert_eq!(kinds, [("diamond".to_owned(), 1), ("enchanted_book|002d00000003011601".to_owned(), 1), ("enchanted_book|002d00000003011701".to_owned(), 2)]);
+        assert_eq!(book.of_kind("enchanted_book|002d00000003011701").first().map(|l| l.unit()), Some(120.0));
+        assert_eq!(cfg.suggestion(&book, "enchanted_book|002d00000003011601"), 40.0);
     }
 
     #[test]

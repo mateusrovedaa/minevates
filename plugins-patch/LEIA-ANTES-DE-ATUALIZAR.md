@@ -221,6 +221,9 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   (a mesma de novo soma 30 dias, outra troca a atual). O preço é por unidade, com faixa por item no
   `config.toml` (`[prices]`) para ir regulando. A primeira tela lista os itens à venda com o menor
   preço por unidade; um clique mostra os anúncios daquele item do mais barato ao mais caro.
+  Livros encantados, poções, poções de arremesso e persistentes e flechas com efeito ficam
+  separados pelo encantamento ou efeito (`defs::kind`), cada um com o seu ícone e a sua menor oferta;
+  a faixa de preço continua a do item.
   A categoria Mercado abre o mercado diretamente; as telas voltam à loja e à tela anterior,
   e a tela de licenças mostra preços e pede confirmação. Anúncios próprios aparecem em cinza e
   não podem ser comprados e permitem confirmar o cancelamento. Compras parciais escolhem a

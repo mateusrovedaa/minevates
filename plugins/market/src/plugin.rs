@@ -365,7 +365,7 @@ fn sell_setup(st: &mut State, p: &Player, item: String, quantity: u8, unit: f64,
     let range = st.cfg.range(&item);
     let Some((lo, hi)) = range.cent_bounds() else { c::tell(p, &msg("&cA faixa desse item nao tem preco em centavos; avise a staff")); return sell_pick(st, p, back); };
     let unit = defs::round2(unit).clamp(lo, hi);
-    let cheapest = st.book.of_kind(defs::name(&item)).first().map(|l| money(l.unit())).unwrap_or_else(|| "nenhuma oferta".into());
+    let cheapest = st.book.of_kind(defs::kind(&item)).first().map(|l| money(l.unit())).unwrap_or_else(|| "nenhuma oferta".into());
     let me = c::game::key(p);
     let used = st.book.listings.iter().filter(|l| l.seller == me).count();
     let limit = st.book.limit(&st.cfg, &me, c::now_secs()) as usize;
