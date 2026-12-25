@@ -35,7 +35,8 @@ o mundo, converte-se e envia-se o resultado.
    `pasta-nova/manifesto.sha256`. Com qualquer outra saída, não envie o mundo.
    Se o script falhou no meio, apagar a pasta nova inteira e recomeçar do zero.
 3. Ler `pasta-nova/3-comparacao.txt`: cada diferença esperada vem com o motivo
-   (datafix, ou o que o servidor muda só por ter ligado e desligado).
+   (datafix, ou o que o servidor muda só por ter ligado e desligado, como o
+   `Time` do mundo, que pode andar uns ticks).
    A linha `chunk | status terrain | Heightmaps sumiu` (e o ATENÇÃO no fim do
    script) conta os chunks que a master deixaria com luz do céu 15 nas cavernas:
    o datafix apaga os heightmaps e ela não os recalcula abaixo de `Carvers`. Só
@@ -87,18 +88,21 @@ da conversão, até a mais alta com bloco; acima, onde só há ar, o céu fica a
   master não consegue ler é copiado cru, sem erro, e as entidades ficam na
   DataVersion antiga. Por isso o roteiro usa `--force-upgrade`, que aborta.
 
-## Medido no ensaio (backup de 20/12, Mac de 10 núcleos)
+## Medido no ensaio (backup de 20/12, Mac de 10 núcleos, binário com os patches)
 
 645 mil chunks (368 mil de terreno e 277 mil de entidades).
 
-| | |
-|---|---|
-| mundo antes / depois | 2,1 GB / 1,8 GB |
-| depois do passo anvil | 5,0 GB |
-| pico (dentro do `--force-upgrade`, que dobra as regiões anvil) | 9,9 GB |
-| 26.3 para anvil | 34 s, 610 MB de RAM |
-| 26.4.1 (`--force-upgrade` e volta para pump) | cerca de 75 s, 1,2 GB de RAM |
-| comparação do mundo inteiro | 3 min, 5 processos |
-| o script inteiro, com a máquina ocupada por outras tarefas | 9 min 24 s, 1,1 GB no maior processo |
+| etapa do script | tempo | pasta nova ao fim / no pico |
+|---|---|---|
+| cópia e 26.3 para anvil | 13 s | 4,3 GB |
+| `preparar_luz.py` | 81 s | 4,7 GB |
+| 26.4.1 (`--force-upgrade` e volta para pump) | 60 s | 1,7 GB / **9,2 GB** |
+| comparação do mundo inteiro | 3 min 2 s | 1,7 GB |
+| manifesto | 4 s | |
+| **total** | **5 min 40 s** (até 9 min 30 s com a máquina ocupada) | |
 
-No servidor com pouco disco não cabe (10 GB além do backup): converter fora.
+Além do pico, a cópia do mundo original ocupa 1,9 GB. O maior processo usou
+0,8 GB de RAM. Mundo convertido: 1,7 GB. No servidor com pouco disco não cabe:
+converter fora.
+
+`status terrain`: 24289 chunks neste mundo.
