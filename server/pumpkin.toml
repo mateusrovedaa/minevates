@@ -159,7 +159,7 @@ page_max = 2560
 total_multiplier = 0.98
 
 [networking.bedrock]
-enabled = true
+enabled = false
 online_mode = true
 max_players = 1000
 view_distance = 10

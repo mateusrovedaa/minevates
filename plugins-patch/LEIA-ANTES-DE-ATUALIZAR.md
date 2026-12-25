@@ -1,9 +1,9 @@
 # Minevates: plugins modificados (leia antes de atualizar)
 
 Nenhum plugin do servidor é o oficial puro. Dez são a versão 0.10.1 da coleção
-https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`
-e `graves` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
-`blocklog`, `claims`, `login`, `perms`, `regions`, `rewards` e `skins` só foram
+https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`,
+`graves` e `login` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
+`blocklog`, `claims`, `perms`, `regions`, `rewards` e `skins` só foram
 traduzidos. Dois são nossos por inteiro: `oldpvp` e `eventos`. O `scripts` é o
 oficial. O código de todos está na pasta `plugins/` do repositório do Minevates:
 o commit `758fd35` é a coleção oficial sem mudanças, e os commits seguintes são as
@@ -80,6 +80,8 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
 - `basics`: todas as mensagens em português, no lugar do inglês, em `lang.rs`.
   Os nomes dos comandos continuam os mesmos.
   Numa versão nova, reaplique ou traduza de novo.
+- `login`: a liberação vale por visita (a cada entrada no servidor, e de novo
+  depois de recarregar o plugin). Numa versão nova, reaplique.
 - Tradução: as mensagens em inglês de basics, blocklog, claims, clans, graves,
   login, perms, regions, rewards e skins foram trocadas por português (sem
   acento). Os nomes dos comandos, subcomandos, flags e permissões ficaram iguais,
@@ -279,7 +281,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `graves-0.10.1-minevates.wasm`
   sha256 `1687af84ad9c8c395f298f950b8a5a43beec0f82b4555584754b36364d3f9e8d`
 - `login-0.10.1-minevates.wasm`
-  sha256 `b7f24373d9af45228ca431e8cf7890ce90913745a044272db6d213675e4370f7`
+  sha256 `3a5fb95d8f99250431c8cf912b2f0e026bf99156077dd93bcb80f8753ac01e4e`
 - `oldpvp-minevates.wasm`
   sha256 `35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a`
 - `perms-0.10.1-minevates.wasm`
@@ -312,9 +314,9 @@ só é ignorado pelo Pumpkin se o nome não terminar em `.wasm`.
        git apply --3way /tmp/minevates.patch
        cd plugins
        rustup target add wasm32-wasip2
-       cargo test -p clans -p basics -p graves -p oldpvp -p market
-       cargo build --release --target wasm32-wasip2 -p basics -p clans -p graves -p oldpvp -p market
-       # resultado: plugins/target/wasm32-wasip2/release/{basics,clans,graves,oldpvp,market}.wasm
+       cargo test -p clans -p basics -p graves -p login -p oldpvp -p market
+       RUSTFLAGS="--remap-path-prefix=$HOME=/build" cargo build --release --target wasm32-wasip2 -p basics -p clans -p graves -p login -p oldpvp -p market
+       # resultado: plugins/target/wasm32-wasip2/release/{basics,clans,graves,login,oldpvp,market}.wasm
 
    Depois do commit, troque `758fd35` neste texto pelo hash do novo commit
    "vendor".

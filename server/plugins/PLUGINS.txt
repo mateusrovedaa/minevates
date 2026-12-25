@@ -2,7 +2,7 @@
 # Oficiais: baixar de https://github.com/artmasster/pumpkin-plugins/releases/tag/v0.10.1
 # Modificados: ../plugins-patch/ (ver LEIA-ANTES-DE-ATUALIZAR.md)
 
-login.wasm  b7f24373d9af45228ca431e8cf7890ce90913745a044272db6d213675e4370f7  modificado (traduzido)
+login.wasm  3a5fb95d8f99250431c8cf912b2f0e026bf99156077dd93bcb80f8753ac01e4e  modificado (traduzido; liberação vale por visita)
 perms.wasm  11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac  modificado (traduzido)
 skins.wasm  987ef39c9cce52cb014c00970de271435d86cdd25337982624293094eb5f3bee  modificado (traduzido)
 regions.wasm  baeef8120f8d9aa969565dd49adbe075689a6105f0bdac52f261cc95ea41ab99  modificado (traduzido; explosão por mundo)
