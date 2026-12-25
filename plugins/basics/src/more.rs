@@ -936,6 +936,10 @@ pub(crate) fn run(name: &str, st: &mut State, sender: &CommandSender, server: &S
                 let names: Vec<String> = st.kits.kits.keys().filter(|n| me.as_ref().is_none_or(|p| allowed(st, n, p))).cloned().collect();
                 return say("kits", &[("list", list_or_none(names))]);
             };
+            if kname == store::OLD_CLAIM_KIT {
+                // MINEVATES PATCH: players still type it
+                return say("kit_claim", &[]);
+            }
             let Some(kit) = st.kits.kits.get(&kname).cloned() else { return say("kit_none", &[("name", kname)]) };
             let to = match arg(1) {
                 Some(n) if me.is_none() || perm(sender, "others.kit") => match find_player(server, n) {

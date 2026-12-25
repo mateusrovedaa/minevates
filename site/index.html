@@ -169,7 +169,7 @@ details.log li b{color:var(--ink)}
     <div class="card"><h3>Ranking</h3><p><code>/ranking</code> mostra o top 10 de horas jogadas, kills, mortes e blocos quebrados, e a sua posição. Kills contam só PvP.</p></div>
   </div>
   <p class="note">O servidor roda o Pumpkin, um servidor novo e experimental. Pode haver bugs e quedas de vez em quando. Achou um problema? Avise no grupo ou no Discord.</p>
-  <p>No jogo, digite <code>/tutorial</code> (ou <code>/ajuda</code>) para rever o guia de entrada e <code>/clantutorial</code> para o guia de clans e <code>/economia</code> para o de dinheiro. Os comandos dos plugins não completam com Tab nesta versão: digite o comando inteiro.</p>
+  <p>No jogo, <code>/help</code> mostra a ajuda por assunto e <code>/help claim</code> explica um comando. Digite <code>/tutorial</code> (ou <code>/ajuda</code>) para rever o guia de entrada e <code>/clantutorial</code> para o guia de clans e <code>/economia</code> para o de dinheiro. Depois de <code>/claim</code>, o Tab completa as opções. Os outros comandos dos plugins não completam com Tab nesta versão: digite o comando inteiro.</p>
 </div></section>
 
 <section class="band" id="conta"><div class="wrap grid2">
@@ -215,34 +215,50 @@ details.log li b{color:var(--ink)}
     <div>
       <p>Dentro do seu terreno só você constrói, quebra e abre baús, e seus animais ficam protegidos. Não tem PvP, e explosões, fogo, água, lava e pistões vindos de fora não entram. Monstros continuam nascendo, então ilumine a base. Terreno só pode ser criado no mundo normal (Overworld).</p>
       <h3>Jeito rápido</h3>
-      <p>Pare no meio da sua base e digite <code>/claim</code>: protege 11×11 blocos em volta de você. Para uma área maior, informe o raio: <code>/claim 10</code> protege 21×21.</p>
-      <h3>Com a pá de ouro</h3>
-      <p>Pegue as ferramentas com <code>/kit terreno</code> (uma vez por hora). Clique com o botão direito num canto da área e depois no canto oposto. Para aumentar, clique exatamente no bloco do canto do seu terreno e depois no novo lugar. O terreno precisa ter pelo menos 5 blocos de lado e 100 de área. O graveto (botão direito) mostra de quem é um terreno.</p>
+      <p>Pare no meio da sua base e digite <code>/claim max</code>: o jogo mostra no chão o maior terreno que cabe ali, com o custo, e você clica em <b>[CRIAR]</b> no chat. Para escolher o tamanho, use <code>/claim criar 21</code>, que protege 21×21. O maior tamanho é 1.024×1.024. Só <code>/claim</code> abre o menu com todos os comandos.</p>
+      <h3>Com a pá de terreno</h3>
+      <p>Com a mão vazia, pegue a pá com <code>/claim pa</code>. Clique com o botão direito num canto da área e depois no canto oposto. Para aumentar, clique exatamente no bloco do canto do seu terreno e depois no novo lugar. O terreno precisa ter pelo menos 5 blocos de lado e 100 de área. Para saber de quem é um terreno, use <code>/claim info</code> dentro dele, ou clique com o botão direito no chão com um graveto na mão.</p>
+      <h3>Ver os terrenos</h3>
+      <p>Com a pá na mão, ou depois de <code>/claim ver</code>, aparecem linhas no chão que só você vê. Linha inteira é sua, tracejada é do seu clan, pontilhada é de amigo e zebrada com preto é de outro jogador.</p>
+      <p>Enquanto a linha aparece para você, os blocos dela não quebram, nem no seu terreno. Para mexer neles, guarde a pá <b>e</b>, se você ligou as linhas com <code>/claim ver</code>, use o comando de novo para desligar. Com a pá na mão, as linhas aparecem de qualquer jeito.</p>
       <h3>Quanto dá para proteger</h3>
       <p>Você começa com 2.500 blocos de área (um quadrado de 50×50) e ganha mais 500 por hora jogada, até 50.000. Ao apagar um terreno, os blocos voltam para você.</p>
     </div>
     <figure class="map" style="margin:0">
-      <svg id="claimsvg" viewBox="0 0 230 230" role="img" aria-label="Mapa visto de cima: o jogador no centro, a área de 11 por 11 do /claim e a área de 21 por 21 do /claim 10"></svg>
+      <svg id="claimsvg" viewBox="0 0 230 230" role="img" aria-label="Mapa visto de cima: o jogador no centro, a área de 11 por 11 do /claim criar e a área de 21 por 21 do /claim criar 21"></svg>
       <figcaption class="legend">
         <span><i style="background:#EEF3FF"></i>Você</span>
-        <span><i style="background:#2F6BFF"></i><code>/claim</code> 11×11</span>
-        <span><i style="background:#1B3F9E"></i><code>/claim 10</code> 21×21</span>
+        <span><i style="background:#2F6BFF"></i><code>/claim criar</code> 11×11</span>
+        <span><i style="background:#1B3F9E"></i><code>/claim criar 21</code> 21×21</span>
       </figcaption>
     </figure>
   </div>
-  <h3 style="margin-top:32px">Liberar o terreno para amigos</h3>
-  <p>O dono libera quem quiser, pisando dentro do terreno: cada comando vale só para o terreno onde você está. Tem mais de um? Repita em cada. Entrar num clan não dá acesso sozinho: o dono libera o clan todo com <code>/trust clan</code>.</p>
+  <h3 style="margin-top:32px">Os comandos mudaram</h3>
+  <p>Agora tudo começa com <code>/claim</code>, e digitar só <code>/claim</code> abre um menu clicável. <code>/claim ajuda</code> explica cada comando.</p>
   <table class="cmds"><tbody>
-    <tr><td><code>/trust &lt;nick&gt;</code></td><td>Constrói, quebra e usa tudo. <code>/trust public</code> libera para todo mundo.</td></tr>
-    <tr><td><code>/trust clan</code></td><td>Libera para todos os membros do seu clan. Quem entrar no clan depois já pode construir, e quem sair perde o acesso. <code>/untrust clan</code> tira.</td></tr>
-    <tr><td><code>/containertrust &lt;nick&gt;</code></td><td>Abre baús e recipientes, e usa portas e camas.</td></tr>
-    <tr><td><code>/accesstrust &lt;nick&gt;</code></td><td>Só portas, botões e camas.</td></tr>
-    <tr><td><code>/untrust &lt;nick&gt;</code></td><td>Tira a permissão. <code>/untrust all</code> tira de todos.</td></tr>
-    <tr><td><code>/trustlist</code></td><td>Mostra quem tem permissão no terreno onde você está (também <code>/claiminfo</code>).</td></tr>
-    <tr><td><code>/claimslist</code></td><td>Lista seus terrenos e quantos blocos sobram.</td></tr>
-    <tr><td><code>/abandonclaim</code></td><td>Apaga o terreno onde você está.</td></tr>
-    <tr><td><code>/abandonallclaims confirm</code></td><td>Apaga todos os seus terrenos.</td></tr>
-    <tr><td><code>/claimexplosions</code></td><td>Liga ou desliga explosões no seu terreno.</td></tr>
+    <tr><td><code>/claim</code></td><td>Abre o menu. <b>Antes, criava um terreno na hora.</b></td></tr>
+    <tr><td><code>/claim criar 20</code></td><td>Cria um terreno de 20×20 em volta de você. Acima de 1.024 o jogo avisa e não cria nada. <b>Antes, <code>/claim 10</code> usava o raio e fazia 21×21; agora o número é o tamanho.</b></td></tr>
+    <tr><td><code>/claim max</code></td><td>Mostra no chão o maior terreno que cabe, com o custo e os botões <b>[CRIAR]</b> e <b>[CANCELAR]</b>, que valem por 60 segundos. O botão só cria o terreno da própria mensagem.</td></tr>
+    <tr><td><code>/claim pa</code></td><td>Entrega a pá de terreno, para marcar os cantos. Precisa estar com a mão vazia. Pode pedir outra sempre que precisar.</td></tr>
+    <tr><td><code>/claim ver</code></td><td>Liga ou desliga as linhas dos terrenos no chão. Com a pá na mão, elas aparecem sempre.</td></tr>
+    <tr><td><code>/claim info</code></td><td>Mostra de quem é o terreno e quem pode mexer.</td></tr>
+    <tr><td><code>/claim lista</code></td><td>Lista seus terrenos e os blocos que sobram.</td></tr>
+    <tr><td><code>/claim amigo &lt;nick&gt;</code></td><td>Deixa alguém construir. Com <code>bau</code> no fim, só baús e portas; com <code>porta</code>, só portas e botões. <code>/claim amigo cla</code> libera o clan.</td></tr>
+    <tr><td><code>/claim remover &lt;nick&gt;</code></td><td>Tira a permissão. <code>/claim remover todos</code> tira de todos.</td></tr>
+    <tr><td><code>/claim apagar</code></td><td>Pergunta antes, com os botões <b>[CONFIRMAR]</b> e <b>[CANCELAR]</b>, e só apaga o terreno da pergunta. Se você sair dele, o botão não apaga nada. O que você construiu fica, mas qualquer um pode mexer.</td></tr>
+  </tbody></table>
+  <p class="note">A pá de terreno só serve para terrenos: não quebra blocos, não dá dano e não pode ser guardada em baú. Se você jogar fora ou morrer, ela some; é só pedir outra. A pá de ouro comum não marca mais cantos: se você clicar no chão com ela, o jogo lembra do <code>/claim pa</code>.</p>
+  <h3 style="margin-top:32px">Liberar o terreno para amigos</h3>
+  <p>O dono libera quem quiser, pisando dentro do terreno: cada comando vale só para o terreno onde você está. Tem mais de um? Repita em cada. Entrar num clan não dá acesso sozinho: o dono libera o clan todo com <code>/claim amigo cla</code>.</p>
+  <table class="cmds"><tbody>
+    <tr><td><code>/claim amigo &lt;nick&gt;</code></td><td>Constrói, quebra e usa tudo. <code>/claim amigo publico</code> libera para todo mundo.</td></tr>
+    <tr><td><code>/claim amigo cla</code></td><td>Libera para todos os membros do seu clan. Quem entrar no clan depois já pode construir, e quem sair perde o acesso. <code>/claim remover cla</code> tira.</td></tr>
+    <tr><td><code>/claim amigo &lt;nick&gt; bau</code></td><td>Abre baús e recipientes, e usa portas e camas.</td></tr>
+    <tr><td><code>/claim amigo &lt;nick&gt; porta</code></td><td>Só portas, botões e camas.</td></tr>
+    <tr><td><code>/claim remover &lt;nick&gt;</code></td><td>Tira a permissão. <code>/claim remover todos</code> tira de todos.</td></tr>
+    <tr><td><code>/claim info</code></td><td>Mostra quem tem permissão no terreno onde você está.</td></tr>
+    <tr><td><code>/claim explosoes</code></td><td>Liga ou desliga explosões no seu terreno.</td></tr>
+    <tr><td><code>/claim apagar todos</code></td><td>Apaga todos os seus terrenos de uma vez. Pede confirmação.</td></tr>
   </tbody></table>
   <p class="note">Limite de cruzamento: com 40 animais da mesma espécie (ou 80 no total) num raio de 32 blocos, o filhote não nasce e aparece "Curral cheio". Ninguém perde animal; o curral só para de crescer. Isso segura o lag das fazendas grandes.</p>
 </div></section>
@@ -295,7 +311,7 @@ details.log li b{color:var(--ink)}
   <h3 style="margin-top:28px">Cores da tag</h3>
   <p>Use o nome em português ou o código, por exemplo <code>/clan color verde</code> ou <code>/clan color a</code>. Sem escolha, a tag fica com a cor padrão.</p>
   <ul class="swatches"><li><i style="background:#0000AA"></i><span>azul-escuro</span><code>1</code></li><li><i style="background:#00AA00"></i><span>verde-escuro</span><code>2</code></li><li><i style="background:#00AAAA"></i><span>ciano-escuro</span><code>3</code></li><li><i style="background:#AA0000"></i><span>vermelho-escuro</span><code>4</code></li><li><i style="background:#AA00AA"></i><span>roxo</span><code>5</code></li><li><i style="background:#FFAA00"></i><span>dourado</span><code>6</code></li><li><i style="background:#AAAAAA"></i><span>cinza</span><code>7</code></li><li><i style="background:#5555FF"></i><span>azul</span><code>9</code></li><li><i style="background:#55FF55"></i><span>verde</span><code>a</code></li><li><i style="background:#55FFFF"></i><span>ciano</span><code>b</code></li><li><i style="background:#FF5555"></i><span>vermelho</span><code>c</code></li><li><i style="background:#FF55FF"></i><span>rosa</span><code>d</code></li><li><i style="background:#FFFF55"></i><span>amarelo</span><code>e</code></li><li><i style="background:#FFFFFF"></i><span>branco</span><code>f</code></li></ul>
-  <p style="margin-top:16px;color:var(--soft)">Todo clan começa com PvP ligado para os membros. O caixa paga a inscrição na <a href="#eventos">guerra de clans</a> e recebe os prêmios dela. O plugin não tem descrição do clan, alianças nem rivais. Clan também não dá acesso ao terreno dos colegas: cada dono libera com <code>/trust clan</code> ou <code>/trust &lt;nick&gt;</code>.</p>
+  <p style="margin-top:16px;color:var(--soft)">Todo clan começa com PvP ligado para os membros. O caixa paga a inscrição na <a href="#eventos">guerra de clans</a> e recebe os prêmios dela. O plugin não tem descrição do clan, alianças nem rivais. Clan também não dá acesso ao terreno dos colegas: cada dono libera com <code>/claim amigo cla</code> ou <code>/claim amigo &lt;nick&gt;</code>.</p>
 </div></section>
 
 <section class="band" id="comandos"><div class="wrap">
@@ -321,7 +337,6 @@ details.log li b{color:var(--ink)}
     </tbody></table><p style="margin-top:10px;color:var(--soft);font-size:14px">O pedido vale 60 segundos e o teleporte leva 3. Fique parado.</p></div>
     <div class="card"><h3>Kits</h3><table class="cmds"><tbody>
       <tr><td><code>/kit starter</code></td><td>Espada, picareta e machado de pedra e 16 pães. Uma vez a cada 24 horas.</td></tr>
-      <tr><td><code>/kit terreno</code></td><td>Pá de ouro e graveto. Uma vez por hora.</td></tr>
     </tbody></table></div>
     <div class="card"><h3>Conversa</h3><table class="cmds"><tbody>
       <tr><td><code>/m &lt;nick&gt; &lt;msg&gt;</code></td><td>Mensagem privada (também <code>/pm</code>).</td></tr>
@@ -439,6 +454,20 @@ details.log li b{color:var(--ink)}
   <p>O que mudou no servidor, da atualização mais recente para a mais antiga. Clique para abrir. Os avisos saem também no canal de changelog do Discord. O número ao lado de um item (como <a href="https://github.com/mateusrovedaa/minevates/issues/44">#44</a>) leva à issue do GitHub onde ele foi pedido e discutido.</p>
 
   <details class="log" open><summary>Próxima atualização <span>atualização com reinício</span></summary><div>
+    <h4>Terrenos (<a href="https://github.com/mateusrovedaa/minevates/issues/73">#73</a>, feito pelo João Camilo)</h4>
+    <ul>
+      <li>Dá para ver os terrenos no chão, com a pá de terreno (<code>/claim pa</code>) ou com <code>/claim ver</code>. Cada tipo tem um desenho: linha inteira é sua, tracejada é do clan, pontilhada é de amigo e zebrada é de outro jogador. Assim, dá para reconhecer sem depender da cor.</li>
+      <li><code>/claim max</code> mostra o maior terreno que cabe onde você está e quanto custa. Ele só é criado quando você confirma.</li>
+      <li>Balde, enxada, machado ou isqueiro na mão secundária não funcionam mais no terreno de outro jogador.</li>
+      <li>A pá de terreno na mão secundária não faz nada: não mostra linhas, não marca cantos e não abre caminho na grama.</li>
+      <li>A pá de terreno é descartável: jogou fora, ela some, e o <code>/claim pa</code> dá outra.</li>
+      <li><code>/claim ajuda</code> explica todos os comandos de terreno, e <code>/help</code> mostra a ajuda do servidor por assunto. A lista completa fica em <code>/help 1</code>.</li>
+      <li>Os blocos da linha não quebram enquanto ela aparece para você. Para quebrar, guarde a pá e desligue o <code>/claim ver</code>.</li>
+      <li><code>/claim apagar</code> tem botões de confirmar e cancelar, e só apaga o terreno que a pergunta mostrou. O botão do <code>/claim max</code> também só cria a prévia da própria mensagem.</li>
+      <li><b>Mudou:</b> quem marca os cantos é a pá do <code>/claim pa</code>. A pá de ouro comum não marca mais, e por isso o <code>/kit terreno</code> saiu. Para ver de quem é um terreno, use <code>/claim info</code> ou um graveto.</li>
+      <li><b>Mudou:</b> os comandos de terreno agora ficam todos no <code>/claim</code>: <code>/claim amigo</code> libera alguém, <code>/claim remover</code> tira, <code>/claim lista</code> mostra os seus e <code>/claim apagar</code> apaga.</li>
+      <li><b>Mudou:</b> <code>/claim</code> sozinho agora abre um menu. Para criar, use <code>/claim criar</code>. O número é o tamanho, não mais o raio: <code>/claim criar 20</code> faz 20×20.</li>
+    </ul>
     <h4>Correções</h4>
     <ul>
       <li>No <b>/market</b>, todos os livros encantados apareciam juntos num só livro, sem mostrar o encantamento. Agora cada encantamento tem o seu ícone, com o encantamento à mostra e a sua menor oferta. O mesmo vale para poções e flechas com efeito (<a href="https://github.com/mateusrovedaa/minevates/issues/16">#16</a>).</li>

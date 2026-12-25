@@ -9,7 +9,7 @@ source "$(dirname "$0")/lib.sh"
 servidor regions claims
 N="execute in minecraft:the_nether"; E="execute in minecraft:the_end"
 
-# Terreno da Alice no overworld em 3000, 3000 (raio 10: 2990..3010)
+# Terreno da Alice no overworld em 3000, 3000 (10 x 10 em volta dela)
 bot Alice "wait 10; cmd claim 10; wait 200; quit"
 c "op Alice"; c "tp Alice 3000.5 120 3000.5"; sleep 5
 c "fill 2985 119 2985 3020 119 3015 minecraft:stone"; c "fill 2985 120 2985 3020 125 3015 minecraft:air"

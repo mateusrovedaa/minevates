@@ -26,20 +26,22 @@ chat-format = "{clan}{prefix}{name}{suffix}&7: &f{message}"
 motd = [
   "&fBem-vindo ao &fMine&9vates&f, {name}!",
   "&7Regras: &b/rules   &7Itens iniciais: &b/kit starter",
-  "&f1. &7Pegue as ferramentas de terreno: &b/kit terreno",
-  "&f2. &7Va ate sua base e proteja a area: &b/claim &7(passo a passo: &b/terrenos&7)",
-  "&f3. &7Libere amigos para construir: &b/trust <nick> &7(o clan todo: &b/trust clan&7)",
-  "&f4. &7Marque sua casa com &b/sethome &7e volte com &b/home",
-  "&f5. &7Clans: veja como funcionam em &b/clantutorial",
+  "&f1. &7Va ate a sua base e proteja: &b/claim max",
+  "&f2. &7O que e terreno e como usar: &b/claim ajuda",
+  "&f3. &7Deixe amigos construir: &b/claim amigo <nick>",
+  "&f4. &7Marque sua casa: &b/sethome &7e volte: &b/home",
+  "&f5. &7Clans: &b/clantutorial",
   "&f6. &7Dinheiro, loja e recompensas: &b/economia",
-  "&f7. &7Voce fala com quem esta perto. Para todos: &b/g <mensagem> &7(canais: &b/chats&7)",
-  "&7Voltar ao spawn: &b/spawn   &7Rever este guia: &b/tutorial",
-  "&7Ajuda completa: &bdati.dev.br/minevates",
+  "&f7. &7Falar com todos: &b/g <mensagem> &7(canais: &b/chats&7)",
+  "&7Spawn: &b/spawn   &7Ajuda: &b/help   &7Este guia: &b/tutorial",
+  "&7Site: &bdati.dev.br/minevates",
   "&7Apoio: &fEnd Hosting &7- &bdati.dev.br",
 ]
+# O /help sozinho mostra a ajuda curta que vem no plugin. Para trocar o texto: help-text = ["linha", "linha"].
+# help-text = [] volta para a lista completa do Pumpkin.
 announcements = [
   "&b[Dica] &fPerdido? &b/tutorial &freve o guia e &b/rules &fmostra as regras.",
-  "&b[Dica] &fProteja sua base: pegue &b/kit terreno &fe use &b/claim&f. Passo a passo: &b/terrenos&f.",
+  "&b[Dica] &fProteja sua base: use &b/claim max&f ou pegue a pa com &b/claim pa&f. Todos os comandos: &b/claim ajuda&f.",
   "&b[Dica] &fEntre num clan ou crie o seu: veja como em &b/clantutorial&f.",
   "&b[Dica] &fCompre e venda itens na &b/shop&f. Tambem da para vender com &b/sell&f.",
   "&b[Dica] &fVenda e compre de outros jogadores, sem taxa, no &b/market&f (ou pelo botao na &b/shop&f).",

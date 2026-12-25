@@ -77,7 +77,7 @@ O tick é uma sequência de fases paralelas com trechos em série entre elas. Co
 - a maior ilha tem mais de 3/4 das entidades (aí ele testa de novo a cada 20 ticks);
 - há menos de 16 entidades.
 
-O nosso `claims` registra `EntityBreedEvent` (limite de cruzamento, `OnBreed` em `plugins/claims/src/plugin.rs`; o `claims-0.10.1-minevates.wasm` em `plugins-patch/` contém o evento). Com isso, `plugins_observe_entity_ticks` é sempre verdadeiro e as entidades dos 8 jogadores tickam uma a uma numa thread só. Além disso, basta um minecart parado num trilho ou um mob num barco em qualquer canto ativo para dar o mesmo resultado.
+O nosso `claims` registra `EntityBreedEvent` (limite de cruzamento, `OnBreed` em `plugins/claims/src/plugin/events.rs`; o `claims-0.10.1-minevates.wasm` em `plugins-patch/` contém o evento). Com isso, `plugins_observe_entity_ticks` é sempre verdadeiro e as entidades dos 8 jogadores tickam uma a uma numa thread só. Além disso, basta um minecart parado num trilho ou um mob num barco em qualquer canto ativo para dar o mesmo resultado.
 
 **Quanto ganha.** Não há número publicado para "série vs. ilhas" num servidor como o nosso. O PR #4905 dá a ordem de grandeza do que a parte de entidades custa (1.500 animais: ~20 a 25 ms por tick em série num benchmark sem jogadores). O "Slow Tick" (seção 1) diz quanto a fase Entities pesa no nosso caso; se for a maior parte dos 70 ms, isto é a primeira coisa a fazer.
 

@@ -5,8 +5,8 @@
 # casa do clan.
 source "$(dirname "$0")/lib.sh"
 servidor basics claims clans
-# Ana: lider (op, para ver o alerta). O /claim faz o terreno de -5 a 5 em volta dela.
-bot Ana "wait 5; cmd clan create PAZ Paz; wait 2; cmd claim; wait 2; cmd clan sethome; wait 1; cmd clan pacifico confirmar; wait 2; cmd clan pvp ligado; wait 2; cmd clan info; wait 40; dig 12 119 2; wait 30; quit"
+# Ana: lider (op, para ver o alerta). O /claim criar faz o terreno de -5 a 5 em volta dela.
+bot Ana "wait 5; cmd clan create PAZ Paz; wait 2; cmd claim criar; wait 2; cmd clan sethome; wait 1; cmd clan pacifico confirmar; wait 2; cmd clan pvp ligado; wait 2; cmd clan info; wait 40; dig 12 119 2; wait 30; quit"
 sleep 2
 c "op Ana"; c "tp Ana 0.5 120 0.5"; c "give Ana minecraft:golden_shovel 1"
 # Zeca: de fora, no criativo para quebrar na hora

@@ -10,14 +10,16 @@
 //!   wait <seconds>     cmd <command without />     chat <message>
 //!   move <dx> <dy> <dz> [0] (relative walk, one packet; 0 = in the air)  quit
 //!   look <yaw> [pitch]  (turn; 0 = south, 90 = west, 180 = north, -90 = east)
-//!   dig <x> <y> <z> [seconds]   place <x> <y> <z> [face]   drop   slot <0-8>
+//!   MINEVATES PATCH: `swap`, and the hand in `place` and `useitem`
+//!   dig <x> <y> <z> [seconds]   place <x> <y> <z> [face] [hand 1 = off]   drop   swap (F key)   slot <0-8>
 //!   (block coordinates accept `~` and `~N`, relative to the block the bot stands in)
 //!   click <slot> [button] [mode]  (in the window the server opened)   closewin
 //!   button <id>  (press a button of the open window, e.g. an enchanting table offer 0-2)
 //!   trade <i>  (pick villager offer i in the open merchant window; then `click 2 0 1` buys)
 //!   beacon <effect id> [effect id]  (choose the effects in an open beacon; speed is 0)
-//!   useitem [yaw] [pitch]  (right click into the air with the held item; pitch 90 = down)
+//!   useitem [yaw] [pitch] [hand 1 = off]  (right click into the air with the held item; pitch 90 = down)
 //!   shoot [yaw] [pitch] [seconds]  (aim, draw a held bow/trident, hold, and release)
+//!   tab <text>  (what Tab offers after `/<text> `: TAB <count> <names>)
 //!   fish <n> [seconds] [yaw] [pitch]  (cast a held fishing rod, reel in when it bites: FISHED or NOBITE)
 //!   dialog <id>  (press a dialog button that sends that custom click)   input <flags>  (keys held)
 //!   respawn  (after a death)   vehicle <x> <y> <z>  (move the vehicle the bot drives, as a driving client does)
@@ -292,11 +294,11 @@ fn action(status: i32, at: (i32, i32, i32), seq: i32) -> Vec<u8> {
     b
 }
 
-/// Use-item packet: main hand, next sequence, aim direction.
-fn send_use_item(conn: &Arc<Mutex<Conn>>, seq: &mut i32, yaw: f32, pitch: f32) {
+/// Use-item packet: hand (0 = main), next sequence, aim direction.
+fn send_use_item(conn: &Arc<Mutex<Conn>>, seq: &mut i32, hand: i32, yaw: f32, pitch: f32) {
     *seq += 1;
     let mut b = Vec::new();
-    put_varint(&mut b, 0);
+    put_varint(&mut b, hand);
     put_varint(&mut b, *seq);
     b.extend_from_slice(&yaw.to_be_bytes());
     b.extend_from_slice(&pitch.to_be_bytes());
@@ -361,6 +363,9 @@ fn packet_name(id: i32) -> String {
         (cb::play::SOUND.0, "sound"),
         (cb::play::SYSTEM_CHAT.0, "chat"),
         (cb::play::UPDATE_RECIPES.0, "update_recipes"),
+        // MINEVATES PATCH: count particle and single-block-update packets for claims visualization tests.
+        (cb::play::LEVEL_PARTICLES.0, "particles"),
+        (cb::play::BLOCK_UPDATE.0, "block_update"),
     ];
     known.iter().find(|(n, _)| *n == id).map_or_else(|| format!("packet_{id}"), |(_, name)| (*name).to_owned())
 }
@@ -503,7 +508,8 @@ fn main() {
                     let eid = r.varint().unwrap_or(-1);
                     let _uuid = r.take(16);
                     let kind = r.varint().unwrap_or(-1);
-                    seen.lock().unwrap().insert(kind, eid);
+                    // ids only grow: the highest is the newest, even if an older one comes back into view
+                    seen.lock().unwrap().entry(kind).and_modify(|newest| *newest = eid.max(*newest)).or_insert(eid);
                     kinds.insert(eid, kind);
                     // then x y z, velocity (LpVec3: 0, or 6 bytes plus a varint when bit 4 is set),
                     // three rotation bytes, data (owner id of a projectile, facing of a frame...)
@@ -565,10 +571,23 @@ fn main() {
                 } else if meta && id == cb::play::SET_ENTITY_LINK.0 {
                     let (attached, holder) = (r.i32().unwrap_or(-1), r.i32().unwrap_or(-1));
                     println!("LINK {attached} {holder}");
-                } else if meta && id == cb::play::REMOVE_ENTITIES.0 {
+                } else if id == cb::play::REMOVE_ENTITIES.0 {
                     let n = r.varint().unwrap_or(0);
-                    let ids: Vec<String> = (0..n).filter_map(|_| r.varint()).map(|v| v.to_string()).collect();
-                    println!("REMOVED [{}]", ids.join(","));
+                    let ids: Vec<i32> = (0..n).filter_map(|_| r.varint()).collect();
+                    // `type=N` only picks what is still in view: without the newest, the next one takes its place
+                    let mut seen = seen.lock().unwrap();
+                    for eid in &ids {
+                        let Some(kind) = kinds.remove(eid) else { continue };
+                        if seen.get(&kind) == Some(eid) {
+                            match kinds.iter().filter(|&(_, k)| *k == kind).map(|(other, _)| *other).max() {
+                                Some(next) => seen.insert(kind, next),
+                                None => seen.remove(&kind),
+                            };
+                        }
+                    }
+                    if meta {
+                        println!("REMOVED [{}]", ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(","));
+                    }
                 } else if id == cb::play::KEEP_ALIVE.0 {
                     let _ = conn.lock().unwrap().send(sb::play::KEEP_ALIVE.0, &body);
                 } else if id == cb::play::PING.0 {
@@ -623,6 +642,19 @@ fn main() {
                         let (x, y, z) = unpack_pos(i64::from_be_bytes(raw.try_into().unwrap_or([0; 8])));
                         println!("BLOCK {x} {y} {z} {}", r.varint().unwrap_or(-1));
                     }
+                } else if id == cb::play::COMMAND_SUGGESTIONS.0 {
+                    // MINEVATES PATCH: answer of the `tab` step
+                    let (_id, _start, _len, n) = (r.varint(), r.varint(), r.varint(), r.varint().unwrap_or(0));
+                    let mut names = Vec::new();
+                    for _ in 0..n {
+                        let Some(name) = r.string() else { break };
+                        names.push(name);
+                        // A tooltip is a text of unknown length: what comes after it cannot be read
+                        if r.take(1).is_none_or(|b| b[0] != 0) {
+                            break;
+                        }
+                    }
+                    println!("TAB {n} {}", names.join(" "));
                 } else if id == cb::play::SECTION_BLOCKS_UPDATE.0 {
                     // Several blocks of one section in a tick: printed one by one, like BLOCK_UPDATE
                     if let Some(raw) = r.take(8) {
@@ -875,13 +907,14 @@ fn main() {
                 }
             }
             "place" | "use" => {
-                // place <x> <y> <z> [face 0-5]: use the held item on that block (face 1 = top)
+                // place <x> <y> <z> [face 0-5] [hand 0-1]: use the held item on that block (face 1 = top)
                 let v: Vec<&str> = rest.split_whitespace().collect();
                 if let Some(at) = block_arg(&v, *pos.lock().unwrap()) {
                     let face: i32 = v.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
                     seq += 1;
                     let mut b = Vec::new();
-                    put_varint(&mut b, 0);
+                    // MINEVATES PATCH: the hand can be chosen (it was always the main one)
+                    put_varint(&mut b, v.get(4).and_then(|s| s.parse().ok()).unwrap_or(0));
                     b.extend_from_slice(&pack_pos(at).to_be_bytes());
                     put_varint(&mut b, face);
                     for c in [0.5f32, 1.0, 0.5] {
@@ -900,6 +933,18 @@ fn main() {
                 seq += 1;
                 let _ = conn.lock().unwrap().send(sb::play::PLAYER_ACTION.0, &action(5, (0, 0, 0), seq));
             }
+            "tab" => {
+                // MINEVATES PATCH: ask what Tab offers after `/<text> `
+                let mut b = Vec::new();
+                put_varint(&mut b, 1);
+                put_str(&mut b, &format!("/{} ", rest.trim()));
+                let _ = conn.lock().unwrap().send(sb::play::COMMAND_SUGGESTION.0, &b);
+            }
+            "swap" => {
+                // MINEVATES PATCH: the F key; 26.3 numbering: 7 = swap with the off hand
+                seq += 1;
+                let _ = conn.lock().unwrap().send(sb::play::PLAYER_ACTION.0, &action(7, (0, 0, 0), seq));
+            }
             "slot" => {
                 let n: i16 = rest.trim().parse().unwrap_or(0);
                 let _ = conn.lock().unwrap().send(sb::play::SET_CARRIED_ITEM.0, &n.to_be_bytes());
@@ -908,7 +953,9 @@ fn main() {
                 // useitem [yaw] [pitch]: right click with the held item into the air (buckets, food);
                 // pitch 90 looks straight down
                 let v: Vec<f32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
-                send_use_item(&conn, &mut seq, v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(90.0));
+                // MINEVATES PATCH: the hand can be chosen (it was always the main one)
+                let hand = v.get(2).map_or(0, |hand| *hand as i32);
+                send_use_item(&conn, &mut seq, hand, v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(90.0));
                 println!("USEDITEM");
             }
             "shoot" => {
@@ -920,7 +967,7 @@ fn main() {
                 if let Some(p) = *pos.lock().unwrap() {
                     play_move_rot(&conn, p, yaw, pitch, true);
                 }
-                send_use_item(&conn, &mut seq, yaw, pitch);
+                send_use_item(&conn, &mut seq, 0, yaw, pitch);
                 std::thread::sleep(Duration::from_secs_f64(hold));
                 seq += 1;
                 // 26.3 numbering: 6 = release item in use
@@ -935,13 +982,13 @@ fn main() {
                 let (yaw, pitch) = (v.get(2).copied().unwrap_or(0.0), v.get(3).copied().unwrap_or(30.0));
                 for _ in 0..n {
                     bite.store(false, std::sync::atomic::Ordering::Relaxed);
-                    send_use_item(&conn, &mut seq, yaw, pitch);
+                    send_use_item(&conn, &mut seq, 0, yaw, pitch);
                     let inicio = Instant::now();
                     while !bite.load(std::sync::atomic::Ordering::Relaxed) && inicio.elapsed().as_secs_f32() < limite {
                         std::thread::sleep(Duration::from_millis(50));
                     }
                     let mordeu = bite.load(std::sync::atomic::Ordering::Relaxed);
-                    send_use_item(&conn, &mut seq, yaw, pitch);
+                    send_use_item(&conn, &mut seq, 0, yaw, pitch);
                     println!("{}", if mordeu { "FISHED" } else { "NOBITE" });
                     std::thread::sleep(Duration::from_millis(1500));
                     if !mordeu {

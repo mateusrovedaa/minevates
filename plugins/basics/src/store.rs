@@ -167,6 +167,8 @@ pub struct Config {
     pub default_channel: String,
     /// Lines sent to a player on join: {name} {online}.
     pub motd: Vec<String>,
+    /// MINEVATES PATCH: what `/help` alone shows: {name}. Empty = Pumpkin's list of every command.
+    pub help_text: Vec<String>,
     /// Lines broadcast in turn every `announce-interval` seconds (0 or empty = off).
     pub announcements: Vec<String>,
     pub announce_interval: u64,
@@ -244,6 +246,7 @@ impl Default for Config {
             local_chat_radius: 100.0,
             default_channel: String::new(),
             motd: Vec::new(),
+            help_text: HELP_TEXT.iter().map(|s| (*s).to_owned()).collect(),
             announcements: Vec::new(),
             announce_interval: 600,
             afk_auto: 300,
@@ -429,6 +432,37 @@ impl Default for Kits {
             },
         );
         Kits { kits }
+    }
+}
+
+/// MINEVATES PATCH: the default of `help-text`, one subject per line. Pumpkin's own list is 38 pages in alphabetical order.
+pub const HELP_TEXT: &[&str] = &[
+    "&a&lAjuda do servidor",
+    "&fProteger sua base: &b/claim ajuda",
+    "&fItens iniciais: &b/kit starter &7(todos os kits: &b/kit&7)",
+    "&fCasa e spawn: &b/sethome&7, &b/home&7, &b/spawn",
+    "&fAmigos: &b/tpa <nick>&7, &b/msg <nick> <texto>",
+    "&fDinheiro e loja: &b/economia&7, &b/shop",
+    "&fClans: &b/clantutorial",
+    "&fChat perto e global: &b/chats",
+    "&fRegras e guia: &b/rules&7, &b/tutorial",
+    "&fChamar a staff: &b/helpop <mensagem>",
+    "&7Sobre um comando: &b/help claim &7| Lista completa: &b/help 1",
+];
+
+/// MINEVATES PATCH: `/help` with nothing after it; `/help <command>` and `/help <page>` stay Pumpkin's.
+pub fn is_bare_help(command: &str) -> bool {
+    matches!(command.trim().trim_start_matches('/').to_ascii_lowercase().as_str(), "help" | "?")
+}
+
+/// MINEVATES PATCH: the kit that gave the old claim shovel. `/kit terreno` now points to `/claim pa`, even where an owner's
+/// `kits.toml` still lists it.
+pub const OLD_CLAIM_KIT: &str = "terreno";
+
+impl Kits {
+    pub fn cleaned(mut self) -> Self {
+        self.kits.remove(OLD_CLAIM_KIT);
+        self
     }
 }
 
@@ -1246,6 +1280,21 @@ pub fn ipc_money(kind: &str, balance: f64, amount: f64, saved: impl FnOnce(f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_help_is_ours() {
+        assert!(["help", "/help", " HELP ", "?"].iter().all(|s| is_bare_help(s)));
+        assert!(["help 1", "help claim", "helpop oi", ""].iter().all(|s| !is_bare_help(s)));
+        // A config from before the setting shows the help; an empty list gives Pumpkin's back
+        assert_eq!(toml::from_str::<Config>("language = \"en\"").unwrap().help_text.len(), HELP_TEXT.len());
+        assert!(toml::from_str::<Config>("help-text = []").unwrap().help_text.is_empty());
+    }
+
+    #[test]
+    fn old_claim_kit_is_gone() {
+        let kits: Kits = toml::from_str("[kits.terreno]\nitems = [\"golden_shovel\"]\n[kits.starter]\nitems = [\"bread\"]\n").unwrap();
+        assert_eq!(kits.cleaned().kits.into_keys().collect::<Vec<_>>(), ["starter"]);
+    }
 
     #[test]
     fn unsaved_money_only_refuses_withdrawals() {

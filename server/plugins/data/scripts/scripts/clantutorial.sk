@@ -12,5 +12,5 @@ command /clantutorial:
 		send "&f7. &7Lider: &b/clan promote <nick> &7cria oficiais, que convidam e expulsam"
 		send "&f8. &7Dano entre membros: &b/clan ff on &7ou &boff &7(comeca desligado)"
 		send "&eTrocar a tag ou o nome: nao tem comando. Desfaca com &b/clan disband confirm &ee crie de novo."
-		send "&7Terreno: &b/trust clan &7libera o seu terreno para todo o clan (&b/untrust clan &7tira). Para uma pessoa so: &b/trust <nick>"
+		send "&7Terreno: &b/claim amigo cla &7libera o seu terreno para todo o clan (&b/claim remover cla &7tira). Para uma pessoa so: &b/claim amigo <nick>"
 		send "&7Mais ajuda: &bdati.dev.br/minevates"

@@ -1,9 +1,9 @@
 # Minevates: plugins modificados (leia antes de atualizar)
 
 Nenhum plugin do servidor é o oficial puro. Dez são a versão 0.10.1 da coleção
-https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`
-e `graves` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
-`blocklog`, `claims`, `login`, `perms`, `regions`, `rewards` e `skins` só foram
+https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `claims`,
+`clans` e `graves` mudam de comportamento (marcado no código com `MINEVATES PATCH`),
+e `blocklog`, `login`, `perms`, `regions`, `rewards` e `skins` só foram
 traduzidos. Dois são nossos por inteiro: `oldpvp` e `eventos`. O `scripts` é o
 oficial. O código de todos está na pasta `plugins/` do repositório do Minevates:
 o commit `758fd35` é a coleção oficial sem mudanças, e os commits seguintes são as
@@ -214,6 +214,46 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   no `/clan disband`, só o líder espera. A espera fica em `clans.json`, campo
   `saidas` (o `clans` oficial ignora o campo). A administração libera antes
   com `/clan liberar <jogador>` (também no console).
+- `basics`: o `/help` sozinho mostra uma ajuda curta por assunto. O texto padrão vem no
+  código; `help-text` no `config.toml` troca, e `help-text = []` volta para a lista do
+  Pumpkin. `/help <comando>` e `/help <página>` continuam sendo os dele.
+- `basics`: o `/kit terreno` não entrega mais nada e ensina o `/claim pa`, mesmo que o
+  `kits.toml` do painel ainda tenha o kit.
+- `claims` (issue #73): terrenos visíveis e comandos mais claros. O `plugin.rs` foi
+  dividido em `plugin/{mod,commands,events,tool,visual}.rs`.
+  - Linhas no chão (`claim-lines = true`, o padrão mesmo num config antigo): blocos que só quem olha vê
+    (`send_block_change`), vidro com uma lanterna do mar embaixo e concreto nos
+    cantos. O bloco real não muda, e não quebra enquanto a linha aparece. Um desenho
+    por relação, para não depender da cor: inteira (seu), tracejada (clan),
+    pontilhada (amigo), zebrada com preto (outro). Aparecem com a pá na mão, com
+    `/claim ver` ou sempre (`border-always = false`). O terreno atual sai inteiro,
+    até onde há chunks carregados; os vizinhos, até 32 blocos. Não há partículas.
+    `claim-lines = false` é a chave de emergência: com `/claims reload`, todas as
+    linhas somem sem reiniciar e a proteção continua igual.
+  - Pá de Terreno (`/claim pa`), a única que marca cantos e mostra as linhas: indestrutível, não quebra
+    blocos, não dá dano, não pode ser guardada em baú ou fornalha, e some ao ser
+    jogada fora ou na morte sem `keepInventory`. Se um funil a levar até uma fornalha, a fornalha a apaga, sem
+    pepita. O `/claim pa` dá outra (espera de 5 s). A pá de ouro comum deixa de demarcar, e
+    clicar no chão com ela mostra um aviso na barra (a cada 30 s). O
+    graveto continua mostrando o dono.
+  - `/claim` sozinho mostra o menu (antes criava o terreno); `/claim criar <n>` usa o
+    tamanho (antes `/claim <n>` era o raio); `/claim max` mostra uma prévia e espera
+    `/claim confirmar` (o botão leva o código da prévia, e o do `/claim apagar` leva o id
+    do terreno, para um botão antigo não agir em outro); mais `info`, `lista`, `amigo`, `remover`, `apagar`, `ver` e
+    `cancelar`. Os comandos antigos (`/trust`, `/abandonclaim`...) ainda funcionam
+    para quem digita, mas não aparecem no `/help` nem no Tab.
+  - Mão secundária: o `PlayerInteractEvent` não diz qual mão clicou, então a proteção
+    olha as duas (balde, enxada, isqueiro...). A Pá de Terreno ali não faz nada: se
+    abrir caminho ou apagar fogueira, o bloco volta 2 ticks depois, no mundo do clique.
+  - `save` mantém `dirty` e escreve no log quando um dos arquivos não grava.
+  - A linha procura o chão pela colisão do bloco (passa por capim, folha e neve).
+  - Permissão de clan: a resposta do `clans` vale 30 s na proteção e no desenho.
+    Com o estado do plugin ocupado, a ação é recusada (antes, liberada).
+  - Com `RUST_LOG=debug`, o log diz por que cada ação foi liberada ou bloqueada. A cada 10 s
+    sai também `linhas em 10 s: ...`, com o custo do desenho: `atrasados=` conta quantas vezes um
+    jogador, com ou sem linha ligada, ficou para a vez seguinte porque o teto de 8 ms acabou
+    (0 = ninguém ficou de fora).
+  - Todas as regras e números: `docs/terrenos-visualizacao.md`, "Todas as regras".
 
 - `market` (mercado entre jogadores, issue #16; entra no servidor agora): em português, sem imposto
   nem taxa (quem vende recebe tudo). As pilas saem pelas licenças: sem licença, 2 anúncios no ar ao
@@ -247,7 +287,7 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   a categoria nova do `shop.toml` sobem à mão. Teste: `tests/bots/mercado.sh`.
 
 - `regions` e `claims`: o claims pergunta ao regions antes de criar ou aumentar um Terreno (pelo
-  `/claim`, pela pá de ouro ou ao redimensionar) e recusa se ele encosta numa região onde construir
+  `/claim criar`, pelo `/claim max`, pela Pá de Terreno ou ao redimensionar) e recusa se ele encosta numa região onde construir
   é proibido para o jogador ("Isso invade uma area protegida do servidor: spawn"). O `/claim`
   criava o Terreno direto, sem passar pelo regions, e um ficou no meio do spawn (-8..2, 5..15),
   travando um presente de Natal e as portas e botões dali para todo mundo. O regions responde
@@ -267,11 +307,12 @@ não tem cor de tag.
 
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
-- `basics-0.10.1-minevates.wasm` — SHA-256 `07d659a3940e1ea468150217bd8dcb39b1d2cacbf6b80ef55aa6b0539ef66976`
+- `basics-0.10.1-minevates.wasm`
+  sha256 `67d2cfe5d5511d8e56588f0ff5d68d2d4bb1b1fbbcbbded006a306c09d28ccd3`
 - `blocklog-0.10.1-minevates.wasm`
   sha256 `c440d66b8ca3e48708858e8edf218554cd8628d84cd85ac2f10977293624b793`
 - `claims-0.10.1-minevates.wasm`
-  sha256 `0c36647d36e4d135cfcc76869614dead6a1d802656b7a5c3b063f2cbc84d4667`
+  sha256 `a80a5325ba1d98b2080a2dbc2c7768301e6221f120af438186c10edd9e10e14b`
 - `clans-0.10.1-minevates.wasm`
   sha256 `882a2745862c7af1d26d81f649355de65f9ecc7a58e54aae6a4a643738c14313`
 - `eventos-minevates.wasm`

@@ -7,11 +7,3 @@ items = [
 ]
 cooldown = 86400
 everyone = true
-
-[kits.terreno]
-items = [
-    "minecraft:golden_shovel",
-    "minecraft:stick",
-]
-cooldown = 3600
-everyone = true

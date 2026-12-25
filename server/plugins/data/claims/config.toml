@@ -6,6 +6,7 @@ min-width = 5
 min-area = 100
 max-claims = 0
 claim-radius = 5
+# Quem marca os cantos e so a pa do /claim pa. Clicar com este item so mostra um aviso ensinando isso.
 claim-tool = "golden_shovel"
 inspect-tool = "stick"
 worlds = ["overworld"]
@@ -21,3 +22,16 @@ breed-limit = true
 breed-max-same = 40
 breed-max-total = 80
 breed-radius = 32.0
+# Linhas dos terrenos: vidro colorido no chao, com uma luz embaixo e concreto nos cantos. So quem olha
+# ve, e o bloco real nao muda nem quebra enquanto a linha aparece. Aparecem para quem segura a Pa de
+# Terreno ou usa /claim ver.
+# claim-lines = false e a chave de emergencia: desliga todas as linhas, previas e marcadores, sem
+# reiniciar (/claims reload), e o servidor fica como era antes delas. A protecao nao muda.
+claim-lines = true
+# Ate onde aparecem os terrenos vizinhos: em area livre (view-radius, em blocos) e em volta do
+# terreno onde o jogador esta (adjacent-margin). center-markers poe um bloco no centro de cada um.
+view-radius = 16
+adjacent-margin = 4
+center-markers = false
+# true = as linhas ja comecam ligadas para todo mundo, sem pa nem comando (/claim ver desliga).
+border-always = false

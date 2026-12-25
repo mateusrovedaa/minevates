@@ -158,6 +158,11 @@ pub fn log_info(message: &str) {
     pumpkin_plugin_api::logging::log(pumpkin_plugin_api::logging::LogLevel::Info, message);
 }
 
+/// MINEVATES PATCH: like `log_info`, shown only with `RUST_LOG=debug`; `claims` uses it to say why it allowed or refused.
+pub fn log_debug(message: &str) {
+    pumpkin_plugin_api::logging::log(pumpkin_plugin_api::logging::LogLevel::Debug, message);
+}
+
 /// Strip `&x` color codes for console logs.
 pub fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
