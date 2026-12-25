@@ -12,9 +12,9 @@ c "tp Olho 2.5 105 0.5"; c "gamemode creative Olho"
 c "setblock 0 100 0 minecraft:campfire[lit=true]"; c "setblock 4 100 0 minecraft:campfire[lit=false]"
 c "kill @e[type=!minecraft:player]"; sleep 1
 c "summon minecraft:cow 0.5 100.5 0.5"; c "summon minecraft:cow 4.5 100.5 0.5"
-sleep 4
+sleep 2   # 1 de dano a cada meio segundo: viva e ferida, longe de morrer
 vida() { q "data get entity @e[type=minecraft:cow,x=$1.5,y=100.5,z=0.5,distance=..0.9,limit=1] Health" | grep -oE "entity data: [0-9.]+f" | grep -oE "[0-9.]+"; }
-ferida() { local v; v=$(vida 0); [ -n "$v" ] && awk "BEGIN{exit !($v < 10)}"; }
+ferida() { local v; v=$(vida 0); [ -n "$v" ] && awk "BEGIN{exit !($v > 0 && $v < 10)}"; }
 inteira() { [ "$(vida 4)" = "10" ]; }
 morta() { for _ in $(seq 15); do tem "execute if entity @e[type=minecraft:cow,x=0.5,y=100.5,z=0.5,distance=..0.9]" "Test failed" && return; sleep 1; done; return 1; }
 confere "vaca em cima da fogueira acesa leva dano" ferida
