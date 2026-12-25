@@ -438,7 +438,21 @@ details.log li b{color:var(--ink)}
   <h2>Novidades</h2>
   <p>O que mudou no servidor, da atualização mais recente para a mais antiga. Clique para abrir. Os avisos saem também no canal de changelog do Discord. O número ao lado de um item (como <a href="https://github.com/mateusrovedaa/minevates/issues/44">#44</a>) leva à issue do GitHub onde ele foi pedido e discutido.</p>
 
-  <details class="log" open><summary>24/12 <span>atualização com reinício</span></summary><div>
+  <details class="log" open><summary>Próxima atualização <span>atualização com reinício</span></summary><div>
+    <h4>Correções</h4>
+    <ul>
+      <li>Os mapas (de tesouro, de exploração e os comuns) continuam com o desenho e o marcador depois que o servidor reinicia. Antes voltavam em branco (<a href="https://github.com/mateusrovedaa/minevates/issues/4">#4</a>, feito pelo Lucas).</li>
+      <li>Trocar de item no meio da comida gastava o item da mão (picareta, machado, espada, barras de ferro...) no lugar da comida. Agora, como no jogo original, trocar de item para de comer e não gasta nada (<a href="https://github.com/mateusrovedaa/minevates/issues/176">#176</a>, relatado pelo Lucas).</li>
+      <li>Mob em cima de fogueira acesa volta a levar dano, como no jogo original: câmaras de fogueira, como as de farm de raid e de comida assada, voltam a matar (<a href="https://github.com/mateusrovedaa/minevates/issues/165">#165</a>).</li>
+      <li>No login, quem ainda não digitou a senha fica parado até entrar, sem chat, comandos ou itens. A liberação vale por visita: cada vez que você entra, digita a senha de novo.</li>
+    </ul>
+    <h4>Mudanças</h4>
+    <ul>
+      <li>A entrada pelo Bedrock (celular e console) está desligada por enquanto. Dá para entrar só pelo Minecraft Java.</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>24/12 <span>atualização com reinício</span></summary><div>
     <h4>Correções</h4>
     <ul>
       <li>No <b>/market</b>, todos os livros encantados apareciam juntos num só livro, sem mostrar o encantamento. Agora cada encantamento tem o seu ícone, com o encantamento à mostra e a sua menor oferta. O mesmo vale para poções e flechas com efeito (<a href="https://github.com/mateusrovedaa/minevates/issues/16">#16</a>).</li>
@@ -450,10 +464,6 @@ details.log li b{color:var(--ink)}
     <h4>Desempenho</h4>
     <ul>
       <li>Os aldeões e os outros mobs pesam menos no servidor: cada um procurava itens e obstáculos entre todos os bichos em volta, e numa farm de aldeões isso é muita gente. Agora cada busca olha só o que interessa. Numa cópia da farm de ferro do servidor, cada aldeão ficou 17% mais leve, sem mudar nada no jogo (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
-    </ul>
-    <h4>Correções</h4>
-    <ul>
-      <li>Os mapas continuam salvos com o desenho e o marcador mesmo depois de reinícios do servidor (<a href="https://github.com/mateusrovedaa/minevates/issues/4">#4</a>).</li>
     </ul>
   </div></details>
 
