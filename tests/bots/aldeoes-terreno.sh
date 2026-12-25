@@ -17,7 +17,7 @@ plantacao() {  # $1 = x0: trigo maduro em x0..x0+4, z -2..2, agua no meio, compo
   c "setblock $((x0+2)) 120 4 minecraft:composter"
   c "summon minecraft:villager $((x0+2)).5 120 3.5"
 }
-c "time set 1000"; c "gamerule do_daylight_cycle false"
+c "time set 1000"
 plantacao -2    # dentro do terreno da Alice
 plantacao 30    # fora
 sleep 120

@@ -58,13 +58,13 @@ a cada push: depois de ajustar, comente `@coderabbitai review` no PR.
 
 Precisa de [Rust](https://rustup.rs) (stable) e do alvo WebAssembly:
 
-    rustup target add wasm32-wasip2
+    rustup target add wasm32-wasip3
 
 ### Compilar e testar um plugin
 
     cd plugins
     cargo test -p basics                                    # testes de unidade
-    cargo build --release --target wasm32-wasip2 -p basics  # gera target/wasm32-wasip2/release/basics.wasm
+    cargo build --release --target wasm32-wasip3 -p basics  # gera target/wasm32-wasip3/release/basics.wasm
 
 O CI roda `cargo test --workspace` em todo PR.
 

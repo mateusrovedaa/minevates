@@ -15,7 +15,7 @@
 source "$(dirname "$0")/lib.sh"
 servidor
 bot Raid "wait 1500; quit"
-c "difficulty easy"; c "gamerule do_daylight_cycle false"; c "time set 1000"; c "gamemode creative Raid"
+c "difficulty easy"; c "time set 1000"; c "gamemode creative Raid"
 
 # teste "<execute if ...>": "Test passed" ou "Test failed", esperando ate 10 s a resposta do console
 # (com a maquina ocupada ela pode passar de 1 s); vazio se a consulta deu erro, e ai nada confere.
@@ -82,18 +82,25 @@ onda() {
 }
 # ate 3 raids: so tenta de novo se a anterior acabou (no jogo oficial tambem acaba se nao acha lugar)
 nasceu() { for _ in 1 2 3; do onda && return; sumiu || return 1; done; return 1; }
-# posicao (em blocos) de um saqueador no chao (OnGround 1b) perto da vila: px py pz
-no_chao() {
-  for _ in $(seq 20); do
-    local d p
-    d=$(q "data get entity @e[type=minecraft:pillager,$perto,limit=1]")
-    echo "$d" | grep -qE 'OnGround: ?1b' && p=$(echo "$d" | grep -oE 'Pos: ?\[[^]]*\]' | tail -1) && [ -n "$p" ] || continue
-    read -r px py pz <<< "$(echo "$p" | sed 's/Pos://' | tr -d '[]d,' | awk 'function f(v){return v<int(v)?int(v)-1:int(v)} {print f($1), f($2), f($3)}')"
-    return
-  done
-  return 1
+# nascidos: "x y z" (blocos) de onde nasceram os saqueadores (type=106) criados depois da linha N. A
+# posicao e a do pacote que os cria no bot: depois eles andam.
+nascidos() {
+  tail -n +$((N + 1)) "$W/Raid.log" | awk '
+    function f(v) { return v < int(v) ? int(v) - 1 : int(v) }
+    $1 == "ENTITY" && $3 == "type=106" { split(substr($5, 4), p, ","); print f(p[1]), f(p[2]), f(p[3]) }' | sort -u
 }
-entre() { [ -n "$1" ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
+# nasceram <x1> <x2> <y> <z1> <z2>: a onda toda (ao menos um) nasceu dentro dessa area
+nasceram() {
+  nascidos | awk -v x1="$1" -v x2="$2" -v y="$3" -v z1="$4" -v z2="$5" '
+    $1 < x1 || $1 > x2 || $2 != y || $3 < z1 || $3 > z2 { fora++ }
+    END { exit !(NR && !fora) }'
+}
+# em_pedra: embaixo de cada ponto de nascimento ha pedra em y 280
+em_pedra() {
+  local l x y z; l=$(nascidos); [ -n "$l" ] || return 1
+  while read -r x y z; do e "$x 280 $z" minecraft:stone || return 1; done <<< "$l"
+}
+onde() { sleep 1; echo "  saqueadores nasceram em:" $(nascidos | tr ' ' ','); }
 
 echo "1. plataforma lisa de pedra cercada de agua"
 lugar 0
@@ -105,12 +112,9 @@ confere "agua em volta" e "$((X + 14)) 280 0" minecraft:water
 vila
 confere "a onda nasceu" nasceu
 confere "a raid comecou (a barra apareceu)" barra
-px=; py=; pz=
-confere "um saqueador parado no chao" no_chao; echo "  saqueador em ${px:-?} ${py:-?} ${pz:-?}"
-confere "nasceu em cima da plataforma (y 281)" entre "$py" 281 281
-confere "dentro da plataforma" entre "$px" $((X - 12)) $((X + 12))
-confere "dentro da plataforma (z)" entre "$pz" -12 12
-confere "embaixo dos pes ha pedra" e "$px 280 $pz" minecraft:stone
+onde
+confere "a onda toda nasceu em cima da plataforma (y 281)" nasceram $((X - 12)) $((X + 12)) 281 -12 12
+confere "embaixo dos pes ha pedra" em_pedra
 
 echo "2. um unico bloco valido, numa coluna que so o floor alcanca"
 lugar 600
@@ -119,11 +123,8 @@ vila
 poco $((X - 2)) $((X - 2)) -2 -2
 confere "a onda nasceu" nasceu
 confere "a raid comecou (a barra apareceu)" barra
-px=; py=; pz=
-confere "um saqueador parado no chao" no_chao; echo "  saqueador em ${px:-?} ${py:-?} ${pz:-?}"
-confere "nasceu no bloco (x)" entre "$px" $((X - 2)) $((X - 2))
-confere "nasceu no bloco (z)" entre "$pz" -2 -2
-confere "nasceu no bloco (y 305)" entre "$py" 305 305
+onde
+confere "a onda toda nasceu no bloco unico (y 305)" nasceram $((X - 2)) $((X - 2)) 305 -2 -2
 
 echo "3. nenhum lugar valido"
 lugar 1200
@@ -146,9 +147,6 @@ longe() { for _ in $(seq 10); do tem "data get entity Raid Pos" "$((X + 16)).5" 
 confere "o jogador esta a 16 blocos da bancada" longe
 confere "a onda nasceu" nasceu
 confere "a raid comecou (a barra apareceu)" barra
-px=; py=; pz=
-confere "um saqueador parado no chao" no_chao; echo "  saqueador em ${px:-?} ${py:-?} ${pz:-?}"
-confere "nasceu na pedra perto da bancada (x)" entre "$px" $((X - 2)) "$X"
-confere "nasceu na pedra perto da bancada (z)" entre "$pz" -2 0
-confere "nasceu na pedra perto da bancada (y 305)" entre "$py" 305 305
+onde
+confere "a onda toda nasceu na pedra perto da bancada (y 305)" nasceram $((X - 2)) "$X" 305 -2 0
 fim

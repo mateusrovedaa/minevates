@@ -3,15 +3,18 @@
 # golpe PvP nos 15 s antes da morte). WASM_DIR deve apontar para o basics novo.
 source "$(dirname "$0")/lib.sh"
 servidor basics
-ATAQUES=$(for i in $(seq 1 15); do printf 'attack type=159; wait 1; '; done)
-bot Cavador "wait 16; dig 1 119 2 1; wait 1; dig 2 119 2 1; wait 1; dig 3 119 2 1; wait 30; quit"
-bot Alvo "wait 50; quit"
-bot Matador "wait 16; $ATAQUES wait 5; quit"
-for b in Cavador Alvo Matador; do c "gamemode survival $b"; done
-c "tp Cavador 2.5 120 3.5"; c "tp Matador 0.5 120 0.5"; c "tp Alvo 1.5 120 0.5"
+ATAQUES=$(for i in $(seq 1 15); do printf 'attack type=161; wait 1; '; done)
+bot Alvo "wait 60; quit"
+bot Matador "wait 10; $ATAQUES wait 2; quit"
+for b in Alvo Matador; do c "gamemode survival $b"; done
+c "tp Matador 0.5 120 0.5"; c "tp Alvo 1.5 120 0.5"
 c "fill -4 119 -4 6 119 4 minecraft:stone"; c "fill -4 120 -4 6 124 4 minecraft:air"
-c "give Cavador minecraft:diamond_pickaxe"; c "give Matador minecraft:netherite_sword"
-sleep 30
+c "give Matador minecraft:netherite_sword"
+sleep 28
+# o Cavador so entra depois: com ele no servidor, `type=161` podia ser ele em vez do Alvo
+bot Cavador "wait 10; dig 1 119 2 1; wait 1; dig 2 119 2 1; wait 1; dig 3 119 2 1; wait 30; quit"
+c "gamemode survival Cavador"; c "tp Cavador 2.5 120 3.5"; c "give Cavador minecraft:diamond_pickaxe"
+sleep 18
 c "kill Cavador"; sleep 1
 confere "/ranking blocos tem Cavador com 3" tem "ranking blocos" "1. Cavador .*3"
 confere "/ranking mortes tem Alvo" tem "ranking mortes" "Alvo"

@@ -17,7 +17,7 @@ LENTO="cmd tick rate 1; wait 1.5"; NORMAL="cmd tick rate 20"
 # Cada rajada dos toques rapidos (aperto, soltura e, na parte 3, o clique) fica entre dois `stats`
 # mandados junto com ela. O tick do jogador soma 1 ao tempo de jogo (play_time) a cada tick: igual
 # nas duas respostas quer dizer que nenhum tick rodou no meio da rajada.
-MCBOT_META=1 bot Alice "wait 8; $LENTO; vehicle 0.5 130.3 0.5; vehicle 0.5 130.6 0.5; input 32; vehicle 0.5 130.9 0.5; wait 1.5; input 0; $NORMAL; wait 6; $LENTO; stats; input 32; input 0; stats; wait 2.5; $NORMAL; wait 5; $LENTO; stats; input 32; input 0; interact type=59; stats; wait 2.5; $NORMAL; wait 1; quit"
+MCBOT_META=1 bot Alice "wait 8; $LENTO; vehicle 0.5 130.3 0.5; vehicle 0.5 130.6 0.5; input 32; vehicle 0.5 130.9 0.5; wait 1.5; input 0; $NORMAL; wait 6; $LENTO; stats; input 32; input 0; stats; wait 2.5; $NORMAL; wait 5; $LENTO; stats; input 32; input 0; interact type=60; stats; wait 2.5; $NORMAL; wait 1; quit"
 c "op Alice"
 c "fill -8 100 -8 8 100 8 minecraft:stone"
 c "tp Alice 0.5 101 0.5"
@@ -51,7 +51,7 @@ montou_de_novo() { [ "$(montaram)" -ge 2 ]; }
 confere "monta de novo" montou_de_novo
 confere "um toque rapido no shift tambem desce" desceu_de_novo
 
-# parte 3: a pe, em cima do ghast, toque no shift e clique no ghast no mesmo tick (59 = happy ghast)
+# parte 3: a pe, em cima do ghast, toque no shift e clique no ghast no mesmo tick (60 = happy ghast)
 sleep 9
 montou_a_pe() { [ "$(montaram)" -ge 3 ]; }
 continua() { [ "$(desceram)" -eq 2 ]; }

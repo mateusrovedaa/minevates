@@ -19,13 +19,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-wasip2
+          targets: wasm32-wasip3
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: plugins
       # bedrock (plugin nativo, fora do servidor) ainda nao compila contra o Pumpkin do pin:
       # a API nativa dele mudou (`pumpkin::plugin::EventHandler` nao existe mais)
       - run: cargo test --workspace --exclude bedrock --quiet
+      # Os 14 plugins do servidor (server/plugins/PLUGINS.txt) tem de compilar como componente WASM
+      - run: >-
+          cargo build --release --target wasm32-wasip3 -p basics -p blocklog -p claims -p clans -p eventos
+          -p graves -p login -p market -p oldpvp -p perms -p regions -p rewards -p scripts -p skins
 
   checagens:
     name: Checagens do PR

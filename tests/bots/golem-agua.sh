@@ -7,7 +7,7 @@ source "$(dirname "$0")/lib.sh"
 servidor
 bot Olho "wait 60; quit"   # mantem o chunk carregado
 c "tp Olho 0.5 127 0.5"; c "gamemode creative Olho"   # em cima do teto de vidro
-c "difficulty easy"; c "gamerule do_daylight_cycle false"; c "time set 1000"
+c "difficulty easy"; c "gamerule advance_time false"; c "time set 1000"
 c "fill -6 118 -6 6 126 6 minecraft:glass"; c "fill -5 119 -5 5 125 5 minecraft:air"
 c "fill -5 118 -5 5 118 5 minecraft:stone"   # golem nao nasce em cima de vidro
 c "fill -5 119 -5 5 119 5 minecraft:water"   # piso de agua parada em cima da pedra

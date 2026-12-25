@@ -27,7 +27,7 @@ bot Bob "wait 120; quit"
 bot Olho "wait 120; quit"
 c "gamemode survival Bob"; c "clear Bob"; c "tp Bob 30.5 120 0.5"   # longe ate a hora de pegar
 c "tp Olho 0.5 140 0.5"; c "gamemode spectator Olho"
-c "difficulty easy"; c "gamerule do_daylight_cycle false"; c "time set 6000"
+c "difficulty easy"; c "gamerule advance_time false"; c "time set 6000"
 c "fill -8 119 -8 47 119 8 minecraft:stone"; c "fill -8 120 -8 47 126 8 minecraft:air"
 sleep 2; c "kill @e[type=minecraft:item]"; sleep 1
 

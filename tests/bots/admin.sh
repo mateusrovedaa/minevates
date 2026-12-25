@@ -15,7 +15,7 @@ confere "ligado: nao perde fome" tem "data get entity Alice foodLevel" "data: 20
 confere "ligado: some do mundo para quem esta online" grep -q "^REMOVED" "$W/Bob.log"
 confere "ligado: some do tab" grep -q "^LISTED false\|^INFOREMOVE" "$W/Bob.log"
 sleep 12
-confere "desligado: fica visivel" nao tem "data get entity Alice active_effects" "minecraft:invisibility"
+confere "desligado: fica visivel" sem "data get entity Alice" "minecraft:invisibility"
 c "damage Alice 6"
-confere "desligado: leva dano de novo" nao tem "data get entity Alice Health" "data: 20"
+confere "desligado: leva dano de novo" sem "data get entity Alice Health" "data: 20"
 fim

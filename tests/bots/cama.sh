@@ -3,7 +3,7 @@
 # "ocupada" para sempre e so voltava quebrando e colocando de novo.
 source "$(dirname "$0")/lib.sh"
 servidor
-c "gamerule doDaylightCycle false"; c "time set 18000"
+c "gamerule advance_time false"; c "time set 18000"
 bot Dorme "wait 12; use 2 120 0; wait 6; quit"
 bot Tp "wait 12; use 2 120 4; wait 12; quit"
 bot Olho "wait 40; quit"   # fica online: sem ninguem perto o chunk descarrega e o bloco le como ar

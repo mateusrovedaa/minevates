@@ -4,7 +4,7 @@
 # jogador deitado no chao e depois dentro do chao, ate alguem sair e entrar.
 source "$(dirname "$0")/lib.sh"
 servidor
-c "gamerule doDaylightCycle false"; c "time set 18000"
+c "gamerule advance_time false"; c "time set 18000"
 bot Dorme "wait 12; use 3 120 0; wait 6; leavebed; wait 20; quit"
 MCBOT_META=1 bot Olho "wait 50; quit"
 sleep 3

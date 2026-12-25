@@ -37,7 +37,7 @@
 //! for one slot (5 is the helmet in the player's own window 0), `BOSS <uuid start> <action>` for a
 //! boss bar packet (0 add, 1 remove, 2 health, 3 title), `DATA window index value` for a
 //! number of the window (a beacon's levels, a furnace's progress), `WINDOWCLOSED`, `LISTED true|false`
-//! when someone is shown in or hidden from the tab list, `INFOREMOVE <n>` when n leave it.
+//! when someone is shown in or hidden from the tab list, `INFOREMOVE <n>` when n leave it, `BADINFO` when a tab list packet cannot be read.
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc;
@@ -47,9 +47,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::{clientbound as cb, serverbound as sb};
 
-const PROTOCOL: i32 = 777; // 26.3, matches the pinned Pumpkin tag
+const PROTOCOL: i32 = 779; // 26.4.1, matches the pinned Pumpkin rev
 
 // ---- wire -----------------------------------------------------------------
 
@@ -107,8 +108,9 @@ impl Rd<'_> {
     }
 }
 
-/// Collect the visible text of a network-NBT text component (strings of `text`, `translate`, list items).
-fn nbt_text(data: &[u8]) -> String {
+/// Collect the visible text of a network-NBT text component (strings of `text`, `translate`, list items)
+/// into `out`, consuming it from `r`. `None` when the data ends early or has an unknown tag.
+fn nbt_read(r: &mut Rd, out: &mut Vec<String>) -> Option<()> {
     fn walk(r: &mut Rd, tag: u8, key: &str, out: &mut Vec<String>) -> Option<()> {
         match tag {
             1 => drop(r.take(1)?),
@@ -154,12 +156,14 @@ fn nbt_text(data: &[u8]) -> String {
         }
         Some(())
     }
-    let mut r = Rd(data);
+    let t = r.take(1)?[0];
+    walk(r, t, "", out)
+}
+
+/// The visible text of a component; what could be read of it, if it is broken.
+fn nbt_text(data: &[u8]) -> String {
     let mut out = Vec::new();
-    if let Some(&t) = r.0.first() {
-        r.0 = &r.0[1..];
-        let _ = walk(&mut r, t, "", &mut out);
-    }
+    let _ = nbt_read(&mut Rd(data), &mut out);
     out.join("")
 }
 
@@ -365,6 +369,81 @@ fn packet_name(id: i32) -> String {
     known.iter().find(|(n, _)| *n == id).map_or_else(|| format!("packet_{id}"), |(_, name)| (*name).to_owned())
 }
 
+/// The lines of a player info update: `LISTED true|false` when that is all it changes, `INFO <name>
+/// skin=..` for each added player (whether a skin, the textures property, came with them). The fields
+/// of an entry come in the order of the action bits, and all are read to reach the next entry. `BADINFO`
+/// ends the list when the packet cannot be read to the end.
+fn player_info(body: &[u8]) -> Vec<String> {
+    fn entry(r: &mut Rd, actions: u8, out: &mut Vec<String>) -> Option<()> {
+        r.take(16)?; // uuid
+        let mut add = None;
+        if actions & 0x01 != 0 {
+            let name = r.string()?;
+            let mut skin = String::from("none");
+            for _ in 0..r.varint()? {
+                let (key, value) = (r.string()?, r.string()?);
+                let signed = r.take(1)?[0] != 0;
+                if signed {
+                    r.string()?;
+                }
+                if key == "textures" {
+                    // The value is base64 JSON; its length and tail tell two skins apart
+                    skin = format!("{}:{}:signed={signed}", value.len(), &value[value.len().saturating_sub(12)..]);
+                }
+            }
+            add = Some(format!("INFO {name} skin={skin}"));
+        }
+        out.extend(add);
+        if actions & 0x02 != 0 && r.take(1)?[0] != 0 {
+            r.take(24)?; // chat session: id, expiry
+            for _ in 0..2 {
+                let n = r.varint()? as usize; // public key, signature
+                r.take(n)?;
+            }
+        }
+        if actions & 0x04 != 0 {
+            r.varint()?; // game mode
+        }
+        if actions & 0x08 != 0 {
+            let listed = r.take(1)?[0] != 0;
+            if actions == 0x08 {
+                out.push(format!("LISTED {listed}"));
+            }
+        }
+        if actions & 0x10 != 0 {
+            r.varint()?; // latency
+        }
+        if actions & 0x20 != 0 && r.take(1)?[0] != 0 {
+            nbt_read(r, &mut Vec::new())?; // display name
+        }
+        if actions & 0x40 != 0 {
+            r.varint()?; // list order
+        }
+        if actions & 0x80 != 0 {
+            r.take(1)?; // hat
+        }
+        Some(())
+    }
+    let mut r = Rd(body);
+    let mut out = Vec::new();
+    let actions = r.take(1).map_or(0, |b| b[0]);
+    let mut all = || {
+        for _ in 0..r.varint()? {
+            entry(&mut r, actions, &mut out)?;
+        }
+        Some(())
+    };
+    if all().is_none() {
+        out.push("BADINFO".to_owned());
+    }
+    out
+}
+
+/// The newest entity of a type that the server still shows us (`type=N` in a script).
+fn newest(seen: &[(i32, i32)], kind: i32) -> Option<i32> {
+    seen.iter().rev().find(|(k, _)| *k == kind).map(|(_, eid)| *eid)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
@@ -389,14 +468,16 @@ fn main() {
     b.extend_from_slice(&[0u8; 16]);
     conn.send(sb::login::HELLO.0, &b).expect("login start");
 
-    // Login
+    // Login. Since 26.4 the compression announced here only starts after our acknowledgement.
+    let mut threshold = None;
     loop {
         let (id, body) = conn.recv().expect("login read");
         let mut r = Rd(&body);
-        if id == cb::login::LOGIN_COMPRESSION.0 {
-            conn.threshold = r.varint().map(|t| t.max(0) as usize);
+        if id == cb::login::SETUP_COMPRESSION.0 {
+            threshold = r.varint().map(|t| t.max(0) as usize);
         } else if id == cb::login::LOGIN_FINISHED.0 {
             conn.send(sb::login::LOGIN_ACKNOWLEDGED.0, &[]).expect("login ack");
+            conn.threshold = threshold;
             println!("LOGIN ok");
             break;
         } else if id == cb::login::LOGIN_DISCONNECT.0 {
@@ -457,8 +538,8 @@ fn main() {
     let pos = Arc::new(Mutex::new(None::<Pos>));
     // The window that is open (0 = the player's own inventory) and its latest state id
     let window = Arc::new(Mutex::new((0i32, 0i32)));
-    // The newest entity of each type the server showed us (type number -> entity id)
-    let seen = Arc::new(Mutex::new(std::collections::HashMap::<i32, i32>::new()));
+    // The entities the server is showing us, oldest first: (type number, entity id)
+    let seen = Arc::new(Mutex::new(Vec::<(i32, i32)>::new()));
     // MCBOT_META=1: print what entities are told (`META`, `PASSENGERS`, `REMOVED`) and count
     // every play packet for the `counts` step
     let meta = std::env::var("MCBOT_META").is_ok_and(|v| !v.is_empty() && v != "0");
@@ -503,11 +584,13 @@ fn main() {
                     let eid = r.varint().unwrap_or(-1);
                     let _uuid = r.take(16);
                     let kind = r.varint().unwrap_or(-1);
-                    seen.lock().unwrap().insert(kind, eid);
+                    seen.lock().unwrap().push((kind, eid));
                     kinds.insert(eid, kind);
                     // then x y z, velocity (LpVec3: 0, or 6 bytes plus a varint when bit 4 is set),
                     // three rotation bytes, data (owner id of a projectile, facing of a frame...)
-                    let _pos = r.take(24);
+                    let pos: Vec<f64> = (0..3)
+                        .filter_map(|_| r.take(8).map(|b| f64::from_be_bytes(b.try_into().unwrap())))
+                        .collect();
                     let lp = r.take(1).map_or(0, |b| b[0]);
                     if lp != 0 {
                         let _ = r.take(5);
@@ -517,7 +600,8 @@ fn main() {
                     }
                     let _rot = r.take(3);
                     let data = r.varint().unwrap_or(-1);
-                    println!("ENTITY {eid} type={kind} data={data}");
+                    let at: Vec<String> = pos.iter().map(|v| format!("{v:.2}")).collect();
+                    println!("ENTITY {eid} type={kind} data={data} at={}", at.join(","));
                 } else if meta && id == cb::play::ENTITY_POSITION_SYNC.0 {
                     // MINEVATES PATCH: where the server says another entity is, for tests/bots/cama-posicao.sh
                     let eid = r.varint().unwrap_or(-1);
@@ -538,8 +622,8 @@ fn main() {
                 } else if id == cb::play::SET_ENTITY_DATA.0 {
                     let eid = r.varint().unwrap_or(-1);
                     let data = entity_data(&mut r);
-                    // A fishing bobber (type 160) whose "biting" flag (index 9) turned on: the `fish` step reels in
-                    if kinds.get(&eid) == Some(&160) && data.split(' ').any(|d| d == "9:true") {
+                    // A fishing bobber whose "biting" flag (index 9) turned on: the `fish` step reels in
+                    if kinds.get(&eid) == Some(&i32::from(EntityType::FISHING_BOBBER.id)) && data.split(' ').any(|d| d == "9:true") {
                         bite.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                     if meta {
@@ -565,10 +649,14 @@ fn main() {
                 } else if meta && id == cb::play::SET_ENTITY_LINK.0 {
                     let (attached, holder) = (r.i32().unwrap_or(-1), r.i32().unwrap_or(-1));
                     println!("LINK {attached} {holder}");
-                } else if meta && id == cb::play::REMOVE_ENTITIES.0 {
+                } else if id == cb::play::REMOVE_ENTITIES.0 {
                     let n = r.varint().unwrap_or(0);
-                    let ids: Vec<String> = (0..n).filter_map(|_| r.varint()).map(|v| v.to_string()).collect();
-                    println!("REMOVED [{}]", ids.join(","));
+                    let ids: Vec<i32> = (0..n).filter_map(|_| r.varint()).collect();
+                    seen.lock().unwrap().retain(|(_, eid)| !ids.contains(eid));
+                    if meta {
+                        let ids: Vec<String> = ids.iter().map(i32::to_string).collect();
+                        println!("REMOVED [{}]", ids.join(","));
+                    }
                 } else if id == cb::play::KEEP_ALIVE.0 {
                     let _ = conn.lock().unwrap().send(sb::play::KEEP_ALIVE.0, &body);
                 } else if id == cb::play::PING.0 {
@@ -707,54 +795,8 @@ fn main() {
                     let hex: String = r.take(16).unwrap_or_default().iter().map(|b| format!("{b:02x}")).collect();
                     println!("PACKPOP {}", if all { "all".to_owned() } else { hex });
                 } else if id == cb::play::PLAYER_INFO_UPDATE.0 {
-                    // "Add player" entries: who, and whether a skin (the textures property) came with them.
-                    // Entries are read as long as their other fields are the plain ones (no chat session, no display name).
-                    let actions = r.take(1).map_or(0, |b| b[0]);
-                    let count = r.varint().unwrap_or(0);
-                    if actions == 0x08 {
-                        // Only "update listed": shown in or hidden from the tab list
-                        for _ in 0..count.min(64) {
-                            let _uuid = r.take(16);
-                            println!("LISTED {}", r.take(1).is_some_and(|b| b[0] != 0));
-                        }
-                    }
-                    if actions & 1 != 0 {
-                        for _ in 0..count.min(64) {
-                            let _uuid = r.take(16);
-                            let name = r.string().unwrap_or_default();
-                            let props = r.varint().unwrap_or(0);
-                            let mut skin = String::from("none");
-                            for _ in 0..props.min(4) {
-                                let (key, value) = (r.string().unwrap_or_default(), r.string().unwrap_or_default());
-                                let signed = r.take(1).is_some_and(|b| b[0] != 0);
-                                if signed {
-                                    let _ = r.string();
-                                }
-                                if key == "textures" {
-                                    // The value is base64 JSON; its length and tail tell two skins apart
-                                    skin = format!("{}:{}:signed={signed}", value.len(), &value[value.len().saturating_sub(12)..]);
-                                }
-                            }
-                            println!("INFO {name} skin={skin}");
-                            if actions & 0x22 != 0 {
-                                break;
-                            }
-                            if actions & 0x04 != 0 {
-                                let _ = r.varint();
-                            }
-                            if actions & 0x08 != 0 {
-                                let _ = r.take(1);
-                            }
-                            if actions & 0x10 != 0 {
-                                let _ = r.varint();
-                            }
-                            if actions & 0x40 != 0 {
-                                let _ = r.varint();
-                            }
-                            if actions & 0x80 != 0 {
-                                let _ = r.take(1);
-                            }
-                        }
+                    for line in player_info(&body) {
+                        println!("{line}");
                     }
                 } else if id == cb::play::PLAYER_INFO_REMOVE.0 {
                     println!("INFOREMOVE {}", r.varint().unwrap_or(0));
@@ -991,7 +1033,7 @@ fn main() {
                 // interact <entity id | type=N>: right click an entity (26.1+ layout: id, hand, where,
                 // sneaking). `type=N` picks the newest entity of that type the server showed us.
                 let target = match rest.trim().strip_prefix("type=") {
-                    Some(kind) => kind.parse::<i32>().ok().and_then(|k| seen.lock().unwrap().get(&k).copied()),
+                    Some(kind) => kind.parse::<i32>().ok().and_then(|k| newest(&seen.lock().unwrap(), k)),
                     None => rest.trim().parse::<i32>().ok(),
                 };
                 if let Some(eid) = target {
@@ -1012,7 +1054,7 @@ fn main() {
                     Some(kind) => {
                         let (kind, add) = kind.split_once('+').unwrap_or((kind, "0"));
                         let add = add.parse::<i32>().unwrap_or(0);
-                        kind.parse::<i32>().ok().and_then(|k| seen.lock().unwrap().get(&k).copied()).map(|id| id + add)
+                        kind.parse::<i32>().ok().and_then(|k| newest(&seen.lock().unwrap(), k)).map(|id| id + add)
                     }
                     None => rest.trim().parse::<i32>().ok(),
                 };
@@ -1028,7 +1070,8 @@ fn main() {
                 // dialog <id>: press a dialog button whose action is a custom click with that id
                 let mut b = Vec::new();
                 put_str(&mut b, rest.trim());
-                b.push(0); // no payload
+                put_varint(&mut b, 1); // payload length
+                b.push(0); // an End tag: no payload
                 let _ = conn.lock().unwrap().send(sb::play::CUSTOM_CLICK_ACTION.0, &b);
                 println!("DIALOGCLICK {}", rest.trim());
             }
@@ -1111,4 +1154,35 @@ fn main() {
         }
     }
     let _ = conn.lock().unwrap().stream.shutdown(std::net::Shutdown::Both);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn player_info_reads_every_entry_past_a_display_name() {
+        // add + listed + display name + list order, two players
+        let mut body = vec![0x01 | 0x08 | 0x20 | 0x40, 2];
+        for name in ["Ana", "Bia"] {
+            body.extend_from_slice(&[0; 16]);
+            body.push(3);
+            body.extend_from_slice(name.as_bytes());
+            body.push(0); // no properties
+            body.push(1); // listed
+            body.push(1); // has a display name: {text:"x"}
+            body.extend_from_slice(&[10, 8, 0, 4, b't', b'e', b'x', b't', 0, 1, b'x', 0]);
+            body.push(5); // list order
+        }
+        assert_eq!(super::player_info(&body), ["INFO Ana skin=none", "INFO Bia skin=none"]);
+        // cut inside the second display name: reported, not silently skipped
+        assert_eq!(super::player_info(&body[..body.len() - 4]), ["INFO Ana skin=none", "INFO Bia skin=none", "BADINFO"]);
+    }
+
+    #[test]
+    fn newest_of_a_type_falls_back_when_the_last_one_is_removed() {
+        let mut seen = vec![(145, 1), (30, 2), (145, 3)];
+        assert_eq!(super::newest(&seen, 145), Some(3));
+        seen.retain(|(_, eid)| *eid != 3);
+        assert_eq!(super::newest(&seen, 145), Some(1));
+        assert_eq!(super::newest(&seen, 7), None);
+    }
 }
