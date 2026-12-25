@@ -385,7 +385,7 @@ pub struct Waiting {
     pub last_remind: u64,
 }
 
-/// Only a visit that is known to be through is free: no state (busy) or unknown visit is held.
+/// MINEVATES PATCH: only a visit that is known to be through is free: no state (busy) or unknown visit is held.
 /// `state` is (waiting, passed).
 pub fn held(state: Option<(&HashMap<String, Waiting>, &HashMap<String, u32>)>, key: &str, session: u32) -> bool {
     state.is_none_or(|(_, passed)| passed.get(key) != Some(&session))

@@ -71,7 +71,7 @@ fn key(p: &Player) -> String {
     format!("{:016x}{:016x}", id.high, id.low)
 }
 
-/// The visit: unlike the UUID, the entity id is new on every join.
+/// MINEVATES PATCH: the visit. Unlike the UUID, the entity id is new on every join.
 fn session(p: &Player) -> u32 {
     p.as_entity().get_id()
 }
@@ -162,7 +162,7 @@ fn is_held(p: &Player) -> bool {
     auth::held(state, &key(p), session(p))
 }
 
-/// Decides once per visit whether it has to give the password. The join event does it; a command,
+/// MINEVATES PATCH: decides once per visit whether it has to give the password. The join event does it; a command,
 /// a chat line or `on_tick` do it for a visit the join event did not reach.
 fn admit(st: &mut State, p: &Player) {
     let (k, visit) = (key(p), session(p));
