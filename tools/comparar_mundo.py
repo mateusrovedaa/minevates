@@ -56,6 +56,7 @@ ESPERADAS = [
      "restore_open_sky (chunk/format/mod.rs), como o vanilla lê"),
     # o que o servidor muda só por ter ligado e desligado
     (r"^level\.dat(_old)? \| Data\.LastPlayed \| valor mudou$", "o servidor ligou"),
+    (r"^level\.dat(_old)? \| Data\.Time \| andou$", "o servidor tickou entre ligar e parar"),
     (r"^level\.dat(_old)? \| Data\.Version\.(Name|Id) \| valor mudou$", "versão do servidor que gravou"),
     (r"^data/minecraft/world_clocks\.dat \| data\.minecraft:overworld\.total_ticks \| valor mudou$",
      "o relógio andou"),
@@ -653,6 +654,12 @@ def comparar_arquivo(chave, pa, pb, tab, versao, rel):
     rotulo = chave if not re.search(r"[0-9a-f]{8}-", nome) else f"{area}/<uuid>{pa.suffix}"
     if pa.suffix in (".dat", ".dat_old"):
         x, y = (nbt(gzip.decompress(v) if v[:2] == b"\x1f\x8b" else v) for v in (a, b))
+        if nome.startswith("level.dat"):
+            # o tempo do mundo só pode andar um pouco; voltar ou saltar continua "valor mudou"
+            tx, ty = x.get("Data", {}).get("Time"), y.get("Data", {}).get("Time")
+            if tx and ty and 0 < val(ty) - val(tx) <= 72000:
+                rel.dif(f"{rotulo} | Data.Time | andou", chave)
+                y["Data"]["Time"] = tx
         comparar(x, y, rotulo, "", chave, rel)
     elif pa.suffix == ".json":
         comparar(json.loads(a), json.loads(b), rotulo, "", chave, rel)

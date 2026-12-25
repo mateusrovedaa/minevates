@@ -238,6 +238,14 @@ class Comparador(Base):
         self.assertNotIn("chunk | Heightmaps.WORLD_SURFACE | sumiu", rel.difs)
         self.assertEqual(rel.inesperadas(), {})
 
+    def test_tempo_do_mundo_so_anda_para_a_frente(self):
+        for nome, depois, ruim in (("andou", 102, False), ("voltou", 0, True), ("saltou", 10**7, True)):
+            a, b = mundo(self.tmp / f"{nome}a"), mundo(self.tmp / f"{nome}b", convertido=True)
+            for w, dv, t in ((a, 5023, 100), (b, 5141, depois)):
+                (w / "level.dat").write_bytes(gzip.compress(raiz({"Data": {"DataVersion": dv, "Time": t}})))
+            ruins = c.comparar_mundos(a, b, processos=1).inesperadas()
+            self.assertEqual("level.dat | Data.Time | valor mudou" in ruins, ruim, (nome, ruins))
+
     def test_mcc_no_depois(self):
         a, b = mundo(self.tmp / "a"), mundo(self.tmp / "b", convertido=True)
         (b / DIM / "region/c.0.0.mcc").write_bytes(b"x")
