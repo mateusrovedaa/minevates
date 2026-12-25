@@ -13,7 +13,7 @@ toml.workspace = true
 tracing.workspace = true
 # Same wit-bindgen as pumpkin-plugin-api (one async runtime): `block_on` and the WASI 0.3 HTTP
 # client bindings of `mcsv_common::http`
-wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "async"] }
+wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "async", "async-spawn"] }
 
 [features]
 # HTTP client (`mcsv_common::http`) for plugins that ask for `http.outbound`

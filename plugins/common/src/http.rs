@@ -2,8 +2,8 @@
 //!
 //! API v0.2 (Pumpkin 0.3, WASI 0.3): host calls are async, so `fetch(request).await` is the whole
 //! client; await it in a scheduled task, never in a blocking event handler. `start` + `Pending::poll`
-//! keep the old shape for plugins that poll from a tick task: `start` runs `fetch` in a scheduler
-//! task and `poll` picks the answer up when it is there.
+//! keep the old shape for plugins that poll from a tick task: `start` runs `fetch` behind a
+//! scheduler task that returns at once, and `poll` picks the answer up when it is there.
 //!
 //! The plugin must ask for the `http.outbound` permission in its metadata (and `network.dns`
 //! for host names), and the server owner must allow them in `pumpkin.toml`.
@@ -17,6 +17,7 @@ mod bindings {
     wit_bindgen::generate!({ path: "wit", world: "mcsv:common/http-client", generate_all });
 }
 
+use bindings::wasi::clocks::monotonic_clock;
 use bindings::wasi::http::client;
 use bindings::wasi::http::types::{ErrorCode, Fields, Method, Request as WasiRequest, RequestOptions, Response as WasiResponse, Scheme};
 use bindings::{wit_future, wit_stream};
@@ -104,8 +105,21 @@ pub fn split_url(url: &str) -> Option<(bool, &str, &str)> {
     Some((https, authority, path))
 }
 
-/// Send a request and wait for the whole answer.
+/// Send a request and wait for the whole answer, for `request.timeout` at most.
 pub async fn fetch(request: Request) -> Result<Response, String> {
+    // The host's three timeouts each bound one wait, so a byte every few seconds never ends:
+    // this clock covers the whole request, and dropping `send` closes the connection.
+    let nanos = request.timeout.as_nanos().min(u128::from(u64::MAX)) as u64;
+    let mut answer = pin!(send(request, nanos));
+    let mut clock = pin!(monotonic_clock::wait_for(nanos));
+    std::future::poll_fn(|cx| match answer.as_mut().poll(cx) {
+        Poll::Ready(v) => Poll::Ready(v),
+        Poll::Pending => clock.as_mut().poll(cx).map(|()| Err("timeout".into())),
+    })
+    .await
+}
+
+async fn send(request: Request, nanos: u64) -> Result<Response, String> {
     let (https, authority, path) = split_url(&request.url).ok_or("bad url")?;
     let method = match request.method {
         "GET" => Method::Get,
@@ -120,7 +134,6 @@ pub async fn fetch(request: Request) -> Result<Response, String> {
         entries.push(("content-length".into(), request.body.len().to_string().into_bytes()));
     }
     let fields = Fields::from_list(&entries).map_err(|e| format!("header: {e:?}"))?;
-    let nanos = request.timeout.as_nanos().min(u128::from(u64::MAX)) as u64;
     let options = RequestOptions::new();
     let _ = options.set_connect_timeout(Some(nanos));
     let _ = options.set_first_byte_timeout(Some(nanos));
@@ -197,9 +210,13 @@ pub fn start(request: Request) -> Result<Pending, String> {
     let deadline = Instant::now() + request.timeout;
     let slot = Arc::new(Mutex::new(None));
     let out = Arc::clone(&slot);
+    // The host holds one lock for every plugin until the task returns, so the wait is left
+    // running behind it: awaiting here froze the other plugins for the whole request.
     pumpkin_plugin_api::scheduler::schedule_delayed_task(0, move |_server| async move {
-        let result = fetch(request).await;
-        *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+        wit_bindgen::spawn_local(async move {
+            let result = fetch(request).await;
+            *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+        });
     });
     Ok(Pending { slot, deadline })
 }
