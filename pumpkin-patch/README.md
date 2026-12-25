@@ -332,6 +332,14 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0089 o jogador para de usar um item quando troca de item na mão, como no jogo oficial. Quem
+segurava o botão direito comendo e passava para outro slot continuava comendo, e no fim da
+mordida o servidor gastava o item da mão (picareta, machado, barras de ferro...) no lugar da
+comida, que ficava inteira. Agora, a cada tick, se a mão não tem mais o mesmo item que está em
+uso, o uso para (`LivingEntity.updatingUsingItem` do jogo oficial; só para jogadores). Teste com
+bots `tests/bots/comer-troca.sh`: comer pão e trocar para a picareta no meio deixa a picareta e o
+pão, e comer até o fim gasta só um pão; sem o 0089, a picareta some.
+
 0088 mob em cima de fogueira acesa leva dano, como no jogo oficial. A fogueira tinha uma forma de
 "dentro" própria, de 7/16 de bloco, e o mob em pé nela fica com os pés exatamente no topo dessa
 forma: nunca tocava e não levava dano (uma vaca ficou de vida cheia e os pillagers da farm de raid

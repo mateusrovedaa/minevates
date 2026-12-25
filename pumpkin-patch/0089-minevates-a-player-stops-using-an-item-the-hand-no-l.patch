@@ -1,0 +1,49 @@
+From 3495a52396ac59ef71dde6efedeff1d077eab9e0 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Fri, 25 Dec 2026 17:48:47 -0300
+Subject: [PATCH] minevates: a player stops using an item the hand no longer
+ holds, as vanilla
+
+Switching from food to a pickaxe mid-bite kept eating, and the end of
+the bite took the item in the hand (the pickaxe, an axe, iron bars...)
+instead of the food. Like vanilla LivingEntity.updatingUsingItem, the
+use stops when the hand no longer holds the item in use.
+---
+ crates/pumpkin-core/src/entity/living.rs | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+index 6074d38c3..d134f6690 100644
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -4928,6 +4928,27 @@ impl EntityBase for LivingEntity {
+ 
+         self.tick_effects();
+ 
++        // MINEVATES PATCH: like vanilla `LivingEntity.updatingUsingItem`, a player stops using an
++        // item the hand no longer holds. Switching from food to a pickaxe mid-bite kept eating, and
++        // the end of the bite took the pickaxe (or whatever the hand held) instead of the food.
++        if caller.get_player().is_some() && self.item_use_time.load(Ordering::Relaxed) > 0 {
++            let item_in_use = self
++                .item_in_use
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .as_ref()
++                .map(|stack| stack.item);
++            let active_hand = *self
++                .active_hand
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            if let (Some(item), Some(hand)) = (item_in_use, active_hand)
++                && self.get_stack_in_hand(caller, hand).item != item
++            {
++                self.clear_active_hand();
++            }
++        }
++
+         let remaining_use_ticks = self.item_use_time.load(Ordering::Relaxed);
+         if remaining_use_ticks > 0 {
+             let item_in_use = self
+-- 
+2.55.0
+
