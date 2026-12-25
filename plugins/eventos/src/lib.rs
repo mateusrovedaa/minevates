@@ -788,5 +788,11 @@ pub fn discord_json(nome: &str, texto: &str) -> String {
 #[cfg(target_family = "wasm")]
 mod plugin;
 
+/// Depois de pagar os `enviados` primeiros da fila: ficam os que o Basics nao aceitou (`falta`)
+/// e os que entraram enquanto ele respondia.
+pub fn quitar<T>(fila: &mut Vec<T>, enviados: usize, falta: Vec<T>) {
+    fila.splice(..enviados.min(fila.len()), falta);
+}
+
 #[cfg(test)]
 mod tests;

@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 description = "Minevates: eventos aleatorios e agendados, com avisos no Discord"
 
-# WASM component plugin: build with `cargo build --release --target wasm32-wasip2 -p eventos`.
+# WASM component plugin: build with `cargo build --release --target wasm32-wasip3 -p eventos`.
 [lib]
 crate-type = ["cdylib", "rlib"]
 

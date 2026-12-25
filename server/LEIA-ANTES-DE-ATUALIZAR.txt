@@ -159,10 +159,10 @@ só é ignorado pelo Pumpkin se o nome não terminar em `.wasm`.
        git add -A plugins && git commit -m "vendor: pumpkin-plugins <versão nova>"
        git apply --3way /tmp/minevates.patch
        cd plugins
-       rustup target add wasm32-wasip2
+       rustup target add wasm32-wasip3
        cargo test -p clans -p basics -p graves -p oldpvp
-       cargo build --release --target wasm32-wasip2 -p basics -p clans -p graves -p oldpvp
-       # resultado: plugins/target/wasm32-wasip2/release/{basics,clans,graves,oldpvp}.wasm
+       cargo build --release --target wasm32-wasip3 -p basics -p clans -p graves -p oldpvp
+       # resultado: plugins/target/wasm32-wasip3/release/{basics,clans,graves,oldpvp}.wasm
 
    Depois do commit, troque `758fd35` neste texto pelo hash do novo commit
    "vendor".

@@ -104,13 +104,15 @@ The native `pregen` build links one exact Pumpkin release. Use the build made fo
 ## Build
 
 ```bash
-rustup target add wasm32-wasip2
+rustup target add wasm32-wasip3
 cargo test --workspace --exclude pregen && cargo test -p pregen --no-default-features
-cargo build --release --target wasm32-wasip2 -p basics            # target/wasm32-wasip2/release/basics.wasm
+cargo build --release --target wasm32-wasip3 -p basics            # target/wasm32-wasip3/release/basics.wasm
 RUST_MIN_STACK=33554432 cargo build --release -p pregen           # target/release/libpregen.so
 ```
 
-The Pumpkin release is pinned in the workspace `Cargo.toml`. For a newer Pumpkin, change the tag on every Pumpkin line there and rebuild.
+The Pumpkin commit is pinned in the workspace `Cargo.toml` (`rev`). For a newer Pumpkin, change it on every Pumpkin line there and rebuild.
+
+Ported to plugin API v0.2 so far (see `MIGRACAO-0.2.md`): basics, blocklog, claims, clans, eventos, graves, login, market, oldpvp, perms, regions, rewards, scripts and skins. The others are still written for v0.1 and do not build against this pin.
 
 | Path | What |
 |---|---|

@@ -1,20 +1,27 @@
 //! HTTP requests from a WASM plugin that never block the server.
 //!
-//! A plugin call runs inside the server's tick or packet handling, so waiting for the network
-//! there freezes the game for everyone. This client never waits: `start` hands the request to
-//! the host (which does DNS, TLS and the transfer on its own threads) and returns at once;
-//! `Pending::poll`, called from a tick task, picks up whatever has arrived since.
+//! API v0.2 (Pumpkin 0.3, WASI 0.3): host calls are async, so `fetch(request).await` is the whole
+//! client; await it in a scheduled task, never in a blocking event handler. `start` + `Pending::poll`
+//! keep the old shape for plugins that poll from a tick task: `start` runs `fetch` behind a
+//! scheduler task that returns at once, and `poll` picks the answer up when it is there.
 //!
 //! The plugin must ask for the `http.outbound` permission in its metadata (and `network.dns`
 //! for host names), and the server owner must allow them in `pumpkin.toml`.
+use std::future::Future;
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use wasip2::http::outgoing_handler;
-use wasip2::http::types::{
-    Fields, FutureIncomingResponse, IncomingBody, IncomingResponse, Method, OutgoingBody, OutgoingRequest, RequestOptions, Scheme,
-};
-use wasip2::io::poll::Pollable;
-use wasip2::io::streams::{InputStream, StreamError};
+mod bindings {
+    wit_bindgen::generate!({ path: "wit", world: "mcsv:common/http-client", generate_all });
+}
+
+use bindings::wasi::clocks::monotonic_clock;
+use bindings::wasi::http::client;
+use bindings::wasi::http::types::{ErrorCode, Fields, Method, Request as WasiRequest, RequestOptions, Response as WasiResponse, Scheme};
+use bindings::{wit_future, wit_stream};
+use wit_bindgen::StreamResult;
 
 /// Largest response body kept; the rest of a bigger one is dropped and the request fails.
 pub const MAX_BODY: usize = 512 * 1024;
@@ -98,44 +105,22 @@ pub fn split_url(url: &str) -> Option<(bool, &str, &str)> {
     Some((https, authority, path))
 }
 
-/// The body being read. Field order matters: a child handle has to go before its parent.
-struct Reading {
-    stream: InputStream,
-    body: IncomingBody,
-    response: IncomingResponse,
-    status: u16,
-    headers: Vec<(String, String)>,
-    buf: Vec<u8>,
-    hasher: Option<crate::sha1::Sha1>,
-    size: u64,
+/// Send a request and wait for the whole answer, for `request.timeout` at most.
+pub async fn fetch(request: Request) -> Result<Response, String> {
+    // The host's three timeouts each bound one wait, so a byte every few seconds never ends:
+    // this clock covers the whole request, and dropping `send` closes the connection.
+    let nanos = request.timeout.as_nanos().min(u128::from(u64::MAX)) as u64;
+    let mut answer = pin!(send(request, nanos));
+    let mut clock = pin!(monotonic_clock::wait_for(nanos));
+    std::future::poll_fn(|cx| match answer.as_mut().poll(cx) {
+        Poll::Ready(v) => Poll::Ready(v),
+        Poll::Pending => clock.as_mut().poll(cx).map(|()| Err("timeout".into())),
+    })
+    .await
 }
 
-/// A `digest` request reads at most this much, and for at most this long, in one `poll`: a fast
-/// download of a big file must not take a whole tick.
-const DIGEST_SLICE_BYTES: u64 = 4 * 1024 * 1024;
-const DIGEST_SLICE: Duration = Duration::from_millis(3);
-
-/// A request on its way. Drop it to give up on it.
-pub struct Pending {
-    reading: Option<Reading>,
-    pollable: Option<Pollable>,
-    future: Option<FutureIncomingResponse>,
-    deadline: Instant,
-    max_body: usize,
-    digest: bool,
-}
-
-/// Send a request. Returns straight away; the answer comes through `Pending::poll`.
-pub fn start(request: Request) -> Result<Pending, String> {
+async fn send(request: Request, nanos: u64) -> Result<Response, String> {
     let (https, authority, path) = split_url(&request.url).ok_or("bad url")?;
-    let fields = Fields::new();
-    for (name, value) in &request.headers {
-        fields.append(name, value.as_bytes()).map_err(|e| format!("header {name}: {e:?}"))?;
-    }
-    if !request.body.is_empty() {
-        let _ = fields.set("content-length", &[request.body.len().to_string().into_bytes()]);
-    }
-    let out = OutgoingRequest::new(fields);
     let method = match request.method {
         "GET" => Method::Get,
         "POST" => Method::Post,
@@ -144,145 +129,105 @@ pub fn start(request: Request) -> Result<Pending, String> {
         "DELETE" => Method::Delete,
         other => return Err(format!("method {other}")),
     };
-    out.set_method(&method).map_err(|()| "method")?;
-    out.set_scheme(Some(if https { &Scheme::Https } else { &Scheme::Http })).map_err(|()| "scheme")?;
-    out.set_authority(Some(authority)).map_err(|()| "authority")?;
-    out.set_path_with_query(Some(if path.starts_with('?') { "/" } else { path })).map_err(|()| "path")?;
-    let nanos = request.timeout.as_nanos().min(u128::from(u64::MAX)) as u64;
+    let mut entries: Vec<(String, Vec<u8>)> = request.headers.iter().map(|(k, v)| (k.clone(), v.as_bytes().to_vec())).collect();
+    if !request.body.is_empty() {
+        entries.push(("content-length".into(), request.body.len().to_string().into_bytes()));
+    }
+    let fields = Fields::from_list(&entries).map_err(|e| format!("header: {e:?}"))?;
     let options = RequestOptions::new();
     let _ = options.set_connect_timeout(Some(nanos));
     let _ = options.set_first_byte_timeout(Some(nanos));
     let _ = options.set_between_bytes_timeout(Some(nanos));
+    let (mut body_tx, body_rx) = wit_stream::new::<u8>();
+    // Dropped unwritten: the default (no trailers) is sent
+    let (_trailers_tx, trailers_rx) = wit_future::new::<Result<Option<Fields>, ErrorCode>>(|| Ok(None));
+    let (out, _sent) = WasiRequest::new(fields, Some(body_rx), trailers_rx, Some(options));
+    out.set_method(&method).map_err(|()| "method")?;
+    out.set_scheme(Some(&if https { Scheme::Https } else { Scheme::Http })).map_err(|()| "scheme")?;
+    out.set_authority(Some(authority)).map_err(|()| "authority")?;
+    out.set_path_with_query(Some(if path.starts_with('?') { "/" } else { path })).map_err(|()| "path")?;
 
-    let body = out.body().map_err(|()| "body")?;
-    let future = outgoing_handler::handle(out, Some(options)).map_err(|e| format!("{e:?}"))?;
-    // The body goes into the host's buffer; small bodies (what plugins send) never have to wait
-    {
-        let stream = body.write().map_err(|()| "body stream")?;
-        let mut rest = request.body.as_slice();
-        while !rest.is_empty() {
-            let room = stream.check_write().map_err(|e| format!("write: {e:?}"))? as usize;
-            if room == 0 {
-                return Err("request body too large to send without waiting".into());
-            }
-            let (now, later) = rest.split_at(room.min(rest.len()));
-            stream.write(now).map_err(|e| format!("write: {e:?}"))?;
-            rest = later;
+    // The host reads the body while it sends, so write it and wait for the answer together
+    let body = request.body;
+    let write = async move {
+        body_tx.write_all(body).await;
+    };
+    let (answer, ()) = join(client::send(out), write).await;
+    let response = answer.map_err(|e| format!("{e:?}"))?;
+    let status = response.get_status_code();
+    let headers = response.get_headers().copy_all().into_iter().map(|(k, v)| (k, String::from_utf8_lossy(&v).into_owned())).collect();
+    let (_done_tx, done_rx) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+    let (mut stream, _trailers) = WasiResponse::consume_body(response, done_rx);
+    let (mut buf, mut size) = (Vec::new(), 0u64);
+    let mut hasher = request.digest.then(crate::sha1::Sha1::new);
+    loop {
+        let (result, chunk) = stream.read(Vec::with_capacity(64 * 1024)).await;
+        size += chunk.len() as u64;
+        if size > request.max_body as u64 {
+            return Err("response too large".into());
         }
-        let _ = stream.flush();
+        match hasher.as_mut() {
+            Some(h) => h.update(&chunk),
+            None => buf.extend_from_slice(&chunk),
+        }
+        if !matches!(result, StreamResult::Complete(_)) {
+            break;
+        }
     }
-    OutgoingBody::finish(body, None).map_err(|e| format!("finish: {e:?}"))?;
-    let pollable = future.subscribe();
-    Ok(Pending { reading: None, pollable: Some(pollable), future: Some(future), deadline: Instant::now() + request.timeout, max_body: request.max_body, digest: request.digest })
+    Ok(Response { status, headers, body: buf, size, digest: hasher.map(crate::sha1::Sha1::finish) })
+}
+
+/// Both futures to the end, polled in turn (no executor crate needed for this one join).
+async fn join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
+    let (mut a, mut b) = (pin!(a), pin!(b));
+    let (mut ra, mut rb) = (None, None);
+    std::future::poll_fn(|cx| {
+        if ra.is_none()
+            && let Poll::Ready(v) = a.as_mut().poll(cx)
+        {
+            ra = Some(v);
+        }
+        if rb.is_none()
+            && let Poll::Ready(v) = b.as_mut().poll(cx)
+        {
+            rb = Some(v);
+        }
+        if ra.is_some() && rb.is_some() { Poll::Ready((ra.take().unwrap(), rb.take().unwrap())) } else { Poll::Pending }
+    })
+    .await
+}
+
+/// A request on its way, for plugins that poll from a tick task. Dropping it ignores the answer
+/// (the request itself still runs to its end).
+pub struct Pending {
+    slot: Arc<Mutex<Option<Result<Response, String>>>>,
+    deadline: Instant,
+}
+
+/// Send a request in a scheduler task. Returns straight away; the answer comes through `Pending::poll`.
+pub fn start(request: Request) -> Result<Pending, String> {
+    split_url(&request.url).ok_or("bad url")?;
+    let deadline = Instant::now() + request.timeout;
+    let slot = Arc::new(Mutex::new(None));
+    let out = Arc::clone(&slot);
+    // The host holds one lock for every plugin until the task returns, so the wait is left
+    // running behind it: awaiting here froze the other plugins for the whole request.
+    pumpkin_plugin_api::scheduler::schedule_delayed_task(0, move |_server| async move {
+        wit_bindgen::spawn_local(async move {
+            let result = fetch(request).await;
+            *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+        });
+    });
+    Ok(Pending { slot, deadline })
 }
 
 impl Pending {
     /// `None` while the request is still under way. Never waits.
     pub fn poll(&mut self) -> Option<Result<Response, String>> {
-        if Instant::now() > self.deadline {
-            self.close();
+        let got = self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if got.is_none() && Instant::now() > self.deadline {
             return Some(Err("timeout".into()));
         }
-        if self.reading.is_none() {
-            // Asking "ready?" is what lets the host move the request forward
-            if !self.pollable.as_ref()?.ready() {
-                return None;
-            }
-            let got = self.future.as_ref()?.get()?;
-            self.pollable = None;
-            let response = match got {
-                Ok(Ok(r)) => r,
-                Ok(Err(e)) => {
-                    self.close();
-                    return Some(Err(format!("{e:?}")));
-                }
-                Err(()) => {
-                    self.close();
-                    return Some(Err("response already taken".into()));
-                }
-            };
-            let status = response.status();
-            let headers = response.headers().entries().into_iter().map(|(k, v)| (k, String::from_utf8_lossy(&v).into_owned())).collect();
-            let (body, stream) = match response.consume().and_then(|b| b.stream().map(|s| (b, s))) {
-                Ok(pair) => pair,
-                Err(()) => {
-                    self.close();
-                    return Some(Err("no response body".into()));
-                }
-            };
-            self.reading = Some(Reading { stream, body, response, status, headers, buf: Vec::new(), hasher: self.digest.then(crate::sha1::Sha1::new), size: 0 });
-        }
-        let max_body = self.max_body as u64;
-        let (began, mut taken) = (Instant::now(), 0u64);
-        let r = self.reading.as_mut()?;
-        loop {
-            match r.stream.read(64 * 1024) {
-                // Nothing more right now: come back next tick
-                Ok(chunk) if chunk.is_empty() => return None,
-                Ok(chunk) => {
-                    r.size += chunk.len() as u64;
-                    if r.size > max_body {
-                        self.close();
-                        return Some(Err("response too large".into()));
-                    }
-                    match r.hasher.as_mut() {
-                        Some(h) => {
-                            h.update(&chunk);
-                            taken += chunk.len() as u64;
-                            if taken >= DIGEST_SLICE_BYTES || began.elapsed() >= DIGEST_SLICE {
-                                return None;
-                            }
-                        }
-                        None => r.buf.extend_from_slice(&chunk),
-                    }
-                }
-                Err(StreamError::Closed) => {
-                    let mut done = self.reading.take()?;
-                    let digest = done.hasher.take().map(crate::sha1::Sha1::finish);
-                    let out = Response { status: done.status, headers: done.headers, body: std::mem::take(&mut done.buf), size: done.size, digest };
-                    drop(done.stream);
-                    drop(IncomingBody::finish(done.body));
-                    drop(done.response);
-                    self.close();
-                    return Some(Ok(out));
-                }
-                Err(e) => {
-                    self.close();
-                    return Some(Err(format!("read: {e:?}")));
-                }
-            }
-        }
-    }
-
-    /// Wait for the answer, at most `max`. Blocks the server while it waits: only for the last
-    /// message while the server is shutting down, never during play.
-    pub fn wait(mut self, max: Duration) -> Result<Response, String> {
-        let end = Instant::now() + max;
-        loop {
-            if let Some(result) = self.poll() {
-                return result;
-            }
-            if Instant::now() >= end {
-                return Err("timeout".into());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// Let go of every host handle, children first.
-    fn close(&mut self) {
-        if let Some(r) = self.reading.take() {
-            drop(r.stream);
-            drop(r.body);
-            drop(r.response);
-        }
-        self.pollable = None;
-        self.future = None;
-    }
-}
-
-impl Drop for Pending {
-    fn drop(&mut self) {
-        self.close();
+        got
     }
 }

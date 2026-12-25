@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 description = "Graves that keep a player's items where they died, for Pumpkin by MCSV (GravesX style)"
 
-# WASM component plugin: build with `cargo build --release --target wasm32-wasip2 -p graves`.
+# WASM component plugin: build with `cargo build --release --target wasm32-wasip3 -p graves`.
 [lib]
 crate-type = ["cdylib", "rlib"]
 
