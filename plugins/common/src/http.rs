@@ -2,8 +2,8 @@
 //!
 //! API v0.2 (Pumpkin 0.3, WASI 0.3): host calls are async, so `fetch(request).await` is the whole
 //! client; await it in a scheduled task, never in a blocking event handler. `start` + `Pending::poll`
-//! keep the old shape for plugins that poll from a tick task: `start` runs `fetch` in a scheduler
-//! task and `poll` picks the answer up when it is there.
+//! keep the old shape for plugins that poll from a tick task: `start` runs `fetch` behind a
+//! scheduler task that returns at once, and `poll` picks the answer up when it is there.
 //!
 //! The plugin must ask for the `http.outbound` permission in its metadata (and `network.dns`
 //! for host names), and the server owner must allow them in `pumpkin.toml`.
@@ -197,9 +197,13 @@ pub fn start(request: Request) -> Result<Pending, String> {
     let deadline = Instant::now() + request.timeout;
     let slot = Arc::new(Mutex::new(None));
     let out = Arc::clone(&slot);
+    // The host holds one lock for every plugin until the task returns, so the wait is left
+    // running behind it: awaiting here froze the other plugins for the whole request.
     pumpkin_plugin_api::scheduler::schedule_delayed_task(0, move |_server| async move {
-        let result = fetch(request).await;
-        *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+        wit_bindgen::spawn_local(async move {
+            let result = fetch(request).await;
+            *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+        });
     });
     Ok(Pending { slot, deadline })
 }
