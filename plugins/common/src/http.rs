@@ -17,6 +17,7 @@ mod bindings {
     wit_bindgen::generate!({ path: "wit", world: "mcsv:common/http-client", generate_all });
 }
 
+use bindings::wasi::clocks::monotonic_clock;
 use bindings::wasi::http::client;
 use bindings::wasi::http::types::{ErrorCode, Fields, Method, Request as WasiRequest, RequestOptions, Response as WasiResponse, Scheme};
 use bindings::{wit_future, wit_stream};
@@ -104,8 +105,21 @@ pub fn split_url(url: &str) -> Option<(bool, &str, &str)> {
     Some((https, authority, path))
 }
 
-/// Send a request and wait for the whole answer.
+/// Send a request and wait for the whole answer, for `request.timeout` at most.
 pub async fn fetch(request: Request) -> Result<Response, String> {
+    // The host's three timeouts each bound one wait, so a byte every few seconds never ends:
+    // this clock covers the whole request, and dropping `send` closes the connection.
+    let nanos = request.timeout.as_nanos().min(u128::from(u64::MAX)) as u64;
+    let mut answer = pin!(send(request, nanos));
+    let mut clock = pin!(monotonic_clock::wait_for(nanos));
+    std::future::poll_fn(|cx| match answer.as_mut().poll(cx) {
+        Poll::Ready(v) => Poll::Ready(v),
+        Poll::Pending => clock.as_mut().poll(cx).map(|()| Err("timeout".into())),
+    })
+    .await
+}
+
+async fn send(request: Request, nanos: u64) -> Result<Response, String> {
     let (https, authority, path) = split_url(&request.url).ok_or("bad url")?;
     let method = match request.method {
         "GET" => Method::Get,
@@ -120,7 +134,6 @@ pub async fn fetch(request: Request) -> Result<Response, String> {
         entries.push(("content-length".into(), request.body.len().to_string().into_bytes()));
     }
     let fields = Fields::from_list(&entries).map_err(|e| format!("header: {e:?}"))?;
-    let nanos = request.timeout.as_nanos().min(u128::from(u64::MAX)) as u64;
     let options = RequestOptions::new();
     let _ = options.set_connect_timeout(Some(nanos));
     let _ = options.set_first_byte_timeout(Some(nanos));
