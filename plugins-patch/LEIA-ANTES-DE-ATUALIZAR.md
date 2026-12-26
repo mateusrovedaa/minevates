@@ -1,9 +1,9 @@
 # Minevates: plugins modificados (leia antes de atualizar)
 
 Nenhum plugin do servidor é o oficial puro. Dez são a versão 0.10.1 da coleção
-https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`
-e `graves` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
-`blocklog`, `claims`, `login`, `perms`, `regions`, `rewards` e `skins` só foram
+https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`,
+`graves` e `skins` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
+`blocklog`, `claims`, `login`, `perms`, `regions` e `rewards` só foram
 traduzidos. Dois são nossos por inteiro: `oldpvp` e `eventos`. O `scripts` é o
 oficial. O código de todos está na pasta `plugins/` do repositório do Minevates:
 o commit `758fd35` é a coleção oficial sem mudanças, e os commits seguintes são as
@@ -262,6 +262,15 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   no handler, por `event_dimension` do `common`); num Pumpkin sem ele, os plugins fazem como
   antes (protegem em todos os mundos). No overworld nada muda. Teste: `tests/bots/explosao-mundo.sh`.
 
+- `skins`: a skin de uma conta original é buscada de novo na Mojang a cada entrada e a
+  cada `/skin <nick>` (só não repete em menos de 5 segundos), sem segurar a entrada de
+  ninguém. Antes valia o `cache-hours` do `config.toml` (720 = 30 dias), e quem trocava a
+  skin da conta continuava com a velha. O `cache-hours` agora só vale para skin de link.
+  Se a skin mudou, a tela do jogador recarrega uma vez, depois do `/login`, e todos veem a
+  nova, ele também. Quem não trocou não é renascido. Precisa do patch 0090 do Pumpkin: sem
+  ele, quem já estava online continua vendo a velha. Testes: `tests/bots/skin-nova.sh` e
+  `tests/bots/skin-integridade.sh`.
+
 O `basics` oficial não pergunta ao `clans` qual é a tag, e o `clans` oficial
 não tem cor de tag.
 
@@ -290,7 +299,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `rewards-0.10.1-minevates.wasm`
   sha256 `6711ac04b65c51a459b159360f5c0f0a95d88fa424ee842b9316475efe7712cd`
 - `skins-0.10.1-minevates.wasm`
-  sha256 `987ef39c9cce52cb014c00970de271435d86cdd25337982624293094eb5f3bee`
+  sha256 `cb13d1e30ea9793273a09d1bd40fd0c1ad97e3f921080347127c93dbf53814b7`
 
 Na pasta `plugins/` do servidor fica um backup de cada plugin: o anterior à
 última mudança (`<plugin>.wasm.bak-antes-…`) ou, nos que só foram traduzidos, o

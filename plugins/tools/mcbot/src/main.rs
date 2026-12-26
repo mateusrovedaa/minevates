@@ -37,12 +37,20 @@
 //! for one slot (5 is the helmet in the player's own window 0), `BOSS <uuid start> <action>` for a
 //! boss bar packet (0 add, 1 remove, 2 health, 3 title), `DATA window index value` for a
 //! number of the window (a beacon's levels, a furnace's progress), `WINDOWCLOSED`, `LISTED true|false`
-//! when someone is shown in or hidden from the tab list, `INFOREMOVE <n>` when n leave it.
+//! when someone is shown in or hidden from the tab list (`LISTED false <name>` when they arrive hidden), `INFOREMOVE <n>` when n leave it.
+//! `INFO <name> skin=<skin>` is every profile that arrives; `SHOWN <name> skin=<skin>` only the ones a
+//! real client keeps (the first of each player, until `UNSHOWN <name>` takes them off the list).
+//! `EFFECT <entity id> <effect id>` when a potion effect arrives, `RESPAWN` when the client starts over.
+//! `HEALTH <health> <food>` when the server sends the two bars.
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The skin a real client shows for each player on its list: the first profile stays until the
+/// player is taken off the list (`handlePlayerInfoUpdate` adds with `putIfAbsent`).
+static SHOWN: Mutex<std::collections::BTreeMap<Vec<u8>, String>> = Mutex::new(std::collections::BTreeMap::new());
 
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
@@ -720,7 +728,7 @@ fn main() {
                     }
                     if actions & 1 != 0 {
                         for _ in 0..count.min(64) {
-                            let _uuid = r.take(16);
+                            let uuid = r.take(16).map(<[u8]>::to_vec).unwrap_or_default();
                             let name = r.string().unwrap_or_default();
                             let props = r.varint().unwrap_or(0);
                             let mut skin = String::from("none");
@@ -736,14 +744,19 @@ fn main() {
                                 }
                             }
                             println!("INFO {name} skin={skin}");
+                            let mut shown = SHOWN.lock().unwrap();
+                            if !shown.contains_key(&uuid) {
+                                println!("SHOWN {name} skin={skin}");
+                                shown.insert(uuid, name.clone());
+                            }
                             if actions & 0x22 != 0 {
                                 break;
                             }
                             if actions & 0x04 != 0 {
                                 let _ = r.varint();
                             }
-                            if actions & 0x08 != 0 {
-                                let _ = r.take(1);
+                            if actions & 0x08 != 0 && r.take(1).is_some_and(|b| b[0] == 0) {
+                                println!("LISTED false {name}");
                             }
                             if actions & 0x10 != 0 {
                                 let _ = r.varint();
@@ -757,9 +770,21 @@ fn main() {
                         }
                     }
                 } else if id == cb::play::PLAYER_INFO_REMOVE.0 {
-                    println!("INFOREMOVE {}", r.varint().unwrap_or(0));
+                    let count = r.varint().unwrap_or(0);
+                    println!("INFOREMOVE {count}");
+                    for _ in 0..count.min(64) {
+                        let uuid = r.take(16).map(<[u8]>::to_vec).unwrap_or_default();
+                        if let Some(name) = SHOWN.lock().unwrap().remove(&uuid) {
+                            println!("UNSHOWN {name}");
+                        }
+                    }
+                } else if id == cb::play::SET_HEALTH.0 {
+                    let h = r.take(4).map_or(-1.0, |b| f32::from_be_bytes(b.try_into().unwrap_or([0; 4])));
+                    println!("HEALTH {h} {}", r.varint().unwrap_or(-1));
                 } else if id == cb::play::RESPAWN.0 {
                     println!("RESPAWN");
+                } else if id == cb::play::UPDATE_MOB_EFFECT.0 {
+                    println!("EFFECT {} {}", r.varint().unwrap_or(-1), r.varint().unwrap_or(-1));
                 } else if id == cb::play::GAME_EVENT.0 {
                     // 1 rain starts, 2 rain stops, 7 rain level, 8 thunder level
                     let ev = r.take(1).map_or(-1, |b| i32::from(b[0]));

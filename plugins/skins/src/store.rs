@@ -159,6 +159,54 @@ impl Store {
     }
 }
 
+// MINEVATES PATCH: the skin of an account is asked for again when it is needed, not once every
+// `cache-hours`; a player who changed their skin at Mojang kept the old one for up to 30 days.
+/// Seconds the skin of an account name counts as fresh. Only stops a reconnect loop from asking Mojang
+/// each time: someone who leaves, changes the skin in the launcher and comes back is asked for again.
+pub const NAME_FRESH_SECS: u64 = 5;
+
+/// How long what was fetched for `choice` is used without asking again: `cache-hours` for an
+/// image link (making it again costs a MineSkin job), a moment for an account, whose skin can
+/// change at any time. The old one is worn while the answer comes.
+pub fn keep_secs(choice: &Choice, cache_hours: u64) -> u64 {
+    match choice {
+        Choice::Name { .. } => NAME_FRESH_SECS.min(cache_hours * 3600),
+        Choice::Url { .. } => cache_hours * 3600,
+    }
+}
+
+/// Whether two textures values look the same. Mojang puts the time of the answer in the value, so
+/// the text differs every time even when the skin did not change.
+pub fn same_look(a: &str, b: &str) -> bool {
+    let look = |text: &str| -> Option<serde_json::Value> {
+        let v: serde_json::Value = serde_json::from_slice(&base64(text)?).ok()?;
+        v.get("textures").cloned()
+    };
+    a == b || look(a).is_some_and(|x| look(b) == Some(x))
+}
+
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut have) = (0u32, 0u8);
+    for c in text.trim_end_matches('=').bytes() {
+        let six = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6 | u32::from(six)) & 0xffff;
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// The skin of the list a player without an account gets: always the same one for a name.
 pub fn pick_default<'a>(list: &'a [String], player: &str) -> Option<&'a str> {
     if list.is_empty() {
@@ -299,5 +347,36 @@ mod tests {
         assert_eq!(job_id(r#"{"success":true,"job":{"id":"abc-123","status":"waiting"}}"#).as_deref(), Some("abc-123"));
         assert_eq!(job_id(r#"{"job":{"id":"../x"}}"#), None);
         assert_eq!(job_id("{}"), None);
+    }
+
+    #[test]
+    fn a_changed_account_skin_is_asked_for_again() {
+        let mut s = Store::default();
+        let name = Choice::Name { skin: "notch".into() };
+        let link = Choice::Url { url: "https://x.com/a.png".into(), slim: false };
+        for c in [&name, &link] {
+            s.put(&c.key(), Cached { value: VALUE.into(), signature: SIG.into(), missing: false, at: 1000 });
+        }
+        // Ten minutes later, with the 30 days of the server's config
+        let now = 1600;
+        assert!(matches!(s.lookup(&name.key(), now, keep_secs(&name, 720)), Lookup::Fetch { stale: Some(_) }));
+        assert!(matches!(s.lookup(&link.key(), now, keep_secs(&link, 720)), Lookup::Have(_)));
+        // Just fetched: not asked for twice in a row
+        assert!(matches!(s.lookup(&name.key(), 1004, keep_secs(&name, 720)), Lookup::Have(_)));
+        // Left, changed the skin and came back a moment later
+        assert!(matches!(s.lookup(&name.key(), 1010, keep_secs(&name, 720)), Lookup::Fetch { stale: Some(_) }));
+    }
+
+    #[test]
+    fn the_same_skin_fetched_twice_looks_the_same() {
+        // {"timestamp":1,"textures":{"SKIN":{"url":"http://t/a"}}}, then timestamp 2, then skin b, then slim a
+        let a1 = "eyJ0aW1lc3RhbXAiOjEsInRleHR1cmVzIjp7IlNLSU4iOnsidXJsIjoiaHR0cDovL3QvYSJ9fX0=";
+        let a2 = "eyJ0aW1lc3RhbXAiOjIsInRleHR1cmVzIjp7IlNLSU4iOnsidXJsIjoiaHR0cDovL3QvYSJ9fX0=";
+        let b = "eyJ0aW1lc3RhbXAiOjIsInRleHR1cmVzIjp7IlNLSU4iOnsidXJsIjoiaHR0cDovL3QvYiJ9fX0=";
+        let slim = "eyJ0aW1lc3RhbXAiOjEsInRleHR1cmVzIjp7IlNLSU4iOnsidXJsIjoiaHR0cDovL3QvYSIsIm1ldGFkYXRhIjp7Im1vZGVsIjoic2xpbSJ9fX19";
+        assert!(same_look(a1, a1) && same_look(a1, a2));
+        assert!(!same_look(a1, b) && !same_look(a1, slim));
+        // Nothing to compare: only the very same text is the same
+        assert!(!same_look("", a1) && !same_look("not base64!", a1) && !same_look("e30=", "e30"));
     }
 }

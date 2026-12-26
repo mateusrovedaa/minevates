@@ -19,11 +19,11 @@ pub struct Config {
     pub mineskin_api_key: String,
     /// Seconds a player waits between two /skin changes (0..=3600).
     pub cooldown_seconds: u64,
-    /// Hours a fetched skin is kept before it is asked for again (1..=720).
+    /// Hours a skin made from an image link is kept before it is made again (1..=720). The skin
+    /// of an account is asked for again at every join and `/skin` (MINEVATES PATCH).
     pub cache_hours: u64,
-    /// Show a new skin to the other players at once by respawning the player where they stand
-    /// (a short flicker for them; they see their own new skin after rejoining). Off = everyone
-    /// sees a changed skin after the player rejoins.
+    /// Show a new skin to everyone at once, the player included, by respawning the player where
+    /// they stand (a short flicker for them). Off = a changed skin shows after the player rejoins.
     pub instant_refresh: bool,
     /// Account names nobody may wear.
     pub blocked_skins: Vec<String>,

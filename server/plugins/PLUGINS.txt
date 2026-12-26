@@ -4,7 +4,7 @@
 
 login.wasm  b7f24373d9af45228ca431e8cf7890ce90913745a044272db6d213675e4370f7  modificado (traduzido)
 perms.wasm  11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac  modificado (traduzido)
-skins.wasm  987ef39c9cce52cb014c00970de271435d86cdd25337982624293094eb5f3bee  modificado (traduzido)
+skins.wasm  cb13d1e30ea9793273a09d1bd40fd0c1ad97e3f921080347127c93dbf53814b7  modificado (traduzido; skin da conta na hora, com o patch 0090)
 regions.wasm  baeef8120f8d9aa969565dd49adbe075689a6105f0bdac52f261cc95ea41ab99  modificado (traduzido; explosão por mundo)
 blocklog.wasm  c440d66b8ca3e48708858e8edf218554cd8628d84cd85ac2f10977293624b793  modificado (traduzido)
 claims.wasm  0c36647d36e4d135cfcc76869614dead6a1d802656b7a5c3b063f2cbc84d4667  modificado (traduzido; explosão e pistão por mundo)
