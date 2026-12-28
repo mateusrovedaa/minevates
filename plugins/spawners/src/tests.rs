@@ -10,7 +10,7 @@ fn known(_: &str) -> bool {
 
 #[test]
 fn precos_da_tabela() {
-    let cfg = Config::default();
+    let cfg = Config::catalog();
     assert_eq!(cfg.price("zombie", 15), Some(500.0));
     assert_eq!(cfg.price("enderman", 30), Some(1900.0));
     assert_eq!(cfg.price("creeper", 45), Some(4725.0));
@@ -24,7 +24,7 @@ fn precos_da_tabela() {
 
 #[test]
 fn ritmo_do_mob_vence_o_da_classe() {
-    let cfg = Config::default();
+    let cfg = Config::catalog();
     assert_eq!(cfg.pace("zombie"), Some(Pace { min_seconds: 10, max_seconds: 40, count: 4 }));
     assert_eq!(cfg.pace("shulker"), Some(Pace { min_seconds: 30, max_seconds: 60, count: 1 }));
     assert_eq!(cfg.pace("evoker"), Some(Pace { min_seconds: 120, max_seconds: 240, count: 1 }));
@@ -41,7 +41,7 @@ fn comando_do_bloco() {
 
 #[test]
 fn config_ruim_so_perde_o_que_esta_ruim() {
-    let mut cfg = Config::default();
+    let mut cfg = Config::catalog();
     let mob = |id: &str, class: &str, pace| Mob { id: id.into(), name: id.into(), class: class.into(), pace };
     cfg.mobs.push(mob("dragao_rosa", "comum", None));
     cfg.mobs.push(mob("bat", "inexistente", None));
@@ -62,7 +62,7 @@ fn config_ruim_so_perde_o_que_esta_ruim() {
 
 #[test]
 fn chefes_nunca_sao_vendidos() {
-    let mut cfg = Config::default();
+    let mut cfg = Config::catalog();
     for id in ["wither", "ender_dragon", "warden", "elder_guardian"] {
         cfg.mobs.push(Mob { id: id.into(), name: id.into(), class: "comum".into(), pace: None });
     }
@@ -94,7 +94,7 @@ fn active(owner: &str, clan: Option<&str>, x: i32, left: u32) -> Active {
 }
 
 fn refusal(b: &Book, code: &str, owner: &str, clan: Option<&str>, x: i32) -> Option<Refusal> {
-    b.can_place(code, owner, clan, DIM, (x, 64, 0), &Config::default()).err()
+    b.can_place(code, owner, clan, DIM, (x, 64, 0), &Config::catalog()).err()
 }
 
 #[test]
@@ -180,12 +180,12 @@ fn encerrar_tira_os_do_dono() {
 
 #[test]
 fn menu_tem_uma_linha_por_classe() {
-    let cfg = Config::default();
+    let cfg = Config::catalog();
     let at = |id: &str| cfg.layout().into_iter().find(|(_, i)| cfg.mobs[*i].id == id).map(|(slot, _)| slot);
     assert_eq!((at("zombie"), at("chicken"), at("enderman"), at("shulker")), (Some(0), Some(5), Some(9), Some(36)));
     assert_eq!(cfg.layout().len(), 21);
     // muitos mobs: passa para a linha seguinte e nunca invade a última linha da janela
-    let mut many = Config::default();
+    let mut many = Config::catalog();
     many.mobs = (0..60).map(|i| Mob { id: format!("m{i}"), name: String::new(), class: "comum".into(), pace: None }).collect();
     let slots: Vec<u32> = many.layout().into_iter().map(|(s, _)| s).collect();
     assert_eq!(slots, (0..45).collect::<Vec<u32>>());
@@ -248,7 +248,7 @@ fn menu_diz_o_que_o_mob_precisa() {
 #[test]
 fn ids_dos_abates_sao_os_do_jogo() {
     use pumpkin_data::entity::EntityType;
-    for mob in Config::default().mobs {
+    for mob in Config::catalog().mobs {
         assert!(crate::ids::of(&mob.id).is_some(), "{}", mob.id);
     }
     let mut seen = 0;
@@ -286,7 +286,7 @@ fn limite_do_clan_usa_o_clan_de_agora() {
 
 #[test]
 fn mob_fora_da_config_fica_lento_e_nao_rapido() {
-    let mut cfg = Config::default();
+    let mut cfg = Config::catalog();
     assert_eq!(cfg.active_pace("zombie"), cfg.pace("zombie").unwrap());
     cfg.mobs.retain(|m| m.id != "evoker");
     assert_eq!(cfg.active_pace("evoker"), Pace { min_seconds: 120, max_seconds: 240, count: 1 });
@@ -302,7 +302,7 @@ fn erro_de_tipo_na_config_so_perde_a_entrada() {
     assert!(!cfg.enabled);
     assert_eq!(cfg.max_per_clan, 3);
     assert!(!cfg.classes.contains_key("raro") && cfg.classes.contains_key("comum"));
-    assert!(cfg.mob("cow").is_none() && cfg.mob("zombie").is_some());
+    assert!(cfg.mob("cow").is_none() && cfg.mobs.iter().any(|m| m.id == "witch"));
     assert_eq!(notes.len(), 3, "{notes:?}");
     assert!(!Config::read("enabled = \"false\"").unwrap().0.enabled, "na dúvida, desligado");
     assert!(Config::read("enabled = = 1").is_err());
@@ -340,7 +340,7 @@ fn pistao_que_moveria_um_spawner() {
 #[test]
 fn os_botoes_nunca_ficam_no_lugar_de_um_mob() {
     // um mob no lugar de um botão da tela seguinte viraria compra num clique repetido
-    let mut cfg = Config::default();
+    let mut cfg = Config::catalog();
     let mob = cfg.mobs[0].clone();
     cfg.mobs.extend(std::iter::repeat_n(mob, 60));
     let taken: Vec<u32> = cfg.layout().into_iter().map(|(slot, _)| slot).collect();
@@ -644,4 +644,81 @@ fn copia_que_nao_da_para_ler_nao_e_trocada_nem_apagada() {
     std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).expect("a cópia continua lá");
     assert_eq!(disk::load(&path), Ok(confirmed));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---- /spawners admin --------------------------------------------------------------------------
+
+#[test]
+fn primeira_versao_tem_um_mob_por_classe_e_sem_lendario() {
+    let cfg = Config::default();
+    let ids: Vec<&str> = cfg.mobs.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["cow", "magma_cube", "witch", "drowned"]);
+    assert!(!cfg.classes.contains_key("lendario"));
+    assert_eq!(cfg.price("cow", 15), Some(500.0));
+}
+
+fn admin(cfg: &mut Config, cmd: &str) -> Result<String, String> {
+    let w: Vec<&str> = cmd.split_whitespace().collect();
+    cfg.admin(&w, &|id| crate::ids::of(id).is_some())
+}
+
+#[test]
+fn admin_adiciona_e_remove_mob() {
+    let mut cfg = Config::default();
+    assert!(admin(&mut cfg, "adicionar minecraft:Zombie comum").is_ok());
+    assert_eq!(cfg.mob("zombie").map(|(m, c)| (m.name.as_str(), c.kills)), Some(("Zumbi", 50)), "nome do catálogo");
+    assert!(admin(&mut cfg, "adicionar pig comum Porquinho Rosa").is_ok());
+    assert_eq!(cfg.mob("pig").map(|(m, _)| m.name.as_str()), Some("Porquinho Rosa"));
+    assert!(admin(&mut cfg, "adicionar zombie raro").is_err(), "repetido");
+    assert!(admin(&mut cfg, "adicionar skeleton lendario").is_err(), "classe fora");
+    assert!(admin(&mut cfg, "adicionar dragao_rosa comum").is_err(), "mob que não existe");
+    for chefe in ["wither", "ender_dragon", "warden", "elder_guardian"] {
+        assert!(admin(&mut cfg, &format!("adicionar {chefe} mitico")).is_err(), "{chefe}");
+    }
+    assert!(admin(&mut cfg, "remover zombie").is_ok());
+    assert!(cfg.mob("zombie").is_none());
+    assert!(admin(&mut cfg, "remover zombie").is_err(), "já saiu");
+    assert_eq!(cfg.mobs.len(), 5);
+}
+
+#[test]
+fn admin_ajusta_a_classe_e_recusa_valor_ruim() {
+    let mut cfg = Config::default();
+    let before = cfg.clone();
+    assert!(admin(&mut cfg, "classe raro preco 30 2100,5").is_ok());
+    assert_eq!(cfg.price("magma_cube", 30), Some(2100.5));
+    assert!(admin(&mut cfg, "classe raro abates 12").is_ok());
+    assert!(admin(&mut cfg, "classe raro ritmo 5 20 2").is_ok());
+    assert_eq!(cfg.pace("magma_cube"), Some(Pace { min_seconds: 5, max_seconds: 20, count: 2 }));
+    let good = cfg.clone();
+    for bad in ["classe raro preco 20 100", "classe raro preco 15 -1", "classe raro preco 15 NaN", "classe raro abates -3", "classe raro ritmo 30 10 1", "classe raro ritmo 0 10 1", "classe raro ritmo 1 5000 1", "classe raro ritmo 1 10 17", "classe lendario abates 5", "classe", "qualquer coisa", ""] {
+        assert!(admin(&mut cfg, bad).is_err(), "{bad}");
+    }
+    assert_eq!(cfg, good, "um erro não muda nada");
+    assert_ne!(cfg, before);
+}
+
+#[test]
+fn admin_grava_um_arquivo_que_volta_igual() {
+    let mut cfg = Config::default();
+    admin(&mut cfg, "adicionar zombie comum").unwrap();
+    admin(&mut cfg, "classe epico ritmo 7 9 3").unwrap();
+    let text = cfg.to_file().unwrap();
+    let (read, notes) = Config::read(&text).unwrap();
+    assert_eq!((read, notes), (cfg.clone(), vec![]));
+    let (checked, notes) = cfg.clone().checked(&known);
+    assert_eq!((checked, notes), (cfg, vec![]));
+}
+
+#[test]
+fn admin_listar_mostra_classes_e_mobs() {
+    let lines = Config::default().describe();
+    assert_eq!(lines.len(), 5);
+    assert!(lines.iter().any(|l| l.contains("Vaca (cow)") && l.contains("500/950/1350/1700")));
+}
+
+#[test]
+fn catalogo_dos_testes_com_bots_e_o_do_codigo() {
+    let file: Config = toml::from_str(include_str!("../../../tests/bots/spawners-catalogo.toml")).unwrap();
+    assert_eq!(file, Config::catalog());
 }

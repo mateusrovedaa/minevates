@@ -590,6 +590,15 @@ fn interrupted(p: &Pending) -> String {
     format!("&eCompra interrompida de &f{}&e: {} por {} min, {} pilas (saldo antes: {}). Confira o saldo e use &f/spawners compra {} <vale|cancela>", p.player, p.item.mob, p.item.minutes, p.price, p.before, p.code)
 }
 
+/// Passa a valer a config nova. Janelas abertas fecham, para ninguém comprar pelo preço velho.
+fn use_config(st: &mut State, cfg: Config) {
+    st.cfg = cfg;
+    st.setups.clear();
+    for (_, win) in st.wins.drain() {
+        win.inv.clear();
+    }
+}
+
 fn run(sender: &CommandSender, server: &Server, w: &[String]) -> Vec<String> {
     let me = c::sender_player(sender);
     if me.as_ref().is_some_and(c::awaiting_login) {
@@ -600,7 +609,7 @@ fn run(sender: &CommandSender, server: &Server, w: &[String]) -> Vec<String> {
     let Some(word) = w.first().map(|s| s.to_lowercase()) else {
         return match me {
             Some(p) => menu::open(st, &p),
-            None => vec!["&7Use: spawners <abrir|listar|remover> [jogador] ou spawners recarregar".into()],
+            None => vec!["&7Use: spawners <abrir|listar|remover> [jogador], spawners recarregar ou spawners admin".into()],
         };
     };
     if !c::has_perm(sender, "spawners:admin") {
@@ -623,16 +632,38 @@ fn run(sender: &CommandSender, server: &Server, w: &[String]) -> Vec<String> {
                     return vec!["&cO config.toml tem um erro e não foi lido. Continua valendo a config anterior; veja o log.".into()];
                 }
             };
-            st.cfg = cfg;
-            st.setups.clear();
-            for (_, win) in st.wins.drain() {
-                win.inv.clear();
-            }
+            use_config(st, cfg);
             let mut out = vec![format!("&aConfig recarregada: {} mobs à venda.", st.cfg.mobs.len())];
             if ignored > 0 {
                 out.push(format!("&e{ignored} entrada(s) com erro ficaram de fora; veja o log."));
             }
             out
+        }
+        "admin" => {
+            let rest: Vec<&str> = w[1..].iter().map(String::as_str).collect();
+            if rest.first().is_none_or(|s| s.eq_ignore_ascii_case("listar")) {
+                return st.cfg.describe();
+            }
+            // Parte do arquivo, não da memória: o que foi editado à mão e não recarregado não se perde
+            let mut cfg = match load_config() {
+                Ok((cfg, 0)) => cfg,
+                Ok(_) => return vec!["&cO config.toml tem entradas com erro (veja o log). Corrija o arquivo antes: gravar por cima apagaria essas entradas.".into()],
+                Err(e) => {
+                    c::log_info(&format!("config.toml ilegível: {e}"));
+                    return vec!["&cO config.toml tem um erro e não foi lido; nada mudou. Veja o log.".into()];
+                }
+            };
+            let msg = match cfg.admin(&rest, &|id| ids::of(id).is_some()) {
+                Ok(msg) => msg,
+                Err(why) => return vec![format!("&c{why}")],
+            };
+            let Ok(text) = cfg.to_file() else { return vec![NOT_SAVED.into()] };
+            if !disk::write_text(&c::data_path("config.toml"), &text) {
+                return vec![NOT_SAVED.into()];
+            }
+            c::log_info(&format!("{} mudou a config: {}", me.as_ref().map_or_else(|| "console".to_owned(), Player::get_name), rest.join(" ")));
+            use_config(st, cfg);
+            vec![format!("&a{msg}")]
         }
         "listar" => {
             let mut out = vec![format!("&f{} spawner(s) ativo(s), {} item(ns) vendido(s) sem usar.", st.book.active.len(), st.book.issued.len())];
@@ -658,7 +689,7 @@ fn run(sender: &CommandSender, server: &Server, w: &[String]) -> Vec<String> {
             let Some(n) = st.change(|b| owner.map_or(0, |o| b.end(&o))) else { return vec![NOT_SAVED.into()] };
             vec![format!("&f{n} spawner(s) removido(s).")]
         }
-        _ => vec!["&7Use: /spawners [abrir|listar|remover] [jogador] ou /spawners recarregar".into()],
+        _ => vec!["&7Use: /spawners [abrir|listar|remover] [jogador], /spawners recarregar ou /spawners admin".into()],
     }
 }
 

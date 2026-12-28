@@ -3,7 +3,7 @@
 # diferentes com o mesmo nome nao dividem o limite. Aqui cada clan pode ter um so ativo.
 source "$(dirname "$0")/lib.sh"
 DADOS=$(mktemp -d); mkdir -p "$DADOS/spawners"
-sed -e 's/^kills = .*/kills = 0/' -e 's/^max-per-clan = .*/max-per-clan = 1/' "$RAIZ/server/plugins/data/spawners/config.toml" > "$DADOS/spawners/config.toml"
+sed -e 's/^kills = .*/kills = 0/' -e 's/^max-per-clan = .*/max-per-clan = 1/' "$RAIZ/tests/bots/spawners-catalogo.toml" > "$DADOS/spawners/config.toml"
 servidor basics clans spawners
 ESTADO=$W/plugins/data/spawners/spawners.json
 vendidos() { [ "$(python3 -c "import json;print(len(json.load(open('$ESTADO'))['issued']))" 2>/dev/null || echo 0)" = "$1" ]; }

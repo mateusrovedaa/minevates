@@ -287,7 +287,13 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   confira ao trocar de versão do Pumpkin, o teste `ids_dos_abates_sao_os_do_jogo`
   acusa. Comandos da administração: `/spawners listar`, `remover <jogador>`,
   `recarregar`, `abrir <jogador>` e `compra <código> <vale|cancela>`, para uma compra
-  interrompida por uma queda (aparece no `listar` e no log; confira o saldo). Limite conhecido:
+  interrompida por uma queda (aparece no `listar` e no log; confira o saldo). O
+  `/spawners admin` muda a venda pelo jogo: `listar`, `adicionar <mob> <classe> [nome]`,
+  `remover <mob>` e `classe <classe> preco <15|30|45|60> <pilas>`, `abates <n>` ou
+  `ritmo <min s> <máx s> <quantos>`. Ele grava o `config.toml` (sem os comentários), vale
+  na hora e recusa chefe, mob que não existe e valor ruim; com uma entrada com erro no
+  arquivo, não grava por cima. Começa com um mob por classe (vaca, cubo de magma, bruxa
+  e afogado) e sem a classe Lendário; o catálogo inteiro está em `Config::catalog()`. Limite conhecido:
   o `basics` confirma a cobrança mesmo quando não consegue gravar o saldo (vale para toda a loja). Precisa de `fs.read.data` e `fs.write.data` no
   `pumpkin.toml`. Para instalar: o `.wasm`, o `config.toml`, o `pumpkin.toml` e o item
   `minecraft:spawner` da `shop.toml`, na mesma vez.

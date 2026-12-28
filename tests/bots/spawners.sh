@@ -4,8 +4,8 @@
 source "$(dirname "$0")/lib.sh"
 DADOS=$(mktemp -d); mkdir -p "$DADOS/spawners"
 sed -e 's/^kills = 50/kills = 1/' -e 's/^seconds-per-minute = 60/seconds-per-minute = 4/' \
-    -e '0,/min-seconds = 10, max-seconds = 40/s//min-seconds = 2, max-seconds = 3/' \
-    "$RAIZ/server/plugins/data/spawners/config.toml" > "$DADOS/spawners/config.toml"
+    -e '1,/min-seconds = 10, max-seconds = 40/s//min-seconds = 2, max-seconds = 3/' \
+    "$RAIZ/tests/bots/spawners-catalogo.toml" > "$DADOS/spawners/config.toml"
 servidor basics clans claims perms spawners
 ZUMBI=${ZUMBI:-154}; ESQUELETO=${ESQUELETO:-118}   # numeros no registro do jogo (26.3)
 

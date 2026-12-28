@@ -4,7 +4,7 @@
 # Nao rode como root: ele grava mesmo com a pasta protegida.
 source "$(dirname "$0")/lib.sh"
 DADOS=$(mktemp -d); mkdir -p "$DADOS/spawners"
-sed -e 's/^kills = .*/kills = 0/' "$RAIZ/server/plugins/data/spawners/config.toml" > "$DADOS/spawners/config.toml"
+sed -e 's/^kills = .*/kills = 0/' "$RAIZ/tests/bots/spawners-catalogo.toml" > "$DADOS/spawners/config.toml"
 servidor basics clans spawners
 LOG=server.log; PASTA=$W/plugins/data/spawners; ESTADO=$PASTA/spawners.json
 trap 'chmod 755 "$PASTA" 2>/dev/null; kill -9 "$SP" 2>/dev/null' EXIT

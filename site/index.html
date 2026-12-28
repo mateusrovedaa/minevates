@@ -379,6 +379,12 @@ details.log li b{color:var(--ink)}
       <p>Itens renomeados ou encantados não são vendidos.</p>
     </div>
   </div>
+  <div class="card" style="margin-top:20px">
+    <h3>Spawners temporários: <code>/spawners</code></h3>
+    <p>Um spawner de verdade, por 15, 30, 45 ou 60 minutos. Primeiro você libera o mob matando um número dele (o menu mostra quantos faltam); depois compra com pilas, em <code>/spawners</code> ou na categoria de vantagens da <code>/shop</code>. Quanto mais raro o mob, mais caro.</p>
+    <p>O tempo começa quando você coloca o bloco e <b>não para</b>, nem com você fora do jogo. Quando acaba, o spawner some. Só quem comprou pode colocar e quebrar, e quebrar antes da hora encerra sem devolver as pilas nem o item.</p>
+    <p>As regras do jogo valem: monstros nascem no escuro, animais precisam de grama e luz, o afogado precisa de água, e tem que haver um jogador por perto. Há limite de spawners ativos por jogador e por clan.</p>
+  </div>
   <div class="card" style="margin-top:20px" id="mercado">
     <h3>Mercado dos jogadores: <code>/market</code></h3>
     <p>Um jogador vende para o outro, sem taxa: quem vende recebe o valor inteiro. Abra com <code>/market</code> (ou <code>/mercado</code>) ou pelo botão em destaque na <code>/shop</code>; dá para ir e voltar entre a loja e o mercado pelos botões da tela.</p>
@@ -444,7 +450,15 @@ details.log li b{color:var(--ink)}
   <h2>Novidades</h2>
   <p>O que mudou no servidor, da atualização mais recente para a mais antiga. Clique para abrir. Os avisos saem também no canal de changelog do Discord. O número ao lado de um item (como <a href="https://github.com/mateusrovedaa/minevates/issues/44">#44</a>) leva à issue do GitHub onde ele foi pedido e discutido.</p>
 
-  <details class="log" open><summary>25/12 <span>atualização com reinício</span></summary><div>
+  <details class="log" open><summary>Próxima atualização <span>atualização com reinício</span></summary><div>
+    <h4>Loja (<a href="https://github.com/mateusrovedaa/minevates/issues/47">#47</a>, feito pelo Rafael)</h4>
+    <ul>
+      <li><b>Spawners temporários</b> em <code>/spawners</code> e na <code>/shop</code>, por 15, 30, 45 ou 60 minutos, a partir de 500 pilas. Para começar, um mob de cada classe: vaca, cubo de magma, bruxa e afogado. Outros entram aos poucos.</li>
+      <li>Para comprar, primeiro mate o mob o bastante; o menu mostra quantos faltam. O tempo corre sempre, e no fim o spawner some. Só o dono coloca e quebra.</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>25/12 <span>atualização com reinício</span></summary><div>
     <h4>Correções</h4>
     <ul>
       <li>Os mapas (de tesouro, de exploração e os comuns) continuam com o desenho e o marcador depois que o servidor reinicia. Antes voltavam em branco (<a href="https://github.com/mateusrovedaa/minevates/issues/4">#4</a>, feito pelo Lucas).</li>

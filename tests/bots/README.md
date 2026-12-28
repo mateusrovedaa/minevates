@@ -24,6 +24,9 @@ Os logs ficam em `$TMPDIR/minevates-bots/<teste>-<porta>/`.
 
 `spawners.sh` ataca mobs pelo número deles no registro do jogo. Se a versão do jogo mudar, passe
 os novos em `ZUMBI` e `ESQUELETO`.
+Os testes `spawners*.sh` usam `spawners-catalogo.toml`, com os 21 mobs, porque clicam em posições fixas
+do menu; o `spawners-admin.sh` usa a config do servidor. `spawners-tick.sh` só mede o tick com um
+spawner de cada classe da primeira versão ligado.
 
 ## Escrever um teste
 

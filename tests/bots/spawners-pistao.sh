@@ -3,7 +3,7 @@
 # nao), e cada empurrao deixaria uma copia no mundo, porque o plugin poe o bloco de volta no lugar.
 source "$(dirname "$0")/lib.sh"
 DADOS=$(mktemp -d); mkdir -p "$DADOS/spawners"
-sed -e 's/^kills = .*/kills = 0/' "$RAIZ/server/plugins/data/spawners/config.toml" > "$DADOS/spawners/config.toml"
+sed -e 's/^kills = .*/kills = 0/' "$RAIZ/tests/bots/spawners-catalogo.toml" > "$DADOS/spawners/config.toml"
 servidor basics clans spawners
 bot Zed "wait 200; quit"; c "gamemode creative Zed"; c "gamerule spawn_mobs false"; c "difficulty peaceful"; c "tp Zed 206.5 120 206.5"; sleep 3
 c "fill 192 119 192 208 126 208 minecraft:stone"; c "fill 193 120 193 207 125 207 minecraft:air"

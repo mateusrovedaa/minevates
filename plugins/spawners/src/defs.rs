@@ -64,8 +64,22 @@ pub struct Config {
     pub mobs: Vec<Mob>,
 }
 
+/// A primeira versão (#47): um mob por classe, sem voo, teleporte, explosão nem divisão, e sem a classe
+/// Lendário. Outros entram depois de medir, com `/spawners admin adicionar`.
+const FIRST: [&str; 4] = ["cow", "magma_cube", "witch", "drowned"];
+
 impl Default for Config {
     fn default() -> Self {
+        let mut cfg = Config::catalog();
+        cfg.mobs.retain(|m| FIRST.contains(&m.id.as_str()));
+        cfg.classes.remove("lendario");
+        cfg
+    }
+}
+
+impl Config {
+    /// Todos os mobs que o plugin sabe vender, com nome e classe sugeridos. O `adicionar` tira o nome daqui.
+    pub fn catalog() -> Self {
         let class = |name: &str, color: &str, kills, prices, (min_seconds, max_seconds, count)| Class { name: name.into(), color: color.into(), kills, prices, pace: Pace { min_seconds, max_seconds, count } };
         let classes = BTreeMap::from([
             ("comum".to_owned(), class("Comum", "&f", 50, [500.0, 950.0, 1350.0, 1700.0], (10, 40, 4))),
@@ -283,4 +297,103 @@ pub const AGAIN: u32 = 53;
 /// O que identifica um clan. O nome pode se repetir; a tag não, mas a do campeão vem com uma estrela.
 pub fn clan_id(tag: &str) -> &str {
     tag.split('&').next().unwrap_or(tag)
+}
+
+fn class_of<'a>(cfg: &'a mut Config, id: &str) -> Result<&'a mut Class, String> {
+    let names = cfg.classes.keys().cloned().collect::<Vec<_>>().join(", ");
+    cfg.classes.get_mut(id).ok_or(format!("A classe {id} não existe. Classes: {names}."))
+}
+
+pub const ADMIN_USAGE: &str = "Use: /spawners admin <listar | adicionar <mob> <classe> [nome] | remover <mob> | classe <classe> <preco <15|30|45|60> <pilas> | abates <n> | ritmo <min s> <máx s> <quantos>>>";
+
+/// Topo do arquivo que o `/spawners admin` grava: os comentários de quem editou à mão não voltam.
+const FILE_TOP: &str = "# Spawners temporários (issue #47). Gravado por /spawners admin; pode editar à mão e rodar\n\
+# /spawners recarregar. kills: abates que liberam a compra. prices: 15, 30, 45 e 60 minutos.\n\
+# pace: nascem até `count` mobs a cada `min-seconds` a `max-seconds`. Mobs aparecem no menu nesta ordem.\n\n";
+
+impl Config {
+    /// `/spawners admin ...` sem o `admin`. `Ok` com a resposta; `Err` com o motivo, e a config fica como estava.
+    pub fn admin(&mut self, w: &[&str], known: &dyn Fn(&str) -> bool) -> Result<String, String> {
+        let low: Vec<String> = w.iter().map(|s| s.to_lowercase()).collect();
+        let low: Vec<&str> = low.iter().map(String::as_str).collect();
+        let mut next = self.clone();
+        let num = |s: &str| s.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).ok_or(format!("{s} não é um número válido."));
+        let int = |s: &str| s.parse::<u32>().map_err(|_| format!("{s} não é um número inteiro válido."));
+        let msg = match low.as_slice() {
+            ["adicionar", mob, class, ..] => {
+                let id = mob.trim_start_matches("minecraft:").to_owned();
+                if next.mobs.iter().any(|m| m.id == id) {
+                    return Err(format!("{id} já está à venda. Para trocar de classe, remova e adicione de novo."));
+                }
+                class_of(&mut next, class)?;
+                let name = match &w[3..] {
+                    [] => Config::catalog().mobs.into_iter().find(|m| m.id == id).map_or_else(|| id.clone(), |m| m.name),
+                    words => words.join(" "),
+                };
+                next.mobs.push(Mob { id: id.clone(), name: name.clone(), class: (*class).to_owned(), pace: None });
+                format!("{name} ({id}) à venda na classe {class}.")
+            }
+            ["remover", mob] => {
+                let id = mob.trim_start_matches("minecraft:");
+                let before = next.mobs.len();
+                next.mobs.retain(|m| m.id != id);
+                if next.mobs.len() == before {
+                    return Err(format!("{id} não está à venda."));
+                }
+                format!("{id} saiu da venda. Spawners dele já colocados seguem até o fim, no ritmo lento.")
+            }
+            ["classe", class, "preco", minutes, value] => {
+                let at = MINUTES.iter().position(|m| m.to_string() == *minutes).ok_or("O tempo é 15, 30, 45 ou 60.")?;
+                let value = num(value)?;
+                class_of(&mut next, class)?.prices[at] = value;
+                format!("Classe {class}: {minutes} min agora custam {value} pilas.")
+            }
+            ["classe", class, "abates", n] => {
+                let n = int(n)?;
+                class_of(&mut next, class)?.kills = n;
+                format!("Classe {class}: {n} abates liberam a compra.")
+            }
+            ["classe", class, "ritmo", min, max, count] => {
+                let pace = Pace { min_seconds: int(min)?, max_seconds: int(max)?, count: int(count)? };
+                if !pace.valid() {
+                    return Err(format!("Ritmo inválido: o mínimo vai de 1 ao máximo, o máximo até {MAX_SECONDS} s, e de 1 a 16 mobs."));
+                }
+                class_of(&mut next, class)?.pace = pace;
+                format!("Classe {class}: até {} mob(s) a cada {} a {} s. Vale para spawners colocados daqui em diante.", pace.count, pace.min_seconds, pace.max_seconds)
+            }
+            _ => return Err(ADMIN_USAGE.to_owned()),
+        };
+        let (checked, notes) = next.checked(known);
+        if let Some(why) = notes.first() {
+            return Err(format!("Recusado: {why}."));
+        }
+        *self = checked;
+        Ok(msg)
+    }
+
+    /// Classes e mobs à venda, para o `/spawners admin listar`.
+    pub fn describe(&self) -> Vec<String> {
+        let mut out = vec![format!("&f{} mob(s) à venda{}.", self.mobs.len(), if self.enabled { "" } else { " &c(desligado)" })];
+        for (id, c) in &self.classes {
+            let mobs: Vec<String> = self.mobs.iter().filter(|m| &m.class == id).map(|m| format!("{} ({})", m.name, m.id)).collect();
+            let prices: Vec<String> = c.prices.iter().map(|p| format!("{p}")).collect();
+            out.push(format!(
+                "{}{}&7 [{id}]: {} abates, {} pilas, {} a cada {}-{} s: &f{}",
+                c.color,
+                c.name,
+                c.kills,
+                prices.join("/"),
+                c.pace.count,
+                c.pace.min_seconds,
+                c.pace.max_seconds,
+                if mobs.is_empty() { "nenhum".to_owned() } else { mobs.join(", ") }
+            ));
+        }
+        out
+    }
+
+    /// O `config.toml` inteiro.
+    pub fn to_file(&self) -> Result<String, String> {
+        Ok(format!("{FILE_TOP}{}", toml::to_string(self).map_err(|e| e.to_string())?))
+    }
 }

@@ -4,7 +4,7 @@
 source "$(dirname "$0")/lib.sh"
 DADOS=$(mktemp -d); mkdir -p "$DADOS/spawners"
 sed -e 's/^kills = .*/kills = 0/' -e 's/^seconds-per-minute = 60/seconds-per-minute = 4/' \
-    "$RAIZ/server/plugins/data/spawners/config.toml" > "$DADOS/spawners/config.toml"
+    "$RAIZ/tests/bots/spawners-catalogo.toml" > "$DADOS/spawners/config.toml"
 servidor basics clans spawners
 LOG=server.log
 # as respostas do console vao para o log da execucao atual

@@ -64,3 +64,8 @@ pub fn load(path: &Path) -> Result<Book, String> {
         (Err(e), _) | (_, Err(e)) => Err(e),
     }
 }
+
+/// Troca o arquivo de uma vez só: quem lê nunca pega metade.
+pub fn write_text(path: &Path, text: &str) -> bool {
+    prepare(path, text.as_bytes()).and_then(|tmp| std::fs::rename(tmp, path)).is_ok()
+}
