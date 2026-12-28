@@ -6,10 +6,9 @@
 //! `/skin`) is set in that event and is simply there from the first moment. A skin that has to
 //! be fetched first arrives a moment later: it is set on the profile and, with
 //! `instant-refresh`, the player is respawned where they stand (`teleport_world` to their own
-//! world), which makes Pumpkin take the player off everyone else's list and put them back with
-//! the new profile, entity and all. Pumpkin does not send the player their own profile again
-//! (and a plugin cannot: the player-info packet is not one the host writes out), so the
-//! player's own view of themselves changes when they next join. Nothing is sent by hand.
+//! world), which makes everyone draw them again. MINEVATES PATCH: our Pumpkin (patch 0090) sends
+//! the new profile to everyone, the player included, as soon as it is set, so all of them see the
+//! new skin at once. Nothing is sent by hand.
 //!
 //! Fetching never blocks: requests are handed to the host and polled from the tick task.
 use std::collections::{HashMap, VecDeque};
@@ -129,13 +128,13 @@ fn skin_of(c: &Cached) -> PlayerSkin {
 /// (or are old). `tell` goes with that fetch.
 fn resolve(st: &mut State, name: &str, tell: Option<Tell>) -> Option<Cached> {
     let now = c::now_secs();
-    let keep = st.cfg.cache_hours * 3600;
+    let hours = st.cfg.cache_hours;
     let chosen = st.store.choice(name).cloned();
     let explicit = chosen.is_some();
     let Some(choice) = chosen.or_else(|| own(&st.cfg, name)).or_else(|| store::pick_default(&st.cfg.default_skins, name).map(|s| Choice::Name { skin: s.to_owned() })) else {
         return None;
     };
-    let found = match st.store.lookup(&choice.key(), now, keep) {
+    let found = match st.store.lookup(&choice.key(), now, store::keep_secs(&choice, hours)) {
         Lookup::Have(c) => Ok(Some(c.clone())),
         Lookup::Missing => Ok(None),
         Lookup::Fetch { stale } => Err(stale.cloned()),
@@ -148,7 +147,7 @@ fn resolve(st: &mut State, name: &str, tell: Option<Tell>) -> Option<Cached> {
             if fallback == choice {
                 return None;
             }
-            let found = match st.store.lookup(&fallback.key(), now, keep) {
+            let found = match st.store.lookup(&fallback.key(), now, store::keep_secs(&fallback, hours)) {
                 Lookup::Have(c) => Ok(Some(c.clone())),
                 Lookup::Missing => Ok(None),
                 Lookup::Fetch { stale } => Err(stale.cloned()),
@@ -302,18 +301,19 @@ fn advance(cfg: &Config, job: &mut Job) -> Option<Outcome> {
 
 /// Put a skin on a player who is on the server; the respawn that shows it comes a little later.
 fn wear(st: &mut State, p: &Player, skin: &Cached) {
-    if p.get_skin().is_some_and(|s| s.value == skin.value) {
+    // MINEVATES PATCH: by what it looks like, or every fetch would respawn the player for nothing
+    if p.get_skin().is_some_and(|s| store::same_look(&s.value, &skin.value)) {
         return;
     }
     p.set_skin(&skin_of(skin));
     let name = p.get_name().to_ascii_lowercase();
     if st.cfg.instant_refresh {
-        // Only a player who is in the world is respawned; one still logging in gets it with the first spawn
-        if let Some(joined) = st.joined.get(&name) {
-            let due = (st.tick + 2).max(joined + SETTLE_TICKS);
-            st.refresh.retain(|(_, n)| *n != name);
-            st.refresh.push((due, name));
-        }
+        // MINEVATES PATCH: one who is still joining is respawned too, a little later; the skin may
+        // arrive after the others were already shown the old one
+        let joined = st.joined.get(&name).copied().unwrap_or(st.tick);
+        let due = (st.tick + 2).max(joined + SETTLE_TICKS);
+        st.refresh.retain(|(_, n)| *n != name);
+        st.refresh.push((due, name));
     }
 }
 
@@ -344,7 +344,7 @@ fn finish(st: &mut State, server: &Server, job: Job, outcome: Outcome) {
                 let how = if server.get_player_by_name(&t.target).is_none() {
                     if th { " &7(มีผลเมื่อผู้เล่นเข้าเซิร์ฟ)" } else { " &7(vale quando o jogador entrar)" }
                 } else if st.cfg.instant_refresh {
-                    if th { " &7(คนอื่นเห็นแล้ว เจ้าตัวจะเห็น skin ใหม่ของตัวเองเมื่อเข้าเซิร์ฟใหม่)" } else { " &7(os outros ja veem; o jogador ve a propria skin nova ao entrar de novo)" }
+                    if th { " &7(ทุกคนเห็นแล้ว รวมถึงเจ้าตัว)" } else { " &7(todos ja veem, o proprio jogador tambem)" }
                 } else if th {
                     " &7(เห็นผลเมื่อเข้าเซิร์ฟใหม่)"
                 } else {
@@ -401,7 +401,12 @@ fn on_tick(server: Server) {
         st.refresh = later;
         for (_, name) in due {
             if let Some(p) = server.get_player_by_name(&name) {
-                respawn(&p);
+                // MINEVATES PATCH: not in the middle of typing the password; asked again soon
+                if c::awaiting_login(&p) {
+                    st.refresh.push((tick + 10, name));
+                } else {
+                    respawn(&p);
+                }
             }
         }
     }
@@ -605,7 +610,7 @@ impl CommandHandler for Cmd {
                     let how = if online.is_none() {
                         if th { " &7(มีผลเมื่อผู้เล่นเข้าเซิร์ฟ)" } else { " &7(vale quando o jogador entrar)" }
                     } else if st.cfg.instant_refresh {
-                        if th { " &7(คนอื่นเห็นแล้ว เจ้าตัวจะเห็น skin ใหม่ของตัวเองเมื่อเข้าเซิร์ฟใหม่)" } else { " &7(os outros ja veem; o jogador ve a propria skin nova ao entrar de novo)" }
+                        if th { " &7(ทุกคนเห็นแล้ว รวมถึงเจ้าตัว)" } else { " &7(todos ja veem, o proprio jogador tambem)" }
                     } else if th {
                         " &7(เห็นผลเมื่อเข้าเซิร์ฟใหม่)"
                     } else {

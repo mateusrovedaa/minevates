@@ -1,0 +1,131 @@
+From 89ee30d2047dfbf211aeeeed55e2d391ef363857 Mon Sep 17 00:00:00 2001
+From: JC <jcamilomallmann@hotmail.com>
+Date: Fri, 25 Dec 2026 20:41:30 -0300
+Subject: [PATCH] minevates: a changed skin shows at once and a respawn keeps
+ the potion icons, the health and the food bar (#120)
+
+The client keeps the first profile it gets for a player (putIfAbsent in
+ClientPacketListener.handlePlayerInfoUpdate). Since a world change stopped
+taking the player off the tab list, the new skin set by a plugin never
+reached anyone who was online, the player included. set_skin now removes
+the entry and adds it again, in every world.
+
+The respawn packet also gives the client a new player without potion
+effects. Vanilla sends them again (PlayerList.sendActivePlayerEffects,
+from ServerPlayer.teleport); now a portal or a skin change keeps the
+icons on the screen.
+
+send_world_info also set the health to 20 after every world change, so a
+portal or a skin change healed the player. The health now stays as it is;
+a respawn after a death had already filled it.
+
+The new player also starts with a full food bar, and nothing sent the real
+one until the health or the food changed. As vanilla, which resets
+lastSentHealth and lastSentFood in ServerPlayer.teleport, the last health
+sent is forgotten, so tick_health sends both once the client has loaded.
+---
+ crates/pumpkin-core/src/entity/player.rs    |  4 +++
+ crates/pumpkin-core/src/world/mod.rs        | 33 ++++++++++++++++++++-
+ crates/pumpkin-wasm-host-v0_1/src/player.rs |  4 +++
+ crates/pumpkin-wasm-host-v0_2/src/player.rs |  4 +++
+ 4 files changed, 44 insertions(+), 1 deletion(-)
+
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+index 1ada879f..892fefbd 100644
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -5417,6 +5417,10 @@ impl Player {
+                 // XP bar; vanilla resends it after a dimension change (lastSentExp = -1), Pumpkin
+                 // only sent it on the next level change, so the XP looked lost after a portal.
+                 self.last_sent_xp.store(-1, Ordering::Relaxed);
++                // MINEVATES PATCH: the same new player has no potion effects either, so the icons
++                // vanished after a portal or a skin change while the effect went on; vanilla sends
++                // them again (`PlayerList.sendActivePlayerEffects`, from `ServerPlayer.teleport`).
++                self.send_active_effects();
+ 
+                 new_world.send_world_info(&player);
+                 new_world.send_center_chunk(&player).await;
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index dabf835b..90e9f353 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -5109,7 +5109,11 @@ impl World {
+         chunker::update_position(player);
+         // Update commands
+ 
+-        player.set_health(20.0);
++        // MINEVATES PATCH: was `set_health(20.0)`, so a portal or a skin change healed the player.
++        // After a death `reset_state` has already filled it. The client starts over with a full food
++        // bar and `send_health` skips a client that is still loading: as vanilla, forget what was
++        // last sent, and `tick_health` sends health and food once it has loaded.
++        player.last_sent_health.store(-1, Ordering::Relaxed);
+     }
+ 
+     pub fn explode(
+@@ -6199,6 +6203,33 @@ impl World {
+         )
+     }
+ 
++    /// Sends the profile of a player who is already on the server again, after a skin change.
++    // MINEVATES PATCH: the client keeps the first profile it gets for a player
++    // (`ClientPacketListener.handlePlayerInfoUpdate` adds with `putIfAbsent`), so a changed skin
++    // only shows after the entry is removed and added again. A respawn used to do that by accident,
++    // until a world change stopped removing the player from the list. Goes to everyone in every
++    // world, the player included; the respawn that follows makes the clients draw the new skin.
++    pub fn resend_profile(server: &Server, player: &Player) {
++        let id = player.gameprofile.id;
++        // Still logging in: the first entry already goes out with the new skin
++        if server.get_player_by_uuid(id).is_none() {
++            return;
++        }
++        server.broadcast_packet_all(&CRemovePlayerInfo::new(&[id]));
++        Self::with_player_list_entry(player, |java, _| server.broadcast_packet_all(java));
++        if let Some(name) = player.get_tab_list_name() {
++            let actions = [PlayerAction::UpdateDisplayName(Some(&name))];
++            let entry = [pumpkin_protocol::java::client::play::Player {
++                uuid: id,
++                actions: &actions,
++            }];
++            server.broadcast_packet_all(&CPlayerInfoUpdate::new(
++                PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
++                &entry,
++            ));
++        }
++    }
++
+     /// Publishes a player from another world -> tab list first, Java drops spawns without it.
+     pub fn add_arriving_player(&self, player: &Arc<Player>) {
+         let id = player.gameprofile.id;
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/player.rs b/crates/pumpkin-wasm-host-v0_1/src/player.rs
+index c981c9c2..5a1003f2 100644
+--- a/crates/pumpkin-wasm-host-v0_1/src/player.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/player.rs
+@@ -2567,6 +2567,10 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
+         });
+ 
+         player.gameprofile.properties.store(Arc::new(properties));
++        // MINEVATES PATCH: whoever already has this player's entry only takes the new skin this way
++        if let Some(server) = player.world().server.upgrade() {
++            pumpkin_core::world::World::resend_profile(&server, player);
++        }
+ 
+         Ok(())
+     }
+diff --git a/crates/pumpkin-wasm-host-v0_2/src/player.rs b/crates/pumpkin-wasm-host-v0_2/src/player.rs
+index f0d7173f..beaeb07b 100644
+--- a/crates/pumpkin-wasm-host-v0_2/src/player.rs
++++ b/crates/pumpkin-wasm-host-v0_2/src/player.rs
+@@ -2657,6 +2657,10 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
+         });
+ 
+         player.gameprofile.properties.store(Arc::new(properties));
++        // MINEVATES PATCH: whoever already has this player's entry only takes the new skin this way
++        if let Some(server) = player.world().server.upgrade() {
++            pumpkin_core::world::World::resend_profile(&server, player);
++        }
+ 
+         Ok(())
+     }
+-- 
+2.45.2.windows.1
+
