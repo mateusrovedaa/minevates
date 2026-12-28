@@ -679,6 +679,8 @@ fn admin_adiciona_e_remove_mob() {
     assert!(cfg.mob("zombie").is_none());
     assert!(admin(&mut cfg, "remover zombie").is_err(), "já saiu");
     assert_eq!(cfg.mobs.len(), 5);
+    admin(&mut cfg, "adicionar evoker epico").unwrap();
+    assert_eq!(cfg.pace("evoker"), Some(Pace { min_seconds: 120, max_seconds: 240, count: 1 }), "o ritmo lento do catálogo vem junto");
 }
 
 #[test]
@@ -691,7 +693,7 @@ fn admin_ajusta_a_classe_e_recusa_valor_ruim() {
     assert!(admin(&mut cfg, "classe raro ritmo 5 20 2").is_ok());
     assert_eq!(cfg.pace("magma_cube"), Some(Pace { min_seconds: 5, max_seconds: 20, count: 2 }));
     let good = cfg.clone();
-    for bad in ["classe raro preco 20 100", "classe raro preco 15 -1", "classe raro preco 15 NaN", "classe raro abates -3", "classe raro ritmo 30 10 1", "classe raro ritmo 0 10 1", "classe raro ritmo 1 5000 1", "classe raro ritmo 1 10 17", "classe lendario abates 5", "classe", "qualquer coisa", ""] {
+    for bad in ["classe raro preco 20 100", "classe raro preco 15 -1", "classe raro preco 15 NaN", "classe raro preco 15 0", "classe raro preco 15 0,001", "classe raro abates -3", "classe raro ritmo 30 10 1", "classe raro ritmo 0 10 1", "classe raro ritmo 1 5000 1", "classe raro ritmo 1 10 17", "classe lendario abates 5", "classe", "qualquer coisa", ""] {
         assert!(admin(&mut cfg, bad).is_err(), "{bad}");
     }
     assert_eq!(cfg, good, "um erro não muda nada");

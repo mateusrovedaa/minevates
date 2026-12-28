@@ -326,11 +326,13 @@ impl Config {
                     return Err(format!("{id} já está à venda. Para trocar de classe, remova e adicione de novo."));
                 }
                 class_of(&mut next, class)?;
+                // Do catálogo vêm o nome e o ritmo próprio (o do invocador, que sempre dá totem, é lento)
+                let known_mob = Config::catalog().mobs.into_iter().find(|m| m.id == id);
                 let name = match &w[3..] {
-                    [] => Config::catalog().mobs.into_iter().find(|m| m.id == id).map_or_else(|| id.clone(), |m| m.name),
+                    [] => known_mob.as_ref().map_or_else(|| id.clone(), |m| m.name.clone()),
                     words => words.join(" "),
                 };
-                next.mobs.push(Mob { id: id.clone(), name: name.clone(), class: (*class).to_owned(), pace: None });
+                next.mobs.push(Mob { id: id.clone(), name: name.clone(), class: (*class).to_owned(), pace: known_mob.and_then(|m| m.pace) });
                 format!("{name} ({id}) à venda na classe {class}.")
             }
             ["remover", mob] => {
@@ -344,7 +346,11 @@ impl Config {
             }
             ["classe", class, "preco", minutes, value] => {
                 let at = MINUTES.iter().position(|m| m.to_string() == *minutes).ok_or("O tempo é 15, 30, 45 ou 60.")?;
+                // Zero ou quase zero daria spawner de graça
                 let value = num(value)?;
+                if value < 1.0 {
+                    return Err("O preço mínimo é 1 pila.".to_owned());
+                }
                 class_of(&mut next, class)?.prices[at] = value;
                 format!("Classe {class}: {minutes} min agora custam {value} pilas.")
             }
@@ -359,7 +365,7 @@ impl Config {
                     return Err(format!("Ritmo inválido: o mínimo vai de 1 ao máximo, o máximo até {MAX_SECONDS} s, e de 1 a 16 mobs."));
                 }
                 class_of(&mut next, class)?.pace = pace;
-                format!("Classe {class}: até {} mob(s) a cada {} a {} s. Vale para spawners colocados daqui em diante.", pace.count, pace.min_seconds, pace.max_seconds)
+                format!("Classe {class}: até {} mob(s) a cada {} a {} s. Vale já, também para os spawners colocados.", pace.count, pace.min_seconds, pace.max_seconds)
             }
             _ => return Err(ADMIN_USAGE.to_owned()),
         };
