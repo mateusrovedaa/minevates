@@ -1,0 +1,42 @@
+From 1d83d76f6819a70c3b2682d39f1b58101f974b46 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sat, 19 Dec 2026 21:31:43 -0300
+Subject: [PATCH] minevates: pistons do not push blocks with a block entity
+
+has_block_block_entity looked the block name up among the block entity type
+names, so spawners, copper chests, shelves, signs, banners, bee nests and soul
+campfires were pushed and lost their data. Use state.has_block_entity() like
+vanilla PistonBaseBlock.isPushable.
+---
+ crates/pumpkin-core/src/block/blocks/piston/piston.rs | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/piston/piston.rs b/crates/pumpkin-core/src/block/blocks/piston/piston.rs
+index 63731bdf..8b81ea96 100644
+--- a/crates/pumpkin-core/src/block/blocks/piston/piston.rs
++++ b/crates/pumpkin-core/src/block/blocks/piston/piston.rs
+@@ -1,6 +1,6 @@
+ use std::sync::Arc;
+ 
+-use crate::block::entities::{has_block_block_entity, piston::PistonBlockEntity};
++use crate::block::entities::piston::PistonBlockEntity;
+ use crate::entity::EntityBase;
+ use pumpkin_data::BlockId;
+ use pumpkin_data::{
+@@ -70,7 +70,12 @@ impl PistonBlock {
+             pumpkin_data::block_state::PistonBehavior::PushOnly => return dir == piston_dir,
+             _ => {}
+         }
+-        !has_block_block_entity(block)
++        // MINEVATES PATCH: vanilla `PistonBaseBlock.isPushable` ends with `!state.hasBlockEntity()`.
++        // `has_block_block_entity` looked the block's name up among the block entity types, so
++        // blocks whose type has another name (spawner = mob_spawner, copper chest = chest,
++        // shelves, signs, banners, bee nest, soul campfire) were pushed and lost their data
++        // (issue #67).
++        !state.has_block_entity()
+     }
+ }
+ 
+-- 
+2.55.0
+

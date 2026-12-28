@@ -1,0 +1,222 @@
+From 3a36edffb14f94c13805d82f091006b058c39fae Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sun, 20 Dec 2026 16:22:02 -0300
+Subject: [PATCH 71/73] minevates: the missed-deadline log says which call of
+ the plugin holds the admission
+
+The log named only the plugin holding the shared admission ("o lock dos plugins esta com basics ha 26491 ms"), which did not say what Basics was doing for 26 s. call_guest_as names the call: the event, "comando /name" (never the arguments) or "tarefa agendada"; the log now reads "basics em PlayerJoinEvent". Issue #95.
+---
+ crates/pumpkin-plugin-runtime/src/chain.rs    | 19 ++++++++++++++-----
+ crates/pumpkin-plugin-runtime/src/executor.rs | 17 +++++++++++++++++
+ .../src/commands/executor.rs                  | 12 +++++++++++-
+ .../pumpkin-wasm-host-v0_1/src/events/mod.rs  | 14 +++++++++++---
+ .../src/events/player.rs                      | 12 ++++++++++--
+ crates/pumpkin-wasm-host/src/scheduler.rs     |  2 +-
+ 6 files changed, 64 insertions(+), 12 deletions(-)
+
+diff --git a/crates/pumpkin-plugin-runtime/src/chain.rs b/crates/pumpkin-plugin-runtime/src/chain.rs
+index 8cd932ec8..43a85cd95 100644
+--- a/crates/pumpkin-plugin-runtime/src/chain.rs
++++ b/crates/pumpkin-plugin-runtime/src/chain.rs
+@@ -90,17 +90,19 @@ impl RootAdmissionGuard {
+     }
+ 
+     /// MINEVATES PATCH: names the plugin that holds the admission, for [`admission_holder`].
+-    pub fn set_holder(&self, plugin: Arc<str>) {
++    /// `what` says which call it is (`evento PlayerMoveEvent`, `comando /home`), empty = unknown.
++    pub fn set_holder(&self, plugin: Arc<str>, what: std::borrow::Cow<'static, str>) {
+         *HOLDER
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner) =
+-            Some((self.context.chain_id, plugin, self.acquired_at));
++            Some((self.context.chain_id, plugin, what, self.acquired_at));
+     }
+ }
+ 
+ /// MINEVATES PATCH (issue #95): the plugin whose guest call holds the admission every legacy
+ /// plugin shares, and since when. Kept for the log when the tick stops waiting for plugins.
+-static HOLDER: std::sync::Mutex<Option<(u64, Arc<str>, Instant)>> = std::sync::Mutex::new(None);
++type Holder = (u64, Arc<str>, std::borrow::Cow<'static, str>, Instant);
++static HOLDER: std::sync::Mutex<Option<Holder>> = std::sync::Mutex::new(None);
+ 
+ /// MINEVATES PATCH: the plugin holding the shared admission now, and for how long.
+ #[must_use]
+@@ -109,7 +111,14 @@ pub fn admission_holder() -> Option<(String, std::time::Duration)> {
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner)
+         .as_ref()
+-        .map(|(_, plugin, since)| (plugin.to_string(), since.elapsed()))
++        .map(|(_, plugin, what, since)| {
++            let holder = if what.is_empty() {
++                plugin.to_string()
++            } else {
++                format!("{plugin} em {what}")
++            };
++            (holder, since.elapsed())
++        })
+ }
+ 
+ impl Drop for RootAdmissionGuard {
+@@ -126,7 +135,7 @@ impl Drop for RootAdmissionGuard {
+                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+             if holder
+                 .as_ref()
+-                .is_some_and(|(chain, _, _)| *chain == self.context.chain_id)
++                .is_some_and(|(chain, ..)| *chain == self.context.chain_id)
+             {
+                 *holder = None;
+             }
+diff --git a/crates/pumpkin-plugin-runtime/src/executor.rs b/crates/pumpkin-plugin-runtime/src/executor.rs
+index 3f480589b..2e6dd19c2 100644
+--- a/crates/pumpkin-plugin-runtime/src/executor.rs
++++ b/crates/pumpkin-plugin-runtime/src/executor.rs
+@@ -919,6 +919,22 @@ where
+     /// Queues a synchronous guest call, or routes it through the active host
+     /// frame when this Store already appears in the current causal chain.
+     pub async fn call_guest<R, F>(&self, call: F) -> wasmtime::Result<R>
++    where
++        F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
++        R: Send + 'static,
++    {
++        self.call_guest_as(std::borrow::Cow::Borrowed(""), call)
++            .await
++    }
++
++    /// MINEVATES PATCH: [`Self::call_guest`], naming the call (`evento PlayerMoveEvent`,
++    /// `comando /home`, `tarefa agendada`) for the log of a missed event deadline: the plugin
++    /// alone did not say which of its calls held the others up (issue #95).
++    pub async fn call_guest_as<R, F>(
++        &self,
++        what: std::borrow::Cow<'static, str>,
++        call: F,
++    ) -> wasmtime::Result<R>
+     where
+         F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
+         R: Send + 'static,
+@@ -947,6 +963,7 @@ where
+                     .get()
+                     .cloned()
+                     .unwrap_or_else(|| Arc::from("?")),
++                what,
+             );
+             (admission.context(), Some(admission))
+         };
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/commands/executor.rs b/crates/pumpkin-wasm-host-v0_1/src/commands/executor.rs
+index f58b38ba1..dcfa0f2b5 100644
+--- a/crates/pumpkin-wasm-host-v0_1/src/commands/executor.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/commands/executor.rs
+@@ -65,11 +65,21 @@ impl CommandExecutor for WasmCommandExecutor {
+             plugin.func_handle_command()
+         };
+ 
++        // MINEVATES PATCH: only the command's name, never its arguments (`/login <senha>`)
++        let what = format!(
++            "comando /{}",
++            context
++                .input
++                .split_whitespace()
++                .next()
++                .unwrap_or("?")
++                .trim_start_matches('/')
++        );
+         tokio::task::block_in_place(|| {
+             tokio::runtime::Handle::current().block_on(async {
+                 self.plugin
+                     .store
+-                    .call_guest(move |mut guest| {
++                    .call_guest_as(what.into(), move |mut guest| {
+                         Box::pin(async move {
+                             let (sender_resource, server_resource, args_resource) =
+                                 guest.with(|mut store| {
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/events/mod.rs b/crates/pumpkin-wasm-host-v0_1/src/events/mod.rs
+index a1af953ee..9703f35ba 100644
+--- a/crates/pumpkin-wasm-host-v0_1/src/events/mod.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/events/mod.rs
+@@ -292,6 +292,8 @@ impl WasmPluginEventHandler {
+         &self,
+         server: Arc<Server>,
+         event: Box<dyn PendingWasmEvent>,
++        // MINEVATES PATCH: the event's name, for the log of a missed event deadline
++        name: &'static str,
+     ) -> wasmtime::Result<Box<dyn Any + Send>> {
+         let handler_id = self.handler_id;
+         let function = *self
+@@ -301,7 +303,7 @@ impl WasmPluginEventHandler {
+             .func();
+         self.plugin
+             .store
+-            .call_guest(move |mut guest| {
++            .call_guest_as(std::borrow::Cow::Borrowed(name), move |mut guest| {
+                 Box::pin(async move {
+                     let world = event.world();
+                     let (wasm_event, server_res) = guest.with(|mut store| {
+@@ -346,7 +348,10 @@ impl<E: Payload + ToFromWasmEvent + Clone + 'static> EventRoHandler<E> for WasmP
+     fn handle<'a>(&'a self, server: &'a Arc<Server>, event: &'a E) -> BoxFuture<'a, ()> {
+         Box::pin(async {
+             let pending = Box::new(NotifiedEvent(event.clone()));
+-            if let Err(error) = self.dispatch(server.clone(), pending).await {
++            if let Err(error) = self
++                .dispatch(server.clone(), pending, E::get_name_static())
++                .await
++            {
+                 tracing::error!(handler_id = self.handler_id, %error, "Wasm event handler failed");
+             }
+         })
+@@ -357,7 +362,10 @@ impl<E: Payload + ToFromWasmEvent + Clone + 'static> EventRwHandler<E> for WasmP
+     fn handle<'a>(&'a self, server: &'a Arc<Server>, event: &'a mut E) -> BoxFuture<'a, ()> {
+         Box::pin(async {
+             let pending = Box::new(BlockingEvent(event.clone()));
+-            match self.dispatch(server.clone(), pending).await {
++            match self
++                .dispatch(server.clone(), pending, E::get_name_static())
++                .await
++            {
+                 Ok(updated_event) => {
+                     if let Ok(updated_event) = updated_event.downcast::<E>() {
+                         *event = *updated_event;
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/events/player.rs b/crates/pumpkin-wasm-host-v0_1/src/events/player.rs
+index 2ef245e0b..3d842848d 100644
+--- a/crates/pumpkin-wasm-host-v0_1/src/events/player.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/events/player.rs
+@@ -387,7 +387,11 @@ impl pumpkin_core::plugin::EventRoHandler<PlayerCommandPreprocessEvent>
+     ) -> pumpkin_core::plugin::BoxFuture<'a, ()> {
+         Box::pin(async {
+             let pending = Box::new(NotifiedEvent(LegacyCommandSendEvent(event.clone())));
+-            if let Err(error) = self.0.dispatch(server.clone(), pending).await {
++            if let Err(error) = self
++                .0
++                .dispatch(server.clone(), pending, "PlayerCommandPreprocessEvent")
++                .await
++            {
+                 tracing::error!(handler_id = self.0.handler_id, %error, "Wasm event handler failed");
+             }
+         })
+@@ -404,7 +408,11 @@ impl pumpkin_core::plugin::EventRwHandler<PlayerCommandPreprocessEvent>
+     ) -> pumpkin_core::plugin::BoxFuture<'a, ()> {
+         Box::pin(async {
+             let pending = Box::new(BlockingEvent(LegacyCommandSendEvent(event.clone())));
+-            match self.0.dispatch(server.clone(), pending).await {
++            match self
++                .0
++                .dispatch(server.clone(), pending, "PlayerCommandPreprocessEvent")
++                .await
++            {
+                 Ok(updated_event) => {
+                     if let Ok(updated_event) = updated_event.downcast::<LegacyCommandSendEvent>() {
+                         *event = updated_event.0;
+diff --git a/crates/pumpkin-wasm-host/src/scheduler.rs b/crates/pumpkin-wasm-host/src/scheduler.rs
+index 24aba8581..f4968f90f 100644
+--- a/crates/pumpkin-wasm-host/src/scheduler.rs
++++ b/crates/pumpkin-wasm-host/src/scheduler.rs
+@@ -33,7 +33,7 @@ fn run_task(server: &Arc<Server>, task: &ScheduledTask, running: TaskRun) {
+         let api_version = plugin.api_version;
+         if let Err(error) = plugin
+             .store
+-            .call_guest(move |mut guest| {
++            .call_guest_as("tarefa agendada".into(), move |mut guest| {
+                 Box::pin(async move {
+                     match api_version {
+                         PluginApiVersion::V0_1 => {
+-- 
+2.55.0
+

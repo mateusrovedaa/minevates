@@ -2,7 +2,7 @@
 # Agua colocada com balde fica (fonte) e escorre; agua no buraco nao some.
 source "$(dirname "$0")/lib.sh"
 servidor
-bot Zed "wait 8; useitem 0 90; wait 4; slot 1; wait 1; useitem 0 90; wait 20; quit"
+bot Zed "wait 8; useitem 0 90; wait 9; slot 1; wait 1; useitem 0 90; wait 40; quit"
 c "tp Zed 2.5 120 0.5"; c "gamemode survival Zed"; sleep 2
 c "fill -6 119 -6 6 119 6 minecraft:stone"; c "fill -6 120 -6 6 124 6 minecraft:air"
 c "fill -1 118 2 1 119 4 minecraft:stone"; c "setblock 0 119 3 minecraft:air"

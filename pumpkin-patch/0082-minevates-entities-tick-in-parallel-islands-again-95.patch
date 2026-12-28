@@ -1,0 +1,223 @@
+From e2fe59ad747de63d013bf5edfc5e1c5950244d4a Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Wed, 23 Dec 2026 19:35:17 -0300
+Subject: [PATCH] minevates: entities tick in parallel islands again (#95)
+
+A parrot was always global, so one wild parrot made every entity in the
+world tick in series. Now only a tamed parrot whose owner is more than 16
+blocks away (it can teleport to the owner) counts as global.
+
+Planning also gave up on dense farms: Grid::union_overlapping scanned
+every member of each partly covered cell, quadratic in the farm size.
+Cells whose members are already in one set now cost one step, and the
+budget is 8x larger (1,400 mobs in four farms plan in about 3 ms).
+
+/perfil shows the planning time and which step gave up.
+---
+ .../pumpkin-core/src/entity/passive/parrot.rs | 26 +++++++++-
+ .../pumpkin-core/src/world/entity_islands.rs  | 51 +++++++++++++++++--
+ crates/pumpkin-core/src/world/mod.rs          | 22 ++++++++
+ 3 files changed, 94 insertions(+), 5 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/entity/passive/parrot.rs b/crates/pumpkin-core/src/entity/passive/parrot.rs
+index 2977aad2e..c0777879e 100644
+--- a/crates/pumpkin-core/src/entity/passive/parrot.rs
++++ b/crates/pumpkin-core/src/entity/passive/parrot.rs
+@@ -253,8 +253,32 @@ impl Mob for ParrotEntity {
+     fn get_ambient_sound(&self) -> Option<Sound> {
+         Some(Self::ambient(&self.get_entity().world.load()))
+     }
++    // MINEVATES PATCH: only a tamed parrot whose owner is farther than the island margin can
++    // reach past its conservative radius (follow-owner teleport). Imitation reads 20 blocks and
++    // the shoulder landing needs the owner touching it, both inside the radius (margin 16 +
++    // follow range). Always-global made any wild parrot run the whole world's entities in series.
+     fn has_global_tick_reach(&self) -> bool {
+-        true
++        use super::tamable::TamableAnimal;
++        const OWNER_IN_REACH_SQ: f64 = 16.0 * 16.0;
++        if self.is_ordered_to_sit() {
++            return false;
++        }
++        let Some(owner) = self.get_owner() else {
++            return false;
++        };
++        let entity = self.get_entity();
++        entity
++            .world
++            .load()
++            .get_player_by_uuid(owner)
++            .is_some_and(|player| {
++                player
++                    .get_entity()
++                    .pos
++                    .load()
++                    .squared_distance_to_vec(&entity.pos.load())
++                    > OWNER_IN_REACH_SQ
++            })
+     }
+     fn as_tamable(&self) -> Option<&dyn super::tamable::TamableAnimal> {
+         Some(self)
+diff --git a/crates/pumpkin-core/src/world/entity_islands.rs b/crates/pumpkin-core/src/world/entity_islands.rs
+index 2e86943a4..0973673b8 100644
+--- a/crates/pumpkin-core/src/world/entity_islands.rs
++++ b/crates/pumpkin-core/src/world/entity_islands.rs
+@@ -56,7 +56,9 @@ const MAX_CONTACT_SECTIONS: i64 = 64;
+ const MAX_CONTACT_BLOCKS: usize = 4096;
+ 
+ // Cell operations and candidate visits allowed in each planning phase.
+-const MAX_PLANNING_WORK: usize = 262_144;
++// MINEVATES PATCH (#95): 262_144 stopped at ~600 mobs in two farms (377k with the merged-cell
++// shortcut below) and ticked the whole world in series. 8x still plans in a few ms.
++const MAX_PLANNING_WORK: usize = 2_097_152;
+ 
+ struct PlanningBudget {
+     remaining: usize,
+@@ -1022,12 +1024,33 @@ impl Grid {
+                         }
+                         continue;
+                     }
++                    // MINEVATES PATCH: one set already: done if it holds `slot`, else stop at
++                    // the first overlap. Scanning every member made a dense cluster of mobs
++                    // quadratic, ran out of budget and ticked the whole world in series (#95).
++                    if cell.merged {
++                        budget.spend(1)?;
++                        if sets.find(slot) == sets.find(cell.members[0]) {
++                            continue;
++                        }
++                        for &member in &cell.members {
++                            budget.spend(1)?;
++                            if overlaps(area, &self.boxes[member]) {
++                                sets.union(slot, member);
++                                break;
++                            }
++                        }
++                        continue;
++                    }
+                     budget.spend(cell.members.len())?;
+                     for &member in &cell.members {
+                         if query.visit(member) && overlaps(area, &self.boxes[member]) {
+                             sets.union(slot, member);
+                         }
+                     }
++                    // MINEVATES PATCH: remember when the scan left every member in one set.
++                    budget.spend(cell.members.len())?;
++                    let root = sets.find(cell.members[0]);
++                    cell.merged = cell.members.iter().all(|&member| sets.find(member) == root);
+                 }
+             }
+         }
+@@ -1523,7 +1546,8 @@ mod tests {
+             .living_entity
+             .set_attribute_base(&Attributes::FOLLOW_RANGE, 1000.0);
+         let config = EntityIslandsConfig::default();
+-        let reports = (0..16)
++        // MINEVATES PATCH: more reports for the larger planning budget
++        let reports = (0..160)
+             .map(|_| EntityReach::of(zombie.as_ref(), &config))
+             .collect();
+         assert!(resolve(reports, &config).is_none());
+@@ -1550,7 +1574,8 @@ mod tests {
+             .ok_or("distant insertion refused")?;
+         assert!(grid.refined);
+         let mut query = Query::new(65);
+-        let area = cube(0.0, 1.0).expand(1000.0, 0.0, 1000.0);
++        // MINEVATES PATCH: wider for the larger planning budget (one query fits, two don't)
++        let area = cube(0.0, 1.0).expand(2500.0, 0.0, 2500.0);
+         let mut found = Vec::new();
+         grid.for_each_overlapping(&mut query, &area, &mut budget, |slot| found.push(slot))
+             .ok_or("first query refused")?;
+@@ -1563,6 +1588,23 @@ mod tests {
+         Ok(())
+     }
+ 
++    // MINEVATES PATCH (#95): two farms of 300 unaudited mobs each, far apart, fit the budget.
++    #[test]
++    fn dense_clusters_of_conservative_reaches_fit_the_budget() {
++        let nodes: Vec<_> = (0..600)
++            .map(|id| {
++                let x = if id < 300 { 0.0 } else { 800.0 } + f64::from(id % 20);
++                let mut body = cube(x, 0.6);
++                body.min.z += f64::from(id % 300 / 20);
++                body.max.z += f64::from(id % 300 / 20);
++                (id, TickReach::conservative(&body, 51.0, Vec::new()))
++            })
++            .collect();
++        let islands = islands(&nodes, &[], &[]);
++        assert_eq!(islands.len(), 2);
++        assert_eq!(islands[0].len(), 300);
++    }
++
+     #[test]
+     fn oversized_and_nonfinite_partition_bounds_request_serial_ticking() {
+         for bound in [1.0e20, f64::INFINITY, f64::NAN] {
+@@ -1591,7 +1633,8 @@ mod tests {
+         );
+         let mut reaches = vec![node(0, 1.0, 0.0).1, node(1, 32.0, 0.0).1];
+         reaches[0].block_writes = Some(reaches[0].body);
+-        reaches[1].block_writes = Some(reaches[1].body.expand(10_000.0, 0.0, 10_000.0));
++        // MINEVATES PATCH: wider for the larger planning budget
++        reaches[1].block_writes = Some(reaches[1].body.expand(20_000.0, 0.0, 20_000.0));
+         assert!(
+             prune_block_writes(
+                 &world,
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 23418b269..b82454645 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -2188,6 +2188,9 @@ impl World {
+                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                 .should_plan(tickable.len());
+         let islands = if plan_islands {
++            // MINEVATES PATCH: planning time (also inside "entidades") and the step that gave up
++            let _plano = crate::perfil::Medida::new(pf, "entidades: plano de ilhas");
++            let mut falhou = "";
+             let islands = (|| {
+                 let reports: Vec<_> = tickable
+                     .par_iter()
+@@ -2219,8 +2222,12 @@ impl World {
+                     tipos.sort_unstable();
+                     tipos.dedup();
+                     crate::perfil::nota(pf, "entidades globais", tipos.join(" "));
++                    falhou = "global";
++                    return None;
+                 }
++                falhou = "resolve";
+                 let mut reaches = entity_islands::resolve(reports, islands_config)?;
++                falhou = "prune";
+                 entity_islands::prune_block_writes(self, &mut reaches, &block_write_checks)?;
+                 let nodes: Vec<_> = tickable
+                     .iter()
+@@ -2239,8 +2246,10 @@ impl World {
+                     .iter()
+                     .map(|player| (player.get_entity().entity_id, pickup_body(player).0))
+                     .collect();
++                falhou = "partition";
+                 let mut islands =
+                     entity_islands::partition(&nodes, &idle_entities, &player_bodies)?;
++                falhou = "";
+                 // Start the largest islands first.
+                 islands
+                     .islands
+@@ -2255,6 +2264,19 @@ impl World {
+                     islands.islands.first().map_or(0, Vec::len)
+                 }));
+             crate::perfil::conta(pf, "% serie: plano falhou/ilha dominante", usize::from(!parallel || islands.is_none()) * 100);
++            for (nome, passo) in [
++                ("% serie: plano falhou em resolve", "resolve"),
++                ("% serie: plano falhou em prune_block_writes", "prune"),
++                ("% serie: plano falhou em partition", "partition"),
++            ] {
++                crate::perfil::conta(pf, nome, usize::from(falhou == passo) * 100);
++            }
++            if let Some(islands) = &islands {
++                let maior = islands.islands.first().map_or(0, Vec::len);
++                crate::perfil::conta(pf, "% serie: ilha dominante", usize::from(!parallel) * 100);
++                crate::perfil::conta(pf, "% entidades na maior ilha", maior * 100 / tickable.len().max(1));
++                crate::perfil::conta(pf, "ilhas no plano", islands.islands.len());
++            }
+             islands.filter(|_| parallel)
+         } else {
+             None
+-- 
+2.55.0
+

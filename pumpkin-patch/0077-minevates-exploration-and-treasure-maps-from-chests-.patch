@@ -1,0 +1,3892 @@
+From c0512d579aa2ab0019215a3a21c8392b002dc5f5 Mon Sep 17 00:00:00 2001
+From: Lucas Gustavo Weber <lucao8976@gmail.com>
+Date: Sat, 19 Dec 2026 17:37:18 -0300
+Subject: [PATCH] minevates: exploration and treasure maps from chests work
+ like vanilla
+
+Support vanilla 26.3 ExplorationMapFunction, FilteredFunction (map_id + discard), and SetNameFunction (item_name translate) in the loot parser, codegen, and generator. Regenerate loot_table.rs, share explorer map creation with villager trades and /locate using MapItemSavedData.createFresh, addDecoration, and MapItem.renderBiomePreviewMap, sync all MINECRAFT_CLONABLE_MAPS items in Player::tick_maps, and track per-player map state (PlayerMapState with synced_version and step, like vanilla MapItemSavedData.HoldingPlayer) so reconnecting or sharing a map preserves the biome preview and MapData::update scans 1/16 of the columns per tick ((x & 15) == (step & 15)) with half radius under dimensions with a ceiling (e.g. Nether).
+
+Support skip_existing_chunks for ExplorationMapFunction and cartographer trades using a header-only synchronous chunk existence probe (Anvil 4-byte / Pump 8-byte) and in-memory claimed structures for the current session.
+
+Resolve explorer maps asynchronously off the tick thread through a bounded background queue (`MAX_PENDING_EXPLORER_MAPS`) with a per-map deadline (`DEFAULT_EXPLORER_MAP_TIMEOUT`), avoiding tick stalls when opening chests, hoppers, comparators, barrels, or trading with cartographers.
+
+Apply vanilla `StructurePlacement.getLocatePos` `locate_offset` (`[9, 0, 9]` from `structure_set/buried_treasures.json`) for `buried_treasure` via `structure_locate_offset`, so the red X on buried treasure maps and `/locate` point directly to the chest at chunk-local `(+9, +9)` instead of the chunk corner `(0, 0)`.
+---
+ .../src/command/commands/locate.rs            |  118 +-
+ .../src/entity/passive/villager/mod.rs        |  112 +-
+ crates/pumpkin-core/src/entity/player.rs      |   62 +-
+ crates/pumpkin-core/src/server/mod.rs         |    1 +
+ .../pumpkin-core/src/world/loot/generation.rs |  112 +-
+ crates/pumpkin-core/src/world/loot/tests.rs   |   62 +
+ crates/pumpkin-core/src/world/map.rs          | 1397 ++++++++++++++++-
+ .../pumpkin-data/src/generated/loot_table.rs  |  498 +++++-
+ crates/pumpkin-util/src/loot_table.rs         |   33 +
+ crates/pumpkin-util/src/loot_table/parser.rs  |  371 ++++-
+ .../pumpkin-world/src/chunk/format/anvil.rs   |   22 +
+ crates/pumpkin-world/src/chunk/format/pump.rs |   27 +
+ .../src/chunk/io/file_manager.rs              |   55 +
+ crates/pumpkin-world/src/chunk/io/mod.rs      |    6 +
+ .../generation/generator/structure_finder.rs  |  231 ++-
+ crates/pumpkin-world/src/level.rs             |   11 +
+ tools/pumpkin-codegen/src/loot_table.rs       |   49 +-
+ 17 files changed, 2841 insertions(+), 326 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/command/commands/locate.rs b/crates/pumpkin-core/src/command/commands/locate.rs
+index 609c3aca5..c90fcef8a 100644
+--- a/crates/pumpkin-core/src/command/commands/locate.rs
++++ b/crates/pumpkin-core/src/command/commands/locate.rs
+@@ -1,7 +1,7 @@
+ use std::borrow::Cow;
+ 
+ use pumpkin_data::biome::Biome;
+-use pumpkin_data::structures::{StructureKeys, StructurePlacementType, StructureSet};
++use pumpkin_data::structures::StructureKeys;
+ use pumpkin_data::tag::{self, RegistryKey};
+ use pumpkin_data::translation;
+ use pumpkin_util::PermissionLvl;
+@@ -11,11 +11,12 @@ use pumpkin_util::text::click::ClickEvent;
+ use pumpkin_util::text::hover::HoverEvent;
+ use pumpkin_util::text::{TextComponent, color::NamedColor};
+ use pumpkin_world::generation::generator::biome_finder::find_closest_biome_3d;
+-use pumpkin_world::generation::generator::structure_finder::{
+-    StructureSearch, find_nearest_structure, find_nearest_structure_start,
+-};
+ use rustc_hash::FxHashSet;
+ 
++use crate::world::map::{
++    MapStructureSearch, find_nearest_map_structure, horizontal_distance_exact,
++};
++
+ use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
+ use crate::command::argument_types::resource_key::BIOME_REGISTRY;
+ use crate::command::argument_types::resource_or_tag::{
+@@ -142,25 +143,6 @@ fn wanted_structures(searched: &ResourceOrTag) -> Option<Vec<StructureKeys>> {
+     }
+ }
+ 
+-/// Index into [`StructureSet::ALL`] of the set a structure belongs to, whose
+-/// placement decides where it may generate. Vanilla keeps this as a prepared
+-/// reverse map (`ChunkGeneratorStructureState.placementsForStructure`); there
+-/// are ~21 sets, so a scan is cheap enough for a command. An index rather than
+-/// a reference because the sets are consts, whose addresses are not stable.
+-fn structure_set_containing(key: StructureKeys) -> Option<usize> {
+-    StructureSet::ALL
+-        .iter()
+-        .position(|set| set.structures.iter().any(|entry| entry.structure == key))
+-}
+-
+-/// Unfloored horizontal distance, for picking the nearest of several hits
+-/// without two candidates collapsing onto the same integer.
+-fn horizontal_distance_exact(origin: &BlockPos, target: &BlockPos) -> f64 {
+-    let dx = f64::from(target.0.x - origin.0.x);
+-    let dz = f64::from(target.0.z - origin.0.z);
+-    dx.hypot(dz)
+-}
+-
+ /// Vanilla reports the horizontal block distance for structures and POIs.
+ fn horizontal_distance(origin: &BlockPos, target: &BlockPos) -> i32 {
+     horizontal_distance_exact(origin, target).floor().max(0.0) as i32
+@@ -208,85 +190,27 @@ impl CommandExecutor for LocateStructureExecutor {
+                 .create_without_context(TextComponent::text(searched.printable())));
+         };
+ 
+-        // A structure is located through the placement of the set that holds
+-        // it, but only that structure counts as a hit: `minecraft:fortress`
+-        // must not report a bastion just because both share
+-        // `minecraft:nether_complexes`. Mirrors the `placementScans` map in
+-        // vanilla's `ChunkGenerator.findNearestMapStructure`.
+         let world = context.source.world();
+-        let seed = world.level.seed.0;
+-        let world_gen = world.level.world_gen.load_full();
+-
+-        let mut scans: Vec<(usize, Vec<StructureKeys>)> = Vec::new();
+-        for key in wanted {
+-            let Some(set_index) = structure_set_containing(key) else {
+-                continue;
+-            };
+-            if !world_gen.can_locate_structure(set_index, key) {
+-                continue;
+-            }
+-            if let Some((_, keys)) = scans.iter_mut().find(|(index, _)| *index == set_index) {
+-                keys.push(key);
+-            } else {
+-                scans.push((set_index, vec![key]));
+-            }
+-        }
+-
+         let origin = BlockPos::floored_v(context.source.position);
+ 
+-        let mut found: Option<(BlockPos, StructureKeys)> = None;
+-        for (set_index, keys) in scans {
+-            let set = &StructureSet::ALL[set_index];
+-            let nearest = match &set.placement.placement_type {
+-                // Strongholds come out of the pre-computed ring cache, which
+-                // already holds positions they really occupy. A concentric-ring
+-                // set holds exactly one structure, so the hit is unambiguous.
+-                StructurePlacementType::ConcentricRings(_) => {
+-                    let search = world_gen.global_structure_cache().map(|global_cache| {
+-                        find_nearest_structure(
+-                            origin,
+-                            &[&set.placement],
+-                            STRUCTURE_SEARCH_RADIUS,
+-                            seed as i64,
+-                            global_cache,
+-                        )
+-                    });
+-                    match search {
+-                        Some(StructureSearch::Found(pos)) => Some((pos, keys[0])),
+-                        Some(StructureSearch::Pending) => {
+-                            return Err(STRUCTURE_PENDING_ERROR_TYPE.create_without_context());
+-                        }
+-                        Some(StructureSearch::NotFound) | None => None,
+-                    }
++        // MINEVATES PATCH: share structure search with explorer maps (vanilla ChunkGenerator.findNearestMapStructure).
++        let (target, key) = match find_nearest_map_structure(
++            world,
++            origin,
++            &wanted,
++            STRUCTURE_SEARCH_RADIUS,
++            false,
++        ) {
++                MapStructureSearch::Found(pos, key) => (pos, key),
++                MapStructureSearch::Pending => {
++                    return Err(STRUCTURE_PENDING_ERROR_TYPE.create_without_context());
++                }
++                MapStructureSearch::NotFound | MapStructureSearch::TimedOut => {
++                    return Err(STRUCTURE_NOT_FOUND_ERROR_TYPE
++                        .create_without_context(TextComponent::text(searched.printable())));
+                 }
+-                // Everything else is spread over a grid whose candidate chunks
+-                // are only *possible* sites: the biome at a candidate can still
+-                // reject every structure in the set. Resolving the start makes
+-                // sure the reported position actually holds one, and says which.
+-                StructurePlacementType::RandomSpread(_) => find_nearest_structure_start(
+-                    origin,
+-                    set,
+-                    &keys,
+-                    STRUCTURE_SEARCH_RADIUS,
+-                    &world_gen,
+-                ),
+             };
+ 
+-            if let Some((pos, key)) = nearest
+-                && found.as_ref().is_none_or(|(best, _)| {
+-                    horizontal_distance_exact(&origin, &pos)
+-                        < horizontal_distance_exact(&origin, best)
+-                })
+-            {
+-                found = Some((pos, key));
+-            }
+-        }
+-
+-        let Some((target, key)) = found else {
+-            return Err(STRUCTURE_NOT_FOUND_ERROR_TYPE
+-                .create_without_context(TextComponent::text(searched.printable())));
+-        };
+-
+         let distance = horizontal_distance(&origin, &target);
+         send_success(
+             context,
+@@ -458,6 +382,8 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::world::map::structure_set_containing;
++    use pumpkin_data::structures::StructureSet;
+     use pumpkin_util::identifier::Identifier;
+ 
+     fn resource(path: &'static str) -> ResourceOrTag {
+diff --git a/crates/pumpkin-core/src/entity/passive/villager/mod.rs b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+index a850a4b62..5471421a2 100644
+--- a/crates/pumpkin-core/src/entity/passive/villager/mod.rs
++++ b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+@@ -235,80 +235,69 @@ pub(crate) fn apply_potion(stack: &mut ItemStack, potion_name: &str) {
+     ));
+ }
+ 
+-/// Resolves a trade destination to its structure set, structure, fallback map
+-/// name and decoration. 26.3 prefixes these with `#` and renamed several, so
++/// Resolves a trade destination to its canonical structure tag, decoration, and
++/// fallback map name. 26.3 prefixes these with `#` and renamed several, so
+ /// both spellings are accepted.
+ fn explorer_map_target(
+     destination: &str,
+ ) -> Option<(
+     &'static str,
+-    pumpkin_data::structures::StructureKeys,
++    &'static pumpkin_data::map_decoration::MapDecorationType,
+     &'static str,
+-    i32,
+ )> {
+-    use pumpkin_data::structures::StructureKeys;
++    use pumpkin_data::map_decoration::MapDecorationType;
+ 
+     let destination = destination.strip_prefix('#').unwrap_or(destination);
+     Some(match destination {
+         "minecraft:on_jungle_pyramid_maps" | "minecraft:on_jungle_explorer_maps" => (
+-            "jungle_temples",
+-            StructureKeys::JunglePyramid,
++            "#minecraft:on_jungle_pyramid_maps",
++            &MapDecorationType::JUNGLE_TEMPLE,
+             "filled_map.explorer_jungle",
+-            32,
+         ),
+         "minecraft:on_swamp_hut_maps" | "minecraft:on_swamp_explorer_maps" => (
+-            "swamp_huts",
+-            StructureKeys::SwampHut,
++            "#minecraft:on_swamp_hut_maps",
++            &MapDecorationType::SWAMP_HUT,
+             "filled_map.explorer_swamp",
+-            33,
+         ),
+         "minecraft:on_desert_village_maps" => (
+-            "villages",
+-            StructureKeys::VillageDesert,
++            "#minecraft:on_desert_village_maps",
++            &MapDecorationType::VILLAGE_DESERT,
+             "filled_map.village_desert",
+-            27,
+         ),
+         "minecraft:on_plains_village_maps" => (
+-            "villages",
+-            StructureKeys::VillagePlains,
++            "#minecraft:on_plains_village_maps",
++            &MapDecorationType::VILLAGE_PLAINS,
+             "filled_map.village_plains",
+-            28,
+         ),
+         "minecraft:on_savanna_village_maps" => (
+-            "villages",
+-            StructureKeys::VillageSavanna,
++            "#minecraft:on_savanna_village_maps",
++            &MapDecorationType::VILLAGE_SAVANNA,
+             "filled_map.village_savanna",
+-            29,
+         ),
+         "minecraft:on_snowy_village_maps" => (
+-            "villages",
+-            StructureKeys::VillageSnowy,
++            "#minecraft:on_snowy_village_maps",
++            &MapDecorationType::VILLAGE_SNOWY,
+             "filled_map.village_snowy",
+-            30,
+         ),
+         "minecraft:on_taiga_village_maps" => (
+-            "villages",
+-            StructureKeys::VillageTaiga,
++            "#minecraft:on_taiga_village_maps",
++            &MapDecorationType::VILLAGE_TAIGA,
+             "filled_map.village_taiga",
+-            31,
+         ),
+         "minecraft:on_ocean_monument_maps" | "minecraft:on_ocean_explorer_maps" => (
+-            "ocean_monuments",
+-            StructureKeys::Monument,
++            "#minecraft:on_ocean_monument_maps",
++            &MapDecorationType::MONUMENT,
+             "filled_map.monument",
+-            9,
+         ),
+         "minecraft:on_buried_trial_chambers_maps" | "minecraft:on_trial_chambers_maps" => (
+-            "trial_chambers",
+-            StructureKeys::TrialChambers,
++            "#minecraft:on_buried_trial_chambers_maps",
++            &MapDecorationType::TRIAL_CHAMBERS,
+             "filled_map.trial_chambers",
+-            34,
+         ),
+         "minecraft:on_woodland_mansion_maps" | "minecraft:on_woodland_explorer_maps" => (
+-            "woodland_mansions",
+-            StructureKeys::Mansion,
++            "#minecraft:on_woodland_mansion_maps",
++            &MapDecorationType::MANSION,
+             "filled_map.mansion",
+-            8,
+         ),
+         _ => return None,
+     })
+@@ -553,59 +542,36 @@ impl VillagerEntity {
+         }
+     }
+ 
++    // MINEVATES PATCH: reuse shared `create_explorer_map_data` helper (vanilla `MapItem.applyNewSavedData`).
+     fn create_explorer_map(&self, destination: &str, given: &ItemStack) -> Option<ItemStack> {
+-        use pumpkin_data::data_component::DataComponent;
+-        use pumpkin_data::data_component_impl::{DataComponentImpl, ItemNameImpl, MapIdImpl};
+-        use pumpkin_data::structures::StructureSet;
+-        use pumpkin_world::generation::generator::structure_finder::find_nearest_structure_start;
++        use pumpkin_data::data_component_impl::{ItemNameImpl, MapIdImpl};
++        use pumpkin_util::loot_table::DEFAULT_ZOOM;
+ 
+-        let (structure_set, structure, name, icon_type) = explorer_map_target(destination)?;
++        const CARTOGRAPHER_SEARCH_RADIUS: i32 = 100;
++
++        let (canonical_destination, decoration, name) = explorer_map_target(destination)?;
+ 
+         let world = self.get_entity().world.load().clone();
+-        let generator = world.level.world_gen();
+-        let (target, _) = find_nearest_structure_start(
++        let map_id = crate::world::map::create_explorer_map_data(
++            &world,
+             self.get_entity().block_pos.load(),
+-            StructureSet::get(structure_set)?,
+-            &[structure],
+-            100,
+-            &generator,
++            canonical_destination,
++            decoration,
++            DEFAULT_ZOOM,
++            CARTOGRAPHER_SEARCH_RADIUS,
++            true,
+         )?;
+-        let server = world.server.upgrade()?;
+-        let map_id = server.next_map_id();
+-        let map = server.map_manager.create_map(
+-            map_id,
+-            world.dimension.clone(),
+-            target.0.x,
+-            target.0.z,
+-            2,
+-        );
+-        map.lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            .decorations
+-            .push(crate::world::map::MapDecoration {
+-                icon_type,
+-                x: 0,
+-                z: 0,
+-                direction: 8,
+-                display_name: None,
+-            });
+ 
+         // 26.3 trades hand out a dedicated map item that already carries its own
+         // name; older data trades a plain filled map that has to be named here.
+         let mut stack = if given.is_empty() || given.item.id == Item::FILLED_MAP.id {
+             let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
+-            stack.patch.push((
+-                DataComponent::ItemName,
+-                Some(ItemNameImpl { name: name.into() }.to_dyn()),
+-            ));
++            stack.set_data_component(ItemNameImpl { name: name.into() });
+             stack
+         } else {
+             given.clone()
+         };
+-        stack.patch.push((
+-            DataComponent::MapId,
+-            Some(MapIdImpl { id: map_id }.to_dyn()),
+-        ));
++        stack.set_data_component(MapIdImpl { id: map_id });
+         Some(stack)
+     }
+ 
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+index f38c115fc..4cf841421 100644
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -599,6 +599,17 @@ pub enum SpamType {
+     Command,
+ }
+ 
++/// MINEVATES PATCH: per-player map state (vanilla `MapItemSavedData.HoldingPlayer`):
++/// `synced_version` tracks the last `MapData::color_version` sent to this player so
++/// reconnecting or sharing a map delivers the full pixel patch instead of icons only,
++/// and `step` advances once per tick so `MapData::update` scans 1/16 of the columns
++/// per tick (`(x & 15) == (step & 15)`).
++#[derive(Clone, Copy, Debug, Default)]
++pub struct PlayerMapState {
++    pub synced_version: Option<u64>,
++    pub step: i32,
++}
++
+ /// Center chunk and levels of the view and simulation tickets a player holds.
+ pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
+ 
+@@ -721,6 +732,9 @@ pub struct Player {
+     /// The player's total experience points.
+     pub experience_points: AtomicI32,
+     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
++    /// MINEVATES PATCH: per-player map sync state (vanilla `MapItemSavedData.HoldingPlayer`),
++    /// tracking the last synced `MapData::color_version` and column scan step per map.
++    pub synced_map_versions: Mutex<HashMap<i32, PlayerMapState>>,
+     pub experience_pick_up_delay: Mutex<u32>,
+     pub chunk_sender: Mutex<crate::net::ChunkSender>,
+     pub chunk_listener: Mutex<Receiver<(Vector2<i32>, Weak<ChunkData>)>>,
+@@ -1071,6 +1085,7 @@ impl Player {
+             experience_progress: AtomicCell::new(0.0),
+             experience_points: AtomicI32::new(0),
+             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
++            synced_map_versions: Mutex::new(HashMap::new()),
+             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
+             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
+             held_chunk_tickets: Mutex::new(None),
+@@ -6872,26 +6887,55 @@ impl Player {
+ 
+     pub fn tick_maps(&self, server: &Server) {
+         use pumpkin_data::data_component_impl::MapIdImpl;
+-        use pumpkin_data::item::Item;
+ 
+         self.tick_inventory_item_components(server);
+ 
+         for hand in Hand::all() {
+             let stack = self.inventory().get_stack_in_hand(hand);
+ 
+-            if stack.item.id == Item::FILLED_MAP.id
++            // MINEVATES PATCH: vanilla `Items.java` registers all 16 `*_map` items as
++            // `MapItem::new`, not only `filled_map`, so sync every `clonable_maps` item.
++            if !stack.is_empty()
++                && stack
++                    .item
++                    .has_tag(&pumpkin_data::tag::Item::MINECRAFT_CLONABLE_MAPS)
+                 && let Some(map_id_comp) = stack.get_data_component::<MapIdImpl>()
+             {
+                 let map_id = map_id_comp.id;
+                 if let Some(map_data_arc) = server.map_manager.get_map(map_id)
+                     && let Ok(mut map_data) = map_data_arc.try_lock()
+                 {
++                    // MINEVATES PATCH: explorer maps resolve structure search and biome preview off-tick;
++                    // wait until the background job finishes before updating pixels or syncing to the client.
++                    if map_data.pending {
++                        continue;
++                    }
+                     if !map_data.locked {
+-                        map_data.update(self);
++                        let step = {
++                            let mut states = self
++                                .synced_map_versions
++                                .lock()
++                                .unwrap_or_else(std::sync::PoisonError::into_inner);
++                            let state = states.entry(map_id).or_default();
++                            let step = state.step;
++                            state.step = state.step.wrapping_add(1);
++                            step
++                        };
++                        map_data.update(self, step);
+                     }
+ 
++                    // MINEVATES PATCH: sync 128x128 pixel patches per player (vanilla MapItemSavedData.HoldingPlayer) so reconnecting or sharing a map preserves the biome preview.
++                    let color_version = map_data.color_version;
++                    let needs_colors = self
++                        .synced_map_versions
++                        .lock()
++                        .unwrap_or_else(std::sync::PoisonError::into_inner)
++                        .get(&map_id)
++                        .and_then(|state| state.synced_version)
++                        != Some(color_version);
++
+                     let tick_count = self.tick_counter.load(Ordering::Relaxed);
+-                    if map_data.dirty || tick_count % 10 == 0 {
++                    if needs_colors || map_data.dirty || tick_count % 10 == 0 {
+                         let scale = 1 << map_data.scale;
+                         let pos = self.position();
+                         let dx = pos.x - map_data.center_x as f64;
+@@ -6935,7 +6979,7 @@ impl Player {
+                             }
+                         }));
+ 
+-                        let data = map_data.dirty.then(|| MapPatch {
++                        let data = needs_colors.then(|| MapPatch {
+                             columns: 128,
+                             rows: 128,
+                             x: 0,
+@@ -6951,6 +6995,14 @@ impl Player {
+                             icons: Some(&icons),
+                             data,
+                         });
++                        if needs_colors {
++                            self.synced_map_versions
++                                .lock()
++                                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                                .entry(map_id)
++                                .or_default()
++                                .synced_version = Some(color_version);
++                        }
+                         map_data.dirty = false;
+                     }
+                 }
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+index 873bff61c..fd99a3d58 100644
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -1112,6 +1112,7 @@ impl Server {
+             world.shutdown().await;
+         }
+         self.sync_day_time();
++        self.map_manager.shutdown_explorer_maps();
+         let level_data = self.level_info.load();
+         // then lets save the world info
+ 
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+index bf5660539..78310ffa4 100644
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -8,8 +8,11 @@ use super::{
+     apply_bonus_formula, check_condition, check_dynamic_condition, get_loot_table, smelt,
+ };
+ use pumpkin_data::data_component::DataComponent;
+-use pumpkin_data::data_component_impl::DataComponentImpl;
++use pumpkin_data::data_component_impl::{DataComponentImpl, ItemNameImpl, MapIdImpl};
+ use pumpkin_data::effect::StatusEffect;
++use pumpkin_data::map_decoration::MapDecorationType;
++use pumpkin_util::loot_table::{LootFilteredAction, LootItemFilter};
++use pumpkin_util::math::position::BlockPos;
+ 
+ #[derive(Clone, Copy)]
+ pub(super) enum Table<'a> {
+@@ -712,11 +715,118 @@ impl Generator<'_, '_> {
+                         add_stew_effect(&mut template, effect, duration);
+                         stack.patch = template.patch;
+                     }
++                    // MINEVATES PATCH: vanilla `ExplorationMapFunction.run`, `FilteredFunction.run` and `SetNameFunction.run`.
++                    LootFunctionKind::ExplorationMap {
++                        destination,
++                        decoration,
++                        zoom,
++                        search_radius,
++                        skip_existing_chunks,
++                    } => {
++                        self.apply_exploration_map(
++                            &mut stack,
++                            destination.as_ref(),
++                            decoration.as_ref(),
++                            zoom,
++                            search_radius,
++                            skip_existing_chunks,
++                        );
++                    }
++                    LootFunctionKind::Filtered {
++                        item_filter,
++                        on_fail,
++                    } => {
++                        let passed = match item_filter {
++                            LootItemFilter::HasMapId => has_map_id(&stack),
++                        };
++                        if !passed {
++                            match on_fail {
++                                LootFilteredAction::Discard => return,
++                            }
++                        }
++                    }
++                    LootFunctionKind::SetName { translate } => {
++                        if stack.count <= 0 {
++                            continue;
++                        }
++                        set_patch_component(
++                            &mut stack.patch,
++                            DataComponent::ItemName,
++                            ItemNameImpl { name: translate }.to_dyn(),
++                        );
++                    }
+                 }
+             }
+         }
+         output.push(stack);
+     }
++
++    fn apply_exploration_map(
++        &self,
++        stack: &mut Stack,
++        destination: &str,
++        decoration: &str,
++        zoom: i8,
++        search_radius: i32,
++        skip_existing_chunks: bool,
++    ) {
++        if stack.count <= 0 {
++            return;
++        }
++        let (Some(world), Some(position)) = (self.params.world, self.params.position) else {
++            return;
++        };
++        let decoration_name = decoration.strip_prefix("minecraft:").unwrap_or(decoration);
++        let Some(decoration_type) = MapDecorationType::from_name(decoration_name) else {
++            return;
++        };
++        let origin = BlockPos::floored_v(position);
++        if let Some(map_id) = crate::world::map::create_explorer_map_data(
++            world,
++            origin,
++            destination,
++            decoration_type,
++            zoom,
++            search_radius,
++            skip_existing_chunks,
++        ) {
++            set_patch_component(
++                &mut stack.patch,
++                DataComponent::MapId,
++                MapIdImpl { id: map_id }.to_dyn(),
++            );
++        }
++    }
++}
++
++fn set_patch_component(
++    patch: &mut Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
++    component: DataComponent,
++    value: Box<dyn DataComponentImpl>,
++) {
++    if let Some((_, slot)) = patch.iter_mut().find(|(id, _)| *id == component) {
++        *slot = Some(value);
++    } else {
++        patch.push((component, Some(value)));
++    }
++}
++
++fn has_map_id(stack: &Stack) -> bool {
++    stack
++        .patch
++        .iter()
++        .rev()
++        .find(|(component, _)| *component == DataComponent::MapId)
++        .map_or_else(
++            || {
++                stack
++                    .item
++                    .components
++                    .iter()
++                    .any(|(component, _)| *component == DataComponent::MapId)
++            },
++            |(_, value)| value.is_some(),
++        )
+ }
+ 
+ // MINEVATES PATCH: vanilla EnchantmentHelper.selectEnchantment, drawn from the loot random.
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+index 9d656d349..7a1ba65a6 100644
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -1050,3 +1050,65 @@ fn end_city_chests_hold_enchanted_gear() {
+         .count();
+     assert!(enchanted > 0);
+ }
++
++#[test]
++fn filtered_discards_exploration_map_without_map_id_and_set_name_applies_item_name() {
++    use pumpkin_data::data_component_impl::{ItemNameImpl, MapIdImpl};
++
++    // Without world/origin, exploration_map leaves the stack without MapId and filtered discards it.
++    let discard_table = parse_loot_table(
++        r##"{
++            "pools": [{
++                "rolls": 1,
++                "entries": [{
++                    "type": "minecraft:item",
++                    "name": "minecraft:buried_treasure_map",
++                    "modifier": [
++                        {
++                            "type": "minecraft:exploration_map",
++                            "decoration": "minecraft:red_x",
++                            "destination": "#minecraft:on_treasure_maps",
++                            "zoom": 1
++                        },
++                        {
++                            "type": "minecraft:filtered",
++                            "item_filter": { "predicates": { "minecraft:map_id": {} } },
++                            "on_fail": { "type": "minecraft:discard" }
++                        }
++                    ]
++                }]
++            }]
++        }"##,
++    )
++    .unwrap();
++    assert!(generate_dynamic_loot(&discard_table, 0).is_empty());
++
++    // SetName applies ItemNameImpl with the translation key while keeping the item type.
++    let named_table = parse_loot_table(
++        r#"{
++            "pools": [{
++                "rolls": 1,
++                "entries": [{
++                    "type": "minecraft:item",
++                    "name": "minecraft:abandoned_camp_map",
++                    "modifier": [{
++                        "type": "minecraft:set_name",
++                        "name": { "translate": "filled_map.bamboo_camp_map" },
++                        "target": "item_name"
++                    }]
++                }]
++            }]
++        }"#,
++    )
++    .unwrap();
++    let drops = generate_dynamic_loot(&named_table, 0);
++    assert_eq!(drops.len(), 1);
++    assert_eq!(drops[0].item, &Item::ABANDONED_CAMP_MAP);
++    assert!(drops[0].get_data_component::<MapIdImpl>().is_none());
++    assert_eq!(
++        drops[0]
++            .get_data_component::<ItemNameImpl>()
++            .map(|n| n.name.as_ref()),
++        Some("filled_map.bamboo_camp_map")
++    );
++}
+diff --git a/crates/pumpkin-core/src/world/map.rs b/crates/pumpkin-core/src/world/map.rs
+index f755c178f..b67f9e265 100644
+--- a/crates/pumpkin-core/src/world/map.rs
++++ b/crates/pumpkin-core/src/world/map.rs
+@@ -1,11 +1,207 @@
+ use crate::entity::player::Player;
+-use dashmap::DashMap;
++use crate::world::World;
++use dashmap::{DashMap, DashSet};
++use pumpkin_data::biome::Biome;
+ use pumpkin_data::dimension::Dimension;
+-use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
++use pumpkin_data::map_color::MapColor;
++use pumpkin_data::map_decoration::MapDecorationType;
++use pumpkin_data::structures::{StructureKeys, StructurePlacementType, StructureSet};
++use pumpkin_data::tag::{self, RegistryKey, Taggable};
++use pumpkin_util::math::{position::BlockPos, sin, vector2::Vector2};
++use pumpkin_world::biome::BiomeSupplier;
++use pumpkin_world::generation::biome_coords;
++use pumpkin_world::generation::generator::WorldGenerator;
++use pumpkin_world::generation::generator::structure_finder::{
++    StructureSearch, find_nearest_structure_filtered, find_nearest_structure_start_filtered,
++};
++use pumpkin_world::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
++use rustc_hash::FxHashMap;
++use std::borrow::Cow;
++use std::cmp::Ordering;
++use std::collections::VecDeque;
++use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+ use std::sync::{Arc, Mutex};
++use std::sync::Condvar;
++use std::time::{Duration, Instant};
++use tracing::warn;
++
++pub const MAP_SIZE: i32 = 128;
++pub const HALF_MAP_SIZE: i32 = 64;
++pub const MAX_SCALE: i8 = 4;
++
++const HALF_MAP_DECORATION_SIZE: f32 = 63.0;
++const TARGET_DECORATION_ROTATION: f64 = 180.0;
++const DEFAULT_EXPLORER_MAP_TIMEOUT_MS: u64 = 2_000;
++pub const DEFAULT_EXPLORER_MAP_TIMEOUT: Duration =
++    Duration::from_millis(DEFAULT_EXPLORER_MAP_TIMEOUT_MS);
++const MAX_PENDING_EXPLORER_MAPS: usize = 64;
++const EXPLORER_MAP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
++
++// Vanilla `MapColor.Brightness` packed ids.
++const BRIGHTNESS_LOW: u8 = 0;
++const BRIGHTNESS_NORMAL: u8 = 1;
++const BRIGHTNESS_HIGH: u8 = 2;
++const BRIGHTNESS_LOWEST: u8 = 3;
++
++/// MINEVATES PATCH: structure start already targeted by an explorer map with
++/// `skip_existing_chunks: true` (kept in memory for the current session).
++#[derive(Clone, Debug, PartialEq, Eq, Hash)]
++struct ClaimedStructure {
++    dimension: String,
++    structure: String,
++    chunk_x: i32,
++    chunk_z: i32,
++}
++
++type ExplorerMapTask = Box<dyn FnOnce() + Send + 'static>;
++
++struct ExplorerQueueState {
++    pending: VecDeque<ExplorerMapTask>,
++    active: usize,
++    shutting_down: bool,
++}
++
++struct ExplorerMapQueue {
++    state: Mutex<ExplorerQueueState>,
++    idle: Condvar,
++}
++
++struct ActiveWorkerGuard<'a> {
++    queue: &'a ExplorerMapQueue,
++    armed: bool,
++}
++
++impl Drop for ActiveWorkerGuard<'_> {
++    fn drop(&mut self) {
++        if !self.armed {
++            return;
++        }
++        let mut state = self
++            .queue
++            .state
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        state.active = state.active.saturating_sub(1);
++        if state.active == 0 && state.pending.is_empty() {
++            self.queue.idle.notify_all();
++        }
++    }
++}
++
++impl ExplorerMapQueue {
++    fn new() -> Self {
++        Self {
++            state: Mutex::new(ExplorerQueueState {
++                pending: VecDeque::new(),
++                active: 0,
++                shutting_down: false,
++            }),
++            idle: Condvar::new(),
++        }
++    }
++
++    fn can_enqueue(&self) -> bool {
++        let state = self
++            .state
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        !state.shutting_down && state.pending.len() < MAX_PENDING_EXPLORER_MAPS
++    }
++
++    fn enqueue(
++        self: &Arc<Self>,
++        runtime: &tokio::runtime::Handle,
++        task: ExplorerMapTask,
++    ) -> bool {
++        let mut state = self
++            .state
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        if state.shutting_down || state.pending.len() >= MAX_PENDING_EXPLORER_MAPS {
++            return false;
++        }
++        state.pending.push_back(task);
++        if state.active == 0 {
++            state.active = 1;
++            let queue = Arc::clone(self);
++            drop(state);
++            runtime.spawn_blocking(move || Self::worker_loop(queue));
++        }
++        true
++    }
++
++    fn worker_loop(queue: Arc<Self>) {
++        let mut guard = ActiveWorkerGuard {
++            queue: &queue,
++            armed: true,
++        };
++        loop {
++            let task = {
++                let mut state = queue
++                    .state
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner);
++                if let Some(task) = state.pending.pop_front() {
++                    task
++                } else {
++                    state.active = state.active.saturating_sub(1);
++                    if state.active == 0 {
++                        queue.idle.notify_all();
++                    }
++                    guard.armed = false;
++                    break;
++                }
++            };
++            task();
++        }
++    }
++
++    fn wait_idle(&self, timeout: Duration) -> bool {
++        let deadline = Instant::now() + timeout;
++        let mut state = self
++            .state
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        loop {
++            if state.active == 0 && state.pending.is_empty() {
++                return true;
++            }
++            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
++                return false;
++            };
++            if remaining.is_zero() {
++                return false;
++            }
++            let (next_state, wait_result) = self
++                .idle
++                .wait_timeout(state, remaining)
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            state = next_state;
++            if wait_result.timed_out() && (state.active != 0 || !state.pending.is_empty()) {
++                return false;
++            }
++        }
++    }
++
++    fn shutdown(&self, timeout: Duration) {
++        let _ = self.wait_idle(timeout);
++        let mut state = self
++            .state
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        state.shutting_down = true;
++        state.pending.clear();
++        if state.active == 0 {
++            self.idle.notify_all();
++        }
++    }
++}
+ 
+ pub struct MapManager {
+     pub maps: DashMap<i32, Arc<Mutex<MapData>>>,
++    claimed_structures: DashSet<ClaimedStructure>,
++    explorer_queue: Arc<ExplorerMapQueue>,
++    explorer_map_timeout_ms: AtomicU64,
+ }
+ 
+ impl Default for MapManager {
+@@ -19,6 +215,9 @@ impl MapManager {
+     pub fn new() -> Self {
+         Self {
+             maps: DashMap::new(),
++            claimed_structures: DashSet::new(),
++            explorer_queue: Arc::new(ExplorerMapQueue::new()),
++            explorer_map_timeout_ms: AtomicU64::new(DEFAULT_EXPLORER_MAP_TIMEOUT_MS),
+         }
+     }
+ 
+@@ -40,18 +239,127 @@ impl MapManager {
+         self.maps.insert(id, map.clone());
+         map
+     }
++
++    #[must_use]
++    pub fn create_fresh_map(
++        &self,
++        id: i32,
++        dimension: Dimension,
++        origin_x: i32,
++        origin_z: i32,
++        scale: i8,
++        unlimited_tracking: bool,
++    ) -> Arc<Mutex<MapData>> {
++        let map = Arc::new(Mutex::new(MapData::create_fresh(
++            dimension,
++            origin_x,
++            origin_z,
++            scale,
++            unlimited_tracking,
++        )));
++        self.maps.insert(id, map.clone());
++        map
++    }
++
++    /// MINEVATES PATCH: inserts a placeholder explorer map while structure search and biome
++    /// preview run off the tick thread.
++    #[must_use]
++    pub fn create_pending_map(
++        &self,
++        id: i32,
++        dimension: Dimension,
++        origin_x: i32,
++        origin_z: i32,
++        scale: i8,
++    ) -> Arc<Mutex<MapData>> {
++        let map = Arc::new(Mutex::new(MapData::create_pending(
++            dimension, origin_x, origin_z, scale,
++        )));
++        self.maps.insert(id, map.clone());
++        map
++    }
++
++    #[must_use]
++    pub fn explorer_map_timeout(&self) -> Duration {
++        Duration::from_millis(self.explorer_map_timeout_ms.load(AtomicOrdering::Relaxed))
++    }
++
++    pub fn set_explorer_map_timeout(&self, timeout: Duration) {
++        let ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
++        self.explorer_map_timeout_ms
++            .store(ms, AtomicOrdering::Relaxed);
++    }
++
++    #[must_use]
++    pub fn can_enqueue_explorer_map(&self) -> bool {
++        self.explorer_queue.can_enqueue()
++    }
++
++    #[must_use]
++    pub fn enqueue_explorer_map_job(
++        &self,
++        runtime: &tokio::runtime::Handle,
++        task: ExplorerMapTask,
++    ) -> bool {
++        self.explorer_queue.enqueue(runtime, task)
++    }
++
++    pub fn wait_for_pending_explorer_maps(&self, timeout: Duration) -> bool {
++        self.explorer_queue.wait_idle(timeout)
++    }
++
++    pub fn shutdown_explorer_maps(&self) {
++        self.explorer_queue.shutdown(EXPLORER_MAP_SHUTDOWN_TIMEOUT);
++    }
++
++    #[must_use]
++    pub fn is_structure_claimed(
++        &self,
++        dimension: &str,
++        key: StructureKeys,
++        chunk_x: i32,
++        chunk_z: i32,
++    ) -> bool {
++        self.claimed_structures.contains(&ClaimedStructure {
++            dimension: dimension.to_owned(),
++            structure: key.to_name().to_owned(),
++            chunk_x,
++            chunk_z,
++        })
++    }
++
++    pub fn claim_structure(
++        &self,
++        dimension: &str,
++        key: StructureKeys,
++        chunk_x: i32,
++        chunk_z: i32,
++    ) {
++        self.claimed_structures.insert(ClaimedStructure {
++            dimension: dimension.to_owned(),
++            structure: key.to_name().to_owned(),
++            chunk_x,
++            chunk_z,
++        });
++    }
+ }
+ 
+ pub struct MapData {
+     pub scale: i8,
+     pub locked: bool,
++    pub unlimited_tracking: bool,
+     pub dimension: Dimension,
+     pub center_x: i32,
+     pub center_z: i32,
+-    pub colors: Box<[u8; 128 * 128]>,
++    pub colors: Box<[u8; (MAP_SIZE * MAP_SIZE) as usize]>,
+     pub decorations: Vec<MapDecoration>,
+     pub dirty: bool,
+-    pub fully_updated: bool,
++    /// MINEVATES PATCH: true while off-tick explorer map resolution is still running;
++    /// prevents ticking, syncing, or cloning incomplete placeholder data on a cartography table.
++    pub pending: bool,
++    /// MINEVATES PATCH: incremented whenever pixel colors change so each player receives the full
++    /// patch on first view, after reconnect, or after any pixel update (vanilla `MapItemSavedData.HoldingPlayer`).
++    pub color_version: u64,
+ }
+ 
+ impl MapData {
+@@ -60,79 +368,312 @@ impl MapData {
+         Self {
+             scale,
+             locked: false,
++            unlimited_tracking: false,
+             dimension,
+             center_x: x,
+             center_z: z,
+-            colors: Box::new([0; 128 * 128]),
++            colors: Box::new([0; (MAP_SIZE * MAP_SIZE) as usize]),
+             decorations: Vec::new(),
+             dirty: true,
+-            fully_updated: false,
++            pending: false,
++            color_version: 1,
+         }
+     }
+ 
++    /// MINEVATES PATCH: creates a placeholder explorer map while structure search and biome
++    /// preview run off the tick thread.
++    #[must_use]
++    pub fn create_pending(
++        dimension: Dimension,
++        origin_x: i32,
++        origin_z: i32,
++        scale: i8,
++    ) -> Self {
++        let mut data = Self::create_fresh(dimension, origin_x, origin_z, scale, true);
++        data.pending = true;
++        data.dirty = false;
++        data.color_version = 0;
++        data
++    }
++
++    /// MINEVATES PATCH: creates map data with grid-snapped center coordinates, matching vanilla's
++    /// `MapItemSavedData.createFresh`.
++    #[must_use]
++    pub fn create_fresh(
++        dimension: Dimension,
++        origin_x: i32,
++        origin_z: i32,
++        scale: i8,
++        unlimited_tracking: bool,
++    ) -> Self {
++        let scale = scale.clamp(0, MAX_SCALE);
++        let size = MAP_SIZE * (1 << scale);
++        let area_x =
++            ((f64::from(origin_x) + f64::from(HALF_MAP_SIZE)) / f64::from(size)).floor() as i32;
++        let area_z =
++            ((f64::from(origin_z) + f64::from(HALF_MAP_SIZE)) / f64::from(size)).floor() as i32;
++        let center_x = area_x * size + size / 2 - HALF_MAP_SIZE;
++        let center_z = area_z * size + size / 2 - HALF_MAP_SIZE;
++        let mut data = Self::new(dimension, center_x, center_z, scale);
++        data.unlimited_tracking = unlimited_tracking;
++        data
++    }
++
+     pub fn set_color(&mut self, x: usize, z: usize, color: u8) {
+-        if x < 128 && z < 128 {
+-            let idx = z * 128 + x;
++        if x < MAP_SIZE as usize && z < MAP_SIZE as usize {
++            let idx = z * MAP_SIZE as usize + x;
+             if self.colors[idx] != color {
+                 self.colors[idx] = color;
++                self.color_version = self.color_version.wrapping_add(1);
+                 self.dirty = true;
+             }
+         }
+     }
+ 
+-    pub fn update(&mut self, player: &Player) {
++    /// MINEVATES PATCH: adds a map decoration using vanilla's `MapItemSavedData.addDecoration` coordinate
++    /// clamping and rotation rules.
++    pub fn add_decoration(
++        &mut self,
++        decoration_type: &MapDecorationType,
++        x_pos: f64,
++        z_pos: f64,
++        y_rot: f64,
++        display_name: Option<String>,
++    ) {
++        let scaling = 1i32 << self.scale;
++        let x_delta = (x_pos - f64::from(self.center_x)) as f32 / scaling as f32;
++        let z_delta = (z_pos - f64::from(self.center_z)) as f32 / scaling as f32;
++        if !is_inside_map(x_delta, z_delta) && !self.unlimited_tracking {
++            return;
++        }
++        self.decorations.push(MapDecoration {
++            icon_type: decoration_type.id as i32,
++            x: clamp_map_coordinate(x_delta),
++            z: clamp_map_coordinate(z_delta),
++            direction: calculate_rotation(y_rot),
++            display_name,
++        });
++        self.dirty = true;
++    }
++
++    /// MINEVATES PATCH: renders coastline and water outlines from the world generator's
++    /// biome sampler without loading chunks, mirroring vanilla's `MapItem.renderBiomePreviewMap`.
++    pub fn render_biome_preview(&mut self, world: &World) {
++        if world.dimension != self.dimension {
++            return;
++        }
++        let world_gen = world.level.world_gen();
++        self.render_biome_preview_from_generator(&world_gen, None);
++    }
++
++    fn render_biome_preview_from_generator(
++        &mut self,
++        world_gen: &WorldGenerator,
++        deadline: Option<Instant>,
++    ) -> bool {
++        let Some(is_biome_watery) = self.sample_water_on_map_outlines(world_gen, deadline) else {
++            return false;
++        };
++        self.paint_biome_preview(&is_biome_watery);
++        true
++    }
++
++    fn sample_water_on_map_outlines(
++        &self,
++        world_gen: &WorldGenerator,
++        deadline: Option<Instant>,
++    ) -> Option<Vec<bool>> {
++        if deadline.is_some_and(|limit| Instant::now() >= limit) {
++            return None;
++        }
++        let mut is_biome_watery = vec![false; (MAP_SIZE * MAP_SIZE) as usize];
++        let scale = 1i32 << self.scale;
++        let unscaled_start_x = self.center_x / scale - HALF_MAP_SIZE;
++        let unscaled_start_z = self.center_z / scale - HALF_MAP_SIZE;
++
++        match world_gen {
++            WorldGenerator::Noise(generator) => {
++                let biome_y = biome_coords::from_block(generator.settings.sea_level);
++                let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
++                let mut prev_bz: Option<i32> = None;
++
++                for row in 0..MAP_SIZE {
++                    if deadline.is_some_and(|limit| Instant::now() >= limit) {
++                        return None;
++                    }
++                    let bz = biome_coords::from_block((unscaled_start_z + row) * scale);
++                    let row_start = (row * MAP_SIZE) as usize;
++                    if prev_bz == Some(bz) && row > 0 {
++                        let prev_start = ((row - 1) * MAP_SIZE) as usize;
++                        is_biome_watery
++                            .copy_within(prev_start..prev_start + MAP_SIZE as usize, row_start);
++                        continue;
++                    }
++                    prev_bz = Some(bz);
++                    let mut prev_bx: Option<i32> = None;
++                    let mut prev_watery = false;
++
++                    for col in 0..MAP_SIZE {
++                        let bx = biome_coords::from_block((unscaled_start_x + col) * scale);
++                        if prev_bx != Some(bx) {
++                            prev_bx = Some(bx);
++                            let biome =
++                                generator
++                                    .biome_supplier
++                                    .biome(bx, biome_y, bz, &mut sampler);
++                            prev_watery =
++                                biome.has_tag(&tag::WorldgenBiome::MINECRAFT_WATER_ON_MAP_OUTLINES);
++                        }
++                        is_biome_watery[row_start + col as usize] = prev_watery;
++                    }
++                }
++            }
++            WorldGenerator::Flat(flat) => {
++                let name = flat.biome.strip_prefix("minecraft:").unwrap_or(&flat.biome);
++                let biome = Biome::from_name(name).unwrap_or(&Biome::PLAINS);
++                if biome.has_tag(&tag::WorldgenBiome::MINECRAFT_WATER_ON_MAP_OUTLINES) {
++                    is_biome_watery.fill(true);
++                }
++            }
++            WorldGenerator::Custom(_) => return None,
++        }
++        Some(is_biome_watery)
++    }
++
++    fn paint_biome_preview(&mut self, is_biome_watery: &[bool]) {
++        for mx in 1..(MAP_SIZE - 1) {
++            for mz in 1..(MAP_SIZE - 1) {
++                let mut water_count = 0;
++                for dx in -1..=1 {
++                    for dz in -1..=1 {
++                        if (dx != 0 || dz != 0)
++                            && is_biome_watery[((mz + dz) * MAP_SIZE + (mx + dx)) as usize]
++                        {
++                            water_count += 1;
++                        }
++                    }
++                }
++
++                let (new_color, brightness) = if is_biome_watery[(mz * MAP_SIZE + mx) as usize] {
++                    if water_count > 7 && mz % 2 == 0 {
++                        let brightness = match (mx + (sin(mz as f32) * 7.0) as i32) / 8 % 5 {
++                            0 | 4 => BRIGHTNESS_LOW,
++                            1 | 3 => BRIGHTNESS_NORMAL,
++                            2 => BRIGHTNESS_HIGH,
++                            _ => BRIGHTNESS_LOWEST,
++                        };
++                        (MapColor::COLOR_ORANGE.id, brightness)
++                    } else if water_count > 7 {
++                        (MapColor::NONE_0.id, BRIGHTNESS_LOWEST)
++                    } else if water_count > 5 {
++                        (MapColor::COLOR_ORANGE.id, BRIGHTNESS_NORMAL)
++                    } else if water_count > 1 {
++                        (MapColor::COLOR_ORANGE.id, BRIGHTNESS_LOW)
++                    } else {
++                        (MapColor::COLOR_ORANGE.id, BRIGHTNESS_LOWEST)
++                    }
++                } else if water_count > 0 {
++                    let brightness = if water_count > 3 {
++                        BRIGHTNESS_NORMAL
++                    } else {
++                        BRIGHTNESS_LOWEST
++                    };
++                    (MapColor::COLOR_BROWN.id, brightness)
++                } else {
++                    (MapColor::NONE_0.id, BRIGHTNESS_LOWEST)
++                };
++
++                if new_color != MapColor::NONE_0.id {
++                    self.set_color(mx as usize, mz as usize, new_color * 4 + brightness);
++                }
++            }
++        }
++    }
++
++    pub fn update(&mut self, player: &Player, step: i32) {
++        // MINEVATES PATCH: vanilla MapItem.update radius (halved under a ceiling), 1/16 column
++        // stepping per tick (`(x & 15) == (step & 15)`), loaded-chunk guard, and MapColor.Brightness shades.
+         let world = player.world();
+-        let scale = 1 << self.scale;
++        if world.dimension != self.dimension {
++            return;
++        }
++        let scale = 1i32 << self.scale;
+         let center_x = self.center_x;
+         let center_z = self.center_z;
+ 
+         let player_pos = player.position();
+-        let player_x = player_pos.x as i32;
+-        let player_z = player_pos.z as i32;
+-
+-        let start_img_x = ((player_x - center_x) / scale + 64).clamp(0, 127) as usize;
+-        let start_img_z = ((player_z - center_z) / scale + 64).clamp(0, 127) as usize;
+-
+-        let radius = 16;
+-        let (range_x, range_z) = if self.fully_updated {
+-            (
+-                (start_img_x.saturating_sub(radius))..(start_img_x + radius).min(128),
+-                (start_img_z.saturating_sub(radius))..(start_img_z + radius).min(128),
+-            )
+-        } else {
+-            self.fully_updated = true;
+-            (0..128, 0..128)
+-        };
++        let player_img_x =
++            ((player_pos.x - f64::from(center_x)).floor() as i32) / scale + HALF_MAP_SIZE;
++        let player_img_z =
++            ((player_pos.z - f64::from(center_z)).floor() as i32) / scale + HALF_MAP_SIZE;
++        let radius = map_update_radius(scale, world.dimension.has_ceiling);
++
++        let min_x = (player_img_x - radius + 1).max(0);
++        let max_x = (player_img_x + radius).min(MAP_SIZE);
++        let min_z = (player_img_z - radius).max(0);
++        let max_z = (player_img_z + radius).min(MAP_SIZE);
++        if min_x >= max_x || min_z >= max_z {
++            return;
++        }
++
++        for img_x in min_x..max_x {
++            if !is_column_in_step(img_x, step) {
++                continue;
++            }
++            let mut prev_y: Option<i32> = None;
++            for img_z in min_z..max_z {
++                let dx = img_x - player_img_x;
++                let dz = img_z - player_img_z;
++                if dx * dx + dz * dz >= radius * radius {
++                    prev_y = None;
++                    continue;
++                }
+ 
+-        for img_x in range_x {
+-            let mut prev_y = -1;
+-            for img_z in range_z.clone() {
+-                let world_x = (img_x as i32 - 64) * scale + center_x;
+-                let world_z = (img_z as i32 - 64) * scale + center_z;
++                let world_x = (center_x / scale + img_x - HALF_MAP_SIZE) * scale;
++                let world_z = (center_z / scale + img_z - HALF_MAP_SIZE) * scale;
++                if !world
++                    .level
++                    .loaded_chunks
++                    .contains_key(&Vector2::new(world_x >> 4, world_z >> 4))
++                {
++                    prev_y = None;
++                    continue;
++                }
+ 
+                 let top_y = world.get_top_block(Vector2::new(world_x, world_z));
+                 let block = world.get_block(&BlockPos::new(world_x, top_y, world_z));
+ 
+                 let color_base = block.map_color;
+-
+-                let mut brightness = 2; // Normal
+-                if prev_y != -1 {
+-                    if top_y > prev_y {
+-                        brightness = 3; // High
+-                    } else if top_y < prev_y {
+-                        brightness = 1; // Low
+-                    }
+-                }
+-                prev_y = top_y;
++                let brightness = prev_y.map_or(BRIGHTNESS_NORMAL, |prev| match top_y.cmp(&prev) {
++                    Ordering::Greater => BRIGHTNESS_HIGH,
++                    Ordering::Less => BRIGHTNESS_LOW,
++                    Ordering::Equal => BRIGHTNESS_NORMAL,
++                });
++                prev_y = Some(top_y);
+ 
+                 let color = color_base * 4 + brightness;
+-                self.set_color(img_x, img_z, color);
++                self.set_color(img_x as usize, img_z as usize, color);
+             }
+         }
+     }
+ }
+ 
+-#[derive(Clone)]
++/// MINEVATES PATCH: vanilla `MapItem.update` scan radius (`128 / scale`, halved in
++/// dimensions with a ceiling such as the Nether).
++#[must_use]
++const fn map_update_radius(scale: i32, has_ceiling: bool) -> i32 {
++    let radius = MAP_SIZE / scale;
++    if has_ceiling { radius / 2 } else { radius }
++}
++
++/// MINEVATES PATCH: vanilla `MapItem.update` scans 1/16 of the columns per tick
++/// (`(x & 15) == (step & 15)`), spreading the circle over 16 ticks.
++#[must_use]
++const fn is_column_in_step(img_x: i32, step: i32) -> bool {
++    (img_x & 15) == (step & 15)
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct MapDecoration {
+     pub icon_type: i32,
+     pub x: i8,
+@@ -141,6 +682,401 @@ pub struct MapDecoration {
+     pub display_name: Option<String>,
+ }
+ 
++const fn is_inside_map(x_delta: f32, z_delta: f32) -> bool {
++    x_delta >= -HALF_MAP_DECORATION_SIZE
++        && x_delta <= HALF_MAP_DECORATION_SIZE
++        && z_delta >= -HALF_MAP_DECORATION_SIZE
++        && z_delta <= HALF_MAP_DECORATION_SIZE
++}
++
++const fn clamp_map_coordinate(delta_from_center: f32) -> i8 {
++    if delta_from_center <= -HALF_MAP_DECORATION_SIZE {
++        i8::MIN
++    } else if delta_from_center >= HALF_MAP_DECORATION_SIZE {
++        i8::MAX
++    } else {
++        (delta_from_center as f64 * 2.0 + 0.5) as i32 as i8
++    }
++}
++
++const fn calculate_rotation(y_rot: f64) -> i8 {
++    let adjusted = if y_rot < 0.0 {
++        y_rot - 8.0
++    } else {
++        y_rot + 8.0
++    };
++    (adjusted * 16.0 / 360.0) as i32 as i8
++}
++
++/// Outcome of [`find_nearest_map_structure`].
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum MapStructureSearch {
++    Found(BlockPos, StructureKeys),
++    NotFound,
++    Pending,
++    TimedOut,
++}
++
++/// Index into [`StructureSet::ALL`] of the set a structure belongs to, whose
++/// placement decides where it may generate.
++#[must_use]
++pub fn structure_set_containing(key: StructureKeys) -> Option<usize> {
++    StructureSet::ALL
++        .iter()
++        .position(|set| set.structures.iter().any(|entry| entry.structure == key))
++}
++
++/// Resolves a structure `#tag` or single structure id into its [`StructureKeys`].
++#[must_use]
++pub fn resolve_structure_destination(destination: &str) -> Option<Vec<StructureKeys>> {
++    destination.strip_prefix('#').map_or_else(
++        || {
++            let path = destination
++                .strip_prefix("minecraft:")
++                .unwrap_or(destination);
++            StructureKeys::from_name(path).map(|key| vec![key])
++        },
++        |tag_id| {
++            let qualified = if tag_id.contains(':') {
++                Cow::Borrowed(tag_id)
++            } else {
++                Cow::Owned(format!("minecraft:{tag_id}"))
++            };
++            tag::get_tag_values(RegistryKey::WorldgenStructure, &qualified).map(|names| {
++                names
++                    .iter()
++                    .filter_map(|name| StructureKeys::from_name(name))
++                    .collect()
++            })
++        },
++    )
++}
++
++/// Unfloored horizontal distance, for picking the nearest of several hits
++/// without two candidates collapsing onto the same integer.
++#[must_use]
++pub(crate) fn horizontal_distance_exact(origin: &BlockPos, target: &BlockPos) -> f64 {
++    let dx = f64::from(target.0.x - origin.0.x);
++    let dz = f64::from(target.0.z - origin.0.z);
++    dx.hypot(dz)
++}
++
++/// Locates the closest structure among `wanted` within `search_radius` regions of `origin`,
++/// mirroring vanilla's `ChunkGenerator.findNearestMapStructure`.
++#[must_use]
++pub fn find_nearest_map_structure(
++    world: &World,
++    origin: BlockPos,
++    wanted: &[StructureKeys],
++    search_radius: i32,
++    skip_existing_chunks: bool,
++) -> MapStructureSearch {
++    find_nearest_map_structure_with_deadline(
++        world,
++        origin,
++        wanted,
++        search_radius,
++        skip_existing_chunks,
++        None,
++    )
++}
++
++/// MINEVATES PATCH: same as [`find_nearest_map_structure`], aborting once `deadline` is reached
++/// so off-tick explorer map jobs cannot run indefinitely.
++#[must_use]
++pub fn find_nearest_map_structure_with_deadline(
++    world: &World,
++    origin: BlockPos,
++    wanted: &[StructureKeys],
++    search_radius: i32,
++    skip_existing_chunks: bool,
++    deadline: Option<Instant>,
++) -> MapStructureSearch {
++    let seed = world.level.seed.0;
++    let world_gen = world.level.world_gen.load_full();
++    let server = skip_existing_chunks
++        .then(|| world.server.upgrade())
++        .flatten();
++    let dimension_name = world.dimension.minecraft_name;
++    let mut generated_cache: FxHashMap<(i32, i32), bool> = FxHashMap::default();
++    let mut is_existing_chunk = |cx: i32, cz: i32| -> bool {
++        if !skip_existing_chunks {
++            return false;
++        }
++        *generated_cache
++            .entry((cx, cz))
++            .or_insert_with(|| world.level.is_chunk_generated_sync(Vector2::new(cx, cz)))
++    };
++
++    let mut scans: Vec<(usize, Vec<StructureKeys>)> = Vec::new();
++    for &key in wanted {
++        let Some(set_index) = structure_set_containing(key) else {
++            continue;
++        };
++        if !world_gen.can_locate_structure(set_index, key) {
++            continue;
++        }
++        if let Some((_, keys)) = scans.iter_mut().find(|(index, _)| *index == set_index) {
++            if !keys.contains(&key) {
++                keys.push(key);
++            }
++        } else {
++            scans.push((set_index, vec![key]));
++        }
++    }
++
++    let mut found: Option<(BlockPos, StructureKeys)> = None;
++    for (set_index, keys) in scans {
++        if deadline.is_some_and(|limit| Instant::now() >= limit) {
++            break;
++        }
++        let set = &StructureSet::ALL[set_index];
++        let nearest = match &set.placement.placement_type {
++            StructurePlacementType::ConcentricRings(_) => {
++                let search = world_gen.global_structure_cache().map(|global_cache| {
++                    find_nearest_structure_filtered(
++                        origin,
++                        &[&set.placement],
++                        search_radius,
++                        seed as i64,
++                        global_cache,
++                        |cx, cz| {
++                            is_existing_chunk(cx, cz)
++                                || server.as_ref().is_some_and(|s| {
++                                    s.map_manager.is_structure_claimed(
++                                        dimension_name,
++                                        keys[0],
++                                        cx,
++                                        cz,
++                                    )
++                                })
++                        },
++                        deadline,
++                    )
++                });
++                match search {
++                    Some(StructureSearch::Found(pos)) => Some((pos, keys[0])),
++                    Some(StructureSearch::Pending) => return MapStructureSearch::Pending,
++                    Some(StructureSearch::NotFound) | None => None,
++                }
++            }
++            StructurePlacementType::RandomSpread(_) => find_nearest_structure_start_filtered(
++                origin,
++                set,
++                &keys,
++                search_radius,
++                &world_gen,
++                |cx, cz| is_existing_chunk(cx, cz),
++                |key, cx, cz| {
++                    skip_existing_chunks
++                        && server.as_ref().is_some_and(|s| {
++                            s.map_manager
++                                .is_structure_claimed(dimension_name, key, cx, cz)
++                        })
++                },
++                deadline,
++            ),
++        };
++
++        if let Some((pos, key)) = nearest
++            && found.as_ref().is_none_or(|(best, _)| {
++                horizontal_distance_exact(&origin, &pos) < horizontal_distance_exact(&origin, best)
++            })
++        {
++            found = Some((pos, key));
++        }
++    }
++
++    if let Some((pos, key)) = found {
++        MapStructureSearch::Found(pos, key)
++    } else if deadline.is_some_and(|limit| Instant::now() >= limit) {
++        MapStructureSearch::TimedOut
++    } else {
++        MapStructureSearch::NotFound
++    }
++}
++
++fn can_locate_any_structure(world_gen: &WorldGenerator, wanted: &[StructureKeys]) -> bool {
++    wanted.iter().any(|&key| {
++        structure_set_containing(key)
++            .is_some_and(|set_index| world_gen.can_locate_structure(set_index, key))
++    })
++}
++
++struct ExplorerMapJob {
++    map_id: i32,
++    map_arc: Arc<Mutex<MapData>>,
++    dimension: Dimension,
++    decoration: &'static MapDecorationType,
++    zoom: i8,
++    destination: String,
++}
++
++impl ExplorerMapJob {
++    fn apply_result(
++        &self,
++        world_gen: &WorldGenerator,
++        search: MapStructureSearch,
++        deadline: Instant,
++    ) {
++        match search {
++            MapStructureSearch::Found(target, _) => {
++                let mut resolved = MapData::create_fresh(
++                    self.dimension.clone(),
++                    target.0.x,
++                    target.0.z,
++                    self.zoom,
++                    true,
++                );
++                if !resolved.render_biome_preview_from_generator(world_gen, Some(deadline)) {
++                    warn!(
++                        "Explorer map {} ({}) biome preview skipped or timed out",
++                        self.map_id, self.destination
++                    );
++                }
++                resolved.add_decoration(
++                    self.decoration,
++                    f64::from(target.0.x),
++                    f64::from(target.0.z),
++                    TARGET_DECORATION_ROTATION,
++                    None,
++                );
++                let mut map_data = self
++                    .map_arc
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner);
++                let next_version = map_data
++                    .color_version
++                    .max(resolved.color_version)
++                    .wrapping_add(1)
++                    .max(1);
++                *map_data = resolved;
++                map_data.pending = false;
++                map_data.dirty = true;
++                map_data.color_version = next_version;
++            }
++            MapStructureSearch::TimedOut => {
++                warn!(
++                    "Explorer map {} ({}) timed out before locating a structure",
++                    self.map_id, self.destination
++                );
++                let mut map_data = self
++                    .map_arc
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner);
++                map_data.pending = false;
++                map_data.dirty = true;
++                map_data.color_version = map_data.color_version.wrapping_add(1).max(1);
++            }
++            MapStructureSearch::NotFound | MapStructureSearch::Pending => {
++                let mut map_data = self
++                    .map_arc
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner);
++                map_data.pending = false;
++                map_data.dirty = true;
++                map_data.color_version = map_data.color_version.wrapping_add(1).max(1);
++            }
++        }
++    }
++}
++
++/// MINEVATES PATCH: shared helper for `ExplorationMapFunction` and villager explorer
++/// maps (vanilla `MapItem.applyNewSavedData`, `MapItem.renderBiomePreviewMap`,
++/// `MapItemSavedData.createFresh`, and `MapItemSavedData.addDecoration`).
++/// Reserves a pending map ID on the tick thread and resolves structure search and biome
++/// preview on the bounded off-tick explorer map queue.
++#[must_use]
++pub fn create_explorer_map_data(
++    world: &World,
++    origin: BlockPos,
++    destination: &str,
++    decoration: &'static MapDecorationType,
++    zoom: i8,
++    search_radius: i32,
++    skip_existing_chunks: bool,
++) -> Option<i32> {
++    let wanted = resolve_structure_destination(destination)?;
++    if wanted.is_empty() {
++        return None;
++    }
++
++    let initial_world_gen = world.level.world_gen.load_full();
++    if !can_locate_any_structure(&initial_world_gen, &wanted) {
++        return None;
++    }
++
++    let server = world.server.upgrade()?;
++    let world_arc = server
++        .worlds
++        .load()
++        .iter()
++        .find(|w| std::ptr::eq(w.as_ref(), world))
++        .cloned()?;
++
++    if !server.map_manager.can_enqueue_explorer_map() {
++        warn!(
++            "Dropping explorer map request ({destination}): pending queue is full or shutting down"
++        );
++        return None;
++    }
++
++    let map_id = server.next_map_id();
++    let map_arc = server.map_manager.create_pending_map(
++        map_id,
++        world.dimension.clone(),
++        origin.0.x,
++        origin.0.z,
++        zoom,
++    );
++    let job = ExplorerMapJob {
++        map_id,
++        map_arc,
++        dimension: world.dimension.clone(),
++        decoration,
++        zoom,
++        destination: destination.to_owned(),
++    };
++    let timeout = server.map_manager.explorer_map_timeout();
++    let server_for_task = server.clone();
++    let destination_owned = destination.to_owned();
++    let enqueued = server.map_manager.enqueue_explorer_map_job(
++        &server.runtime,
++        Box::new(move || {
++            let deadline = Instant::now() + timeout;
++            let search = find_nearest_map_structure_with_deadline(
++                &world_arc,
++                origin,
++                &wanted,
++                search_radius,
++                skip_existing_chunks,
++                Some(deadline),
++            );
++            if skip_existing_chunks
++                && let MapStructureSearch::Found(target, structure_key) = search
++            {
++                server_for_task.map_manager.claim_structure(
++                    world_arc.dimension.minecraft_name,
++                    structure_key,
++                    target.0.x >> 4,
++                    target.0.z >> 4,
++                );
++            }
++            let world_gen = world_arc.level.world_gen.load_full();
++            job.apply_result(&world_gen, search, deadline);
++        }),
++    );
++    if !enqueued {
++        server.map_manager.maps.remove(&map_id);
++        warn!(
++            "Dropping explorer map {} ({destination_owned}): pending queue is full or shutting down",
++            map_id
++        );
++        return None;
++    }
++    Some(map_id)
++}
++
+ /// Resolves `minecraft:map_post_processing` (`MapItem.onCraftedPostProcess`) on a crafted map stack.
+ pub fn resolve_map_post_processing(
+     stack: &mut pumpkin_data::item_stack::ItemStack,
+@@ -164,16 +1100,20 @@ pub fn resolve_map_post_processing(
+     let Ok(orig) = orig_arc.try_lock() else {
+         return false;
+     };
++    if orig.pending {
++        return false;
++    }
+     let new_id = server.next_map_id();
+     match post {
+         MapPostProcessing::Scale => {
+-            let new_scale = (orig.scale + 1).min(4);
+-            let _ = server.map_manager.create_map(
++            let new_scale = (orig.scale + 1).min(MAX_SCALE);
++            let _ = server.map_manager.create_fresh_map(
+                 new_id,
+                 orig.dimension.clone(),
+                 orig.center_x,
+                 orig.center_z,
+                 new_scale,
++                orig.unlimited_tracking,
+             );
+         }
+         MapPostProcessing::Lock => {
+@@ -186,7 +1126,9 @@ pub fn resolve_map_post_processing(
+             );
+             if let Ok(mut new_map) = new_arc.try_lock() {
+                 new_map.locked = true;
++                new_map.unlimited_tracking = orig.unlimited_tracking;
+                 *new_map.colors = *orig.colors;
++                new_map.color_version = new_map.color_version.wrapping_add(1);
+                 new_map.decorations.clone_from(&orig.decorations);
+                 new_map.dirty = true;
+             }
+@@ -198,3 +1140,368 @@ pub fn resolve_map_post_processing(
+     stack.set_data_component(MapIdImpl { id: new_id });
+     true
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use pumpkin_util::world_seed::Seed;
++    use pumpkin_world::generation::generator::{GeneratorInit, VanillaGenerator};
++
++    #[test]
++    fn create_fresh_snaps_center_like_vanilla() {
++        let map0 = MapData::create_fresh(Dimension::OVERWORLD, 0, 0, 0, true);
++        assert_eq!((map0.center_x, map0.center_z, map0.scale), (0, 0, 0));
++
++        let map1 = MapData::create_fresh(Dimension::OVERWORLD, 0, 0, 1, true);
++        assert_eq!((map1.center_x, map1.center_z, map1.scale), (64, 64, 1));
++
++        let map2 = MapData::create_fresh(Dimension::OVERWORLD, 0, 0, 2, true);
++        assert_eq!((map2.center_x, map2.center_z, map2.scale), (192, 192, 2));
++
++        let neg = MapData::create_fresh(Dimension::OVERWORLD, -65, -65, 0, true);
++        assert_eq!((neg.center_x, neg.center_z), (-128, -128));
++    }
++
++    #[test]
++    fn add_decoration_matches_vanilla_coords_and_clamping() {
++        // Scale 2 (1 << 2 = 4 blocks/pixel), origin (0, 0) snaps to center (192, 192).
++        // Delta = (0 - 192) / 4 = -48.0 -> (byte)(-48.0 * 2.0 + 0.5) = -95; rot 180 -> 8.
++        let mut map = MapData::create_fresh(Dimension::OVERWORLD, 0, 0, 2, true);
++        map.add_decoration(
++            &MapDecorationType::MANSION,
++            0.0,
++            0.0,
++            TARGET_DECORATION_ROTATION,
++            None,
++        );
++        assert_eq!(map.decorations.len(), 1);
++        assert_eq!(
++            map.decorations[0],
++            MapDecoration {
++                icon_type: MapDecorationType::MANSION.id as i32,
++                x: -95,
++                z: -95,
++                direction: 8,
++                display_name: None,
++            }
++        );
++
++        // Edge at -64 map pixels is outside [-63, 63] so it requires unlimited_tracking.
++        let mut edge = MapData::create_fresh(Dimension::OVERWORLD, -64, 63, 0, true);
++        edge.add_decoration(
++            &MapDecorationType::RED_X,
++            -64.0,
++            63.0,
++            TARGET_DECORATION_ROTATION,
++            None,
++        );
++        assert_eq!(edge.decorations.len(), 1);
++        assert_eq!((edge.decorations[0].x, edge.decorations[0].z), (-128, 127));
++    }
++
++    #[test]
++    fn biome_preview_paints_water_and_coast_colors() {
++        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
++            Seed(0),
++            Dimension::OVERWORLD,
++        )));
++        let mut map = MapData::create_fresh(Dimension::OVERWORLD, 0, 0, 2, true);
++        assert!(map.render_biome_preview_from_generator(&world_gen, None));
++
++        let orange_base = MapColor::COLOR_ORANGE.id;
++        let brown_base = MapColor::COLOR_BROWN.id;
++        let has_preview = map.colors.iter().any(|&c| {
++            let base = c / 4;
++            base == orange_base || base == brown_base
++        });
++        assert!(has_preview, "expected biome preview pixels to be painted");
++    }
++
++    #[test]
++    fn color_version_increments_only_when_pixels_change() {
++        let mut map = MapData::new(Dimension::OVERWORLD, 0, 0, 0);
++        assert_eq!(map.color_version, 1);
++
++        map.set_color(4, 4, MapColor::COLOR_ORANGE.id * 4 + BRIGHTNESS_NORMAL);
++        assert_eq!(map.color_version, 2);
++
++        // Writing the exact same color must not bump the version.
++        map.set_color(4, 4, MapColor::COLOR_ORANGE.id * 4 + BRIGHTNESS_NORMAL);
++        assert_eq!(map.color_version, 2);
++
++        map.set_color(4, 4, MapColor::COLOR_BROWN.id * 4 + BRIGHTNESS_NORMAL);
++        assert_eq!(map.color_version, 3);
++    }
++
++    #[test]
++    fn update_radius_halves_with_ceiling() {
++        let overworld: Vec<i32> = (0..=MAX_SCALE)
++            .map(|s| map_update_radius(1 << s, false))
++            .collect();
++        let nether: Vec<i32> = (0..=MAX_SCALE)
++            .map(|s| map_update_radius(1 << s, true))
++            .collect();
++        assert_eq!(overworld, vec![128, 64, 32, 16, 8]);
++        assert_eq!(nether, vec![64, 32, 16, 8, 4]);
++    }
++
++    #[test]
++    fn column_step_partitions_map_into_16_disjoint_slices() {
++        let mut counts = [0usize; MAP_SIZE as usize];
++        for step in 0..16 {
++            let mut in_step = 0;
++            for img_x in 0..MAP_SIZE {
++                if is_column_in_step(img_x, step) {
++                    counts[img_x as usize] += 1;
++                    in_step += 1;
++                }
++            }
++            assert_eq!(in_step, (MAP_SIZE / 16) as usize);
++        }
++        assert!(counts.iter().all(|&c| c == 1));
++    }
++
++    #[test]
++    fn biome_preview_aborts_cleanly_when_deadline_is_expired() {
++        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
++            Seed(0),
++            Dimension::OVERWORLD,
++        )));
++        let mut map = MapData::create_fresh(Dimension::OVERWORLD, 0, 0, 2, true);
++        let expired = Instant::now()
++            .checked_sub(Duration::from_secs(1))
++            .unwrap_or_else(Instant::now);
++
++        assert!(!map.render_biome_preview_from_generator(&world_gen, Some(expired)));
++        assert!(map.colors.iter().all(|&c| c == 0));
++    }
++
++    #[test]
++    fn pending_map_transitions_to_resolved_on_apply_result() {
++        let manager = MapManager::new();
++        let map_arc = manager.create_pending_map(9, Dimension::OVERWORLD, 0, 0, 2);
++        {
++            let map = map_arc.lock().unwrap();
++            assert!(map.pending);
++            assert_eq!(map.color_version, 0);
++        }
++
++        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
++            Seed(0),
++            Dimension::OVERWORLD,
++        )));
++        let job = ExplorerMapJob {
++            map_id: 9,
++            map_arc: map_arc.clone(),
++            dimension: Dimension::OVERWORLD,
++            decoration: &MapDecorationType::MANSION,
++            zoom: 2,
++            destination: "minecraft:mansion".to_owned(),
++        };
++        job.apply_result(
++            &world_gen,
++            MapStructureSearch::Found(BlockPos::new(16, 0, 32), StructureKeys::Mansion),
++            Instant::now() + Duration::from_secs(10),
++        );
++        {
++            let map = map_arc.lock().unwrap();
++            assert!(!map.pending);
++            assert!(map.dirty);
++            assert!(map.color_version >= 1);
++            assert_eq!(map.decorations.len(), 1);
++        }
++    }
++
++    #[test]
++    fn explorer_map_queue_resolves_off_tick_and_respects_timeout() {
++        let runtime = tokio::runtime::Builder::new_multi_thread()
++            .worker_threads(1)
++            .enable_all()
++            .build()
++            .unwrap();
++        let manager = MapManager::new();
++        let world_gen = Arc::new(WorldGenerator::Noise(Box::new(VanillaGenerator::new(
++            Seed(0),
++            Dimension::THE_NETHER,
++        ))));
++        let origin = BlockPos::new(11 * 16, 64, -14 * 16);
++
++        let found_arc =
++            manager.create_pending_map(1, Dimension::THE_NETHER, origin.0.x, origin.0.z, 2);
++        let found_job = ExplorerMapJob {
++            map_id: 1,
++            map_arc: found_arc.clone(),
++            dimension: Dimension::THE_NETHER,
++            decoration: &MapDecorationType::RED_X,
++            zoom: 2,
++            destination: "minecraft:fortress".to_owned(),
++        };
++        let wg_found = Arc::clone(&world_gen);
++        assert!(manager.enqueue_explorer_map_job(
++            runtime.handle(),
++            Box::new(move || {
++                let deadline = Instant::now() + Duration::from_secs(10);
++                let search = match find_nearest_structure_start_filtered(
++                    origin,
++                    &StructureSet::NETHER_COMPLEXES,
++                    &[StructureKeys::Fortress],
++                    100,
++                    &wg_found,
++                    |_, _| false,
++                    |_, _, _| false,
++                    Some(deadline),
++                ) {
++                    Some((pos, key)) => MapStructureSearch::Found(pos, key),
++                    None => MapStructureSearch::NotFound,
++                };
++                found_job.apply_result(&wg_found, search, deadline);
++            }),
++        ));
++        assert!(manager.wait_for_pending_explorer_maps(Duration::from_secs(10)));
++        {
++            let map = found_arc.lock().unwrap();
++            assert!(!map.pending);
++            assert_eq!(map.decorations.len(), 1);
++        }
++
++        let timed_out_arc =
++            manager.create_pending_map(2, Dimension::THE_NETHER, origin.0.x, origin.0.z, 2);
++        let timed_out_job = ExplorerMapJob {
++            map_id: 2,
++            map_arc: timed_out_arc.clone(),
++            dimension: Dimension::THE_NETHER,
++            decoration: &MapDecorationType::RED_X,
++            zoom: 2,
++            destination: "minecraft:fortress".to_owned(),
++        };
++        let wg_timeout = Arc::clone(&world_gen);
++        assert!(manager.enqueue_explorer_map_job(
++            runtime.handle(),
++            Box::new(move || {
++                let expired = Instant::now()
++                    .checked_sub(Duration::from_secs(1))
++                    .unwrap_or_else(Instant::now);
++                let search = match find_nearest_structure_start_filtered(
++                    origin,
++                    &StructureSet::NETHER_COMPLEXES,
++                    &[StructureKeys::Fortress],
++                    100,
++                    &wg_timeout,
++                    |_, _| false,
++                    |_, _, _| false,
++                    Some(expired),
++                ) {
++                    Some((pos, key)) => MapStructureSearch::Found(pos, key),
++                    None => MapStructureSearch::TimedOut,
++                };
++                timed_out_job.apply_result(&wg_timeout, search, expired);
++            }),
++        ));
++        assert!(manager.wait_for_pending_explorer_maps(Duration::from_secs(5)));
++        {
++            let map = timed_out_arc.lock().unwrap();
++            assert!(!map.pending);
++            assert!(map.decorations.is_empty());
++        }
++    }
++
++    #[test]
++    fn explorer_map_queue_enforces_pending_limit_and_shutdown() {
++        let runtime = tokio::runtime::Builder::new_multi_thread()
++            .worker_threads(1)
++            .enable_all()
++            .build()
++            .unwrap();
++        let manager = MapManager::new();
++        let (started_tx, started_rx) = std::sync::mpsc::channel();
++        let (release_tx, release_rx) = std::sync::mpsc::channel();
++        let release_rx = Arc::new(Mutex::new(release_rx));
++        let release_rx_worker = Arc::clone(&release_rx);
++
++        assert!(manager.enqueue_explorer_map_job(
++            runtime.handle(),
++            Box::new(move || {
++                let _ = started_tx.send(());
++                let _ = release_rx_worker.lock().unwrap().recv();
++            }),
++        ));
++        started_rx
++            .recv_timeout(Duration::from_secs(5))
++            .expect("worker should start first task");
++
++        for _ in 0..MAX_PENDING_EXPLORER_MAPS {
++            assert!(manager.enqueue_explorer_map_job(runtime.handle(), Box::new(|| {})));
++        }
++        assert!(!manager.can_enqueue_explorer_map());
++        assert!(!manager.enqueue_explorer_map_job(runtime.handle(), Box::new(|| {})));
++
++        let _ = release_tx.send(());
++        manager.shutdown_explorer_maps();
++        assert!(!manager.can_enqueue_explorer_map());
++        assert!(!manager.enqueue_explorer_map_job(runtime.handle(), Box::new(|| {})));
++    }
++
++    #[test]
++    fn buried_treasure_red_x_lands_on_chest_at_chunk_offset_9_9() {
++        use pumpkin_world::generation::generator::structure_finder::structure_locate_offset;
++
++        let (ox, oy, oz) = structure_locate_offset(StructureKeys::BuriedTreasure);
++        assert_eq!((ox, oy, oz), (9, 0, 9));
++
++        for (cx, cz) in [(10, 5), (-3, -7)] {
++            let corner_x = cx << 4;
++            let corner_z = cz << 4;
++            let chest_x = corner_x + ox;
++            let chest_z = corner_z + oz;
++
++            let mut map = MapData::create_fresh(Dimension::OVERWORLD, chest_x, chest_z, 1, true);
++            map.add_decoration(
++                &MapDecorationType::RED_X,
++                f64::from(chest_x),
++                f64::from(chest_z),
++                TARGET_DECORATION_ROTATION,
++                None,
++            );
++            assert_eq!(map.decorations.len(), 1);
++
++            let scale = (1i32 << map.scale) as f32;
++            let expected_x = clamp_map_coordinate((chest_x - map.center_x) as f32 / scale);
++            let expected_z = clamp_map_coordinate((chest_z - map.center_z) as f32 / scale);
++            let corner_icon_x = clamp_map_coordinate((corner_x - map.center_x) as f32 / scale);
++            let corner_icon_z = clamp_map_coordinate((corner_z - map.center_z) as f32 / scale);
++
++            assert_eq!(
++                (map.decorations[0].x, map.decorations[0].z),
++                (expected_x, expected_z)
++            );
++            assert_ne!(
++                (map.decorations[0].x, map.decorations[0].z),
++                (corner_icon_x, corner_icon_z)
++            );
++        }
++    }
++
++    #[test]
++    fn claimed_structures_track_claimed_starts_in_memory() {
++        let manager = MapManager::new();
++        manager.claim_structure(
++            Dimension::OVERWORLD.minecraft_name,
++            StructureKeys::AbandonedCampForest,
++            12,
++            -8,
++        );
++
++        assert!(manager.is_structure_claimed(
++            Dimension::OVERWORLD.minecraft_name,
++            StructureKeys::AbandonedCampForest,
++            12,
++            -8,
++        ));
++        assert!(!manager.is_structure_claimed(
++            Dimension::OVERWORLD.minecraft_name,
++            StructureKeys::AbandonedCampForest,
++            13,
++            -8,
++        ));
++    }
++}
+diff --git a/crates/pumpkin-data/src/generated/loot_table.rs b/crates/pumpkin-data/src/generated/loot_table.rs
+index 15b836cc3..8ae7f9015 100644
+--- a/crates/pumpkin-data/src/generated/loot_table.rs
++++ b/crates/pumpkin-data/src/generated/loot_table.rs
+@@ -42829,7 +42829,36 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_520,
+                     }),
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetName {
++                                translate: std::borrow::Cow::Borrowed("filled_map.bamboo_camp_map"),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_bamboo_jungle",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42839,7 +42868,38 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_521,
+                     }),
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetName {
++                                translate: std::borrow::Cow::Borrowed(
++                                    "filled_map.cherry_grove_camp_map",
++                                ),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_cherry_grove",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42849,7 +42909,38 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_522,
+                     }),
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetName {
++                                translate: std::borrow::Cow::Borrowed(
++                                    "filled_map.birch_forest_camp_map",
++                                ),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_birch_forest",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42859,7 +42950,38 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_523,
+                     }),
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetName {
++                                translate: std::borrow::Cow::Borrowed(
++                                    "filled_map.dappled_forest_camp_map",
++                                ),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_dappled_forest",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42869,7 +42991,38 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_524,
+                     }),
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetName {
++                                translate: std::borrow::Cow::Borrowed(
++                                    "filled_map.flower_forest_camp_map",
++                                ),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_flower_forest",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42879,7 +43032,38 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_525,
+                     }),
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetName {
++                                translate: std::borrow::Cow::Borrowed(
++                                    "filled_map.pale_garden_camp_map",
++                                ),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_pale_garden",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42889,7 +43073,36 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_526,
+                     }),
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetName {
++                                translate: std::borrow::Cow::Borrowed("filled_map.swamp_camp_map"),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_swamp",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42899,7 +43112,38 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_527,
+                     }),
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetName {
++                                translate: std::borrow::Cow::Borrowed(
++                                    "filled_map.windswept_forest_camp_map",
++                                ),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_windswept_forest",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+             ],
+             rolls: LootNumberProvider::Constant(1f64),
+@@ -43173,49 +43417,203 @@ pub static CHESTS_ABANDONED_CAMP_SECRET_CHEST: LootTable = LootTable {
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_ancient_city_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:ancient_city"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:buried_trial_chambers_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_buried_trial_chambers_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:trial_chambers"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:buried_mineshaft_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_mineshaft_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:mineshaft"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:desert_pyramid_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_desert_pyramid_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:desert_pyramid"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:jungle_pyramid_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_jungle_pyramid_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:jungle_temple"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:warm_ocean_ruins_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_ocean_ruin_warm_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:ocean_ruin_warm"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:woodland_mansion_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_woodland_mansion_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:mansion"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+             ],
+             rolls: LootNumberProvider::Constant(1f64),
+@@ -48251,7 +48649,27 @@ pub static CHESTS_SHIPWRECK_MAP: LootTable = LootTable {
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[],
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::ExplorationMap {
++                            destination: std::borrow::Cow::Borrowed("#minecraft:on_treasure_maps"),
++                            decoration: std::borrow::Cow::Borrowed("minecraft:red_x"),
++                            zoom: 1i8,
++                            search_radius: 50i32,
++                            skip_existing_chunks: false,
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                    LootFunction {
++                        kind: LootFunctionKind::Filtered {
++                            item_filter: LootItemFilter::HasMapId,
++                            on_fail: LootFilteredAction::Discard,
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             }],
+             rolls: LootNumberProvider::Constant(1f64),
+             bonus_rolls: LootNumberProvider::Constant(0f64),
+@@ -51954,7 +52372,29 @@ pub static CHESTS_UNDERWATER_RUIN_BIG: LootTable = LootTable {
+                     weight: 10i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_treasure_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:red_x"),
++                                zoom: 1i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+             ],
+             rolls: LootNumberProvider::Constant(1f64),
+@@ -52143,7 +52583,29 @@ pub static CHESTS_UNDERWATER_RUIN_SMALL: LootTable = LootTable {
+                     weight: 5i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[],
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_treasure_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:red_x"),
++                                zoom: 1i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: LootItemFilter::HasMapId,
++                                on_fail: LootFilteredAction::Discard,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+             ],
+             rolls: LootNumberProvider::Constant(1f64),
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+index d0cf1c59b..d3013e303 100644
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -93,12 +93,28 @@ pub enum LootNumberProvider {
+     Binomial { n: i32, probability: f32 },
+ }
+ 
++/// Vanilla defaults from `ExplorationMapFunction`.
++pub const DEFAULT_DECORATION: &str = "minecraft:mansion";
++pub const DEFAULT_ZOOM: i8 = 2;
++pub const DEFAULT_SEARCH_RADIUS: i32 = 50;
++pub const DEFAULT_SKIP_EXISTING: bool = true;
++
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct LootStewEffect {
+     pub effect: Cow<'static, str>,
+     pub duration: LootNumberProvider,
+ }
+ 
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum LootItemFilter {
++    HasMapId,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum LootFilteredAction {
++    Discard,
++}
++
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum LootFunctionKind {
+     SetCount {
+@@ -125,6 +141,23 @@ pub enum LootFunctionKind {
+     EnchantRandomly,
+     /// MINEVATES PATCH: `set_potion` (tipped arrows from strays and bogged).
+     SetPotion(Cow<'static, str>),
++    /// MINEVATES PATCH: vanilla `ExplorationMapFunction` (chest/explorer maps).
++    ExplorationMap {
++        destination: Cow<'static, str>,
++        decoration: Cow<'static, str>,
++        zoom: i8,
++        search_radius: i32,
++        skip_existing_chunks: bool,
++    },
++    /// MINEVATES PATCH: vanilla `FilteredFunction` / `DiscardItem` (`map_id` + `discard`).
++    Filtered {
++        item_filter: LootItemFilter,
++        on_fail: LootFilteredAction,
++    },
++    /// MINEVATES PATCH: vanilla `SetNameFunction` (`target: item_name`, plain `translate`).
++    SetName {
++        translate: Cow<'static, str>,
++    },
+ }
+ 
+ #[derive(Clone, Debug)]
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+index 957129d69..eb43695ff 100644
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -1,10 +1,13 @@
++use std::borrow::Cow;
++
+ use serde_json::Value;
+ 
+ use super::{
++    DEFAULT_DECORATION, DEFAULT_SEARCH_RADIUS, DEFAULT_SKIP_EXISTING, DEFAULT_ZOOM,
+     DynamicLootCondition as Condition, DynamicLootEntry as Entry,
+     DynamicLootEntryKind as EntryKind, DynamicLootFunction as Function, DynamicLootPool as Pool,
+-    DynamicLootTable as Table, LootBonusFormula, LootEntityTarget, LootFunctionKind,
+-    LootNumberProvider, LootStewEffect,
++    DynamicLootTable as Table, LootBonusFormula, LootEntityTarget, LootFilteredAction,
++    LootFunctionKind, LootItemFilter, LootNumberProvider, LootStewEffect,
+ };
+ 
+ const MAX_PREDICATE_DEPTH: usize = 128;
+@@ -72,6 +75,89 @@ fn stew_effects(function: &Value) -> Option<Vec<LootStewEffect>> {
+         .collect()
+ }
+ 
++// MINEVATES PATCH: vanilla `ExplorationMapFunction` codec fields and defaults.
++fn parse_exploration_map(function: &Value) -> Option<LootFunctionKind> {
++    let destination = function.get("destination")?.as_str()?.to_owned();
++    let decoration = function
++        .get("decoration")
++        .and_then(Value::as_str)
++        .unwrap_or(DEFAULT_DECORATION)
++        .to_owned();
++    let zoom = function
++        .get("zoom")
++        .and_then(Value::as_i64)
++        .and_then(|value| i8::try_from(value).ok())
++        .unwrap_or(DEFAULT_ZOOM);
++    let search_radius = function
++        .get("search_radius")
++        .and_then(Value::as_i64)
++        .and_then(|value| i32::try_from(value).ok())
++        .unwrap_or(DEFAULT_SEARCH_RADIUS);
++    let skip_existing_chunks = function
++        .get("skip_existing_chunks")
++        .and_then(Value::as_bool)
++        .unwrap_or(DEFAULT_SKIP_EXISTING);
++    Some(LootFunctionKind::ExplorationMap {
++        destination: Cow::Owned(destination),
++        decoration: Cow::Owned(decoration),
++        zoom,
++        search_radius,
++        skip_existing_chunks,
++    })
++}
++
++// Supports only the vanilla exploration-map subset: `item_filter` requiring `map_id`
++// with `on_fail: discard`. Other `filtered` functions are dropped as unsupported.
++fn parse_filtered(function: &Value) -> Option<LootFunctionKind> {
++    if function.get("on_pass").is_some() {
++        return None;
++    }
++    let item_filter = function.get("item_filter")?.as_object()?;
++    if item_filter.len() != 1 {
++        return None;
++    }
++    let predicates = item_filter.get("predicates")?.as_object()?;
++    if predicates.len() != 1 {
++        return None;
++    }
++    let map_id = predicates
++        .get("minecraft:map_id")
++        .or_else(|| predicates.get("map_id"))?
++        .as_object()?;
++    if !map_id.is_empty() {
++        return None;
++    }
++    let on_fail = function.get("on_fail")?;
++    if kind(on_fail) != "discard"
++        || on_fail.get("condition").is_some()
++        || on_fail.get("conditions").is_some()
++    {
++        return None;
++    }
++    Some(LootFunctionKind::Filtered {
++        item_filter: LootItemFilter::HasMapId,
++        on_fail: LootFilteredAction::Discard,
++    })
++}
++
++// Supports only `target: "item_name"` with a plain `{"translate": "..."}` component.
++fn parse_set_name(function: &Value) -> Option<LootFunctionKind> {
++    if function.get("entity").is_some() {
++        return None;
++    }
++    if function.get("target").and_then(Value::as_str) != Some("item_name") {
++        return None;
++    }
++    let name = function.get("name")?.as_object()?;
++    if name.len() != 1 {
++        return None;
++    }
++    let translate = name.get("translate")?.as_str()?.to_owned();
++    Some(LootFunctionKind::SetName {
++        translate: Cow::Owned(translate),
++    })
++}
++
+ fn all(conditions: Vec<Condition>) -> Condition {
+     match conditions.len() {
+         0 => Condition::None,
+@@ -484,86 +570,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+         many(functions)
+             .iter()
+             .filter_map(|function| {
+-                let kind = match kind(function) {
+-                    "set_count" => {
+-                        let count = provider(function.get("count")?)?;
+-                        LootFunctionKind::SetCount {
+-                            count,
+-                            add: function
+-                                .get("add")
+-                                .and_then(Value::as_bool)
+-                                .unwrap_or(false),
+-                        }
+-                    }
+-                    "furnace_smelt" => LootFunctionKind::FurnaceSmelt,
+-                    "enchant_with_levels" => LootFunctionKind::EnchantWithLevels {
+-                        levels: provider(function.get("levels")?)?,
+-                    },
+-                    "enchant_randomly" => LootFunctionKind::EnchantRandomly,
+-                    "set_potion" => LootFunctionKind::SetPotion(std::borrow::Cow::Owned(
+-                        function.get("id")?.as_str()?.to_owned(),
+-                    )),
+-                    "apply_bonus" => {
+-                        let formula = function.get("formula").and_then(Value::as_str)?;
+-                        let parameters = function.get("parameters");
+-                        let formula = match formula.trim_start_matches("minecraft:") {
+-                            "ore_drops" => LootBonusFormula::OreDrops,
+-                            "uniform_bonus_count" => LootBonusFormula::UniformBonusCount(
+-                                parameters
+-                                    .and_then(|parameters| parameters.get("bonusMultiplier"))
+-                                    .and_then(number)
+-                                    .unwrap_or(1),
+-                            ),
+-                            "binomial_with_bonus_count" => {
+-                                LootBonusFormula::BinomialWithBonusCount {
+-                                    extra: parameters
+-                                        .and_then(|parameters| parameters.get("extra"))
+-                                        .and_then(number)
+-                                        .unwrap_or(0),
+-                                    probability: parameters
+-                                        .and_then(|parameters| parameters.get("probability"))
+-                                        .and_then(Value::as_f64)
+-                                        .unwrap_or(0.0)
+-                                        as f32,
+-                                }
+-                            }
+-                            _ => return None,
+-                        };
+-                        LootFunctionKind::ApplyBonus(formula)
+-                    }
+-                    "enchanted_count_increase" | "looting_enchant" => {
+-                        LootFunctionKind::EnchantedCountIncrease {
+-                            count: provider(function.get("count")?)?,
+-                            limit: function.get("limit").and_then(number).unwrap_or(0),
+-                        }
+-                    }
+-                    "limit_count" => {
+-                        let limit = function.get("limit")?;
+-                        let (min, max) = if let Some(value) = scalar(limit) {
+-                            (
+-                                Some(LootNumberProvider::Constant(value)),
+-                                Some(LootNumberProvider::Constant(value)),
+-                            )
+-                        } else {
+-                            (
+-                                match limit.get("min") {
+-                                    Some(value) => Some(provider(value)?),
+-                                    None => None,
+-                                },
+-                                match limit.get("max") {
+-                                    Some(value) => Some(provider(value)?),
+-                                    None => None,
+-                                },
+-                            )
+-                        };
+-                        LootFunctionKind::LimitCount { min, max }
+-                    }
+-                    "explosion_decay" => LootFunctionKind::ExplosionDecay,
+-                    "set_stew_effect" => {
+-                        LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
+-                    }
+-                    _ => return None,
+-                };
++                let kind = parse_function_kind(function)?;
+                 let enchantment = function
+                     .get("enchantment")
+                     .and_then(Value::as_str)
+@@ -584,3 +591,203 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+             .collect()
+     }
+ }
++
++fn parse_function_kind(function: &Value) -> Option<LootFunctionKind> {
++    Some(match kind(function) {
++        "set_count" => {
++            let count = provider(function.get("count")?)?;
++            LootFunctionKind::SetCount {
++                count,
++                add: function
++                    .get("add")
++                    .and_then(Value::as_bool)
++                    .unwrap_or(false),
++            }
++        }
++        "furnace_smelt" => LootFunctionKind::FurnaceSmelt,
++        "enchant_with_levels" => LootFunctionKind::EnchantWithLevels {
++            levels: provider(function.get("levels")?)?,
++        },
++        "enchant_randomly" => LootFunctionKind::EnchantRandomly,
++        "set_potion" => {
++            LootFunctionKind::SetPotion(Cow::Owned(function.get("id")?.as_str()?.to_owned()))
++        }
++        "apply_bonus" => {
++            let formula = function.get("formula").and_then(Value::as_str)?;
++            let parameters = function.get("parameters");
++            let formula = match formula.trim_start_matches("minecraft:") {
++                "ore_drops" => LootBonusFormula::OreDrops,
++                "uniform_bonus_count" => LootBonusFormula::UniformBonusCount(
++                    parameters
++                        .and_then(|parameters| parameters.get("bonusMultiplier"))
++                        .and_then(number)
++                        .unwrap_or(1),
++                ),
++                "binomial_with_bonus_count" => LootBonusFormula::BinomialWithBonusCount {
++                    extra: parameters
++                        .and_then(|parameters| parameters.get("extra"))
++                        .and_then(number)
++                        .unwrap_or(0),
++                    probability: parameters
++                        .and_then(|parameters| parameters.get("probability"))
++                        .and_then(Value::as_f64)
++                        .unwrap_or(0.0) as f32,
++                },
++                _ => return None,
++            };
++            LootFunctionKind::ApplyBonus(formula)
++        }
++        "enchanted_count_increase" | "looting_enchant" => {
++            LootFunctionKind::EnchantedCountIncrease {
++                count: provider(function.get("count")?)?,
++                limit: function.get("limit").and_then(number).unwrap_or(0),
++            }
++        }
++        "limit_count" => {
++            let limit = function.get("limit")?;
++            let (min, max) = if let Some(value) = scalar(limit) {
++                (
++                    Some(LootNumberProvider::Constant(value)),
++                    Some(LootNumberProvider::Constant(value)),
++                )
++            } else {
++                (
++                    match limit.get("min") {
++                        Some(value) => Some(provider(value)?),
++                        None => None,
++                    },
++                    match limit.get("max") {
++                        Some(value) => Some(provider(value)?),
++                        None => None,
++                    },
++                )
++            };
++            LootFunctionKind::LimitCount { min, max }
++        }
++        "explosion_decay" => LootFunctionKind::ExplosionDecay,
++        "set_stew_effect" => LootFunctionKind::SetStewEffect(stew_effects(function)?.into()),
++        "exploration_map" => parse_exploration_map(function)?,
++        "filtered" => parse_filtered(function)?,
++        "set_name" => parse_set_name(function)?,
++        _ => return None,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn parses_exploration_map_filtered_and_set_name() {
++        let json = r##"{
++            "pools": [{
++                "rolls": 1,
++                "entries": [{
++                    "type": "minecraft:item",
++                    "name": "minecraft:abandoned_camp_map",
++                    "modifier": [
++                        {
++                            "type": "minecraft:set_name",
++                            "name": { "translate": "filled_map.bamboo_camp_map" },
++                            "target": "item_name"
++                        },
++                        {
++                            "type": "minecraft:exploration_map",
++                            "destination": "#minecraft:on_woodland_mansion_maps"
++                        },
++                        {
++                            "type": "minecraft:exploration_map",
++                            "decoration": "minecraft:red_x",
++                            "destination": "#minecraft:on_treasure_maps",
++                            "skip_existing_chunks": false,
++                            "search_radius": 75,
++                            "zoom": 1
++                        },
++                        {
++                            "type": "minecraft:filtered",
++                            "item_filter": {
++                                "predicates": { "minecraft:map_id": {} }
++                            },
++                            "on_fail": { "type": "minecraft:discard" }
++                        }
++                    ]
++                }]
++            }]
++        }"##;
++
++        let table = parse_loot_table(json).unwrap();
++        let functions = &table.pools[0].entries[0].functions;
++        assert_eq!(functions.len(), 4);
++        assert_eq!(
++            functions[0].kind,
++            LootFunctionKind::SetName {
++                translate: Cow::Borrowed("filled_map.bamboo_camp_map"),
++            }
++        );
++        assert_eq!(
++            functions[1].kind,
++            LootFunctionKind::ExplorationMap {
++                destination: Cow::Borrowed("#minecraft:on_woodland_mansion_maps"),
++                decoration: Cow::Borrowed(DEFAULT_DECORATION),
++                zoom: DEFAULT_ZOOM,
++                search_radius: DEFAULT_SEARCH_RADIUS,
++                skip_existing_chunks: DEFAULT_SKIP_EXISTING,
++            }
++        );
++        assert_eq!(
++            functions[2].kind,
++            LootFunctionKind::ExplorationMap {
++                destination: Cow::Borrowed("#minecraft:on_treasure_maps"),
++                decoration: Cow::Borrowed("minecraft:red_x"),
++                zoom: 1,
++                search_radius: 75,
++                skip_existing_chunks: false,
++            }
++        );
++        assert_eq!(
++            functions[3].kind,
++            LootFunctionKind::Filtered {
++                item_filter: LootItemFilter::HasMapId,
++                on_fail: LootFilteredAction::Discard,
++            }
++        );
++    }
++
++    #[test]
++    fn drops_unsupported_filtered_and_set_name_variants() {
++        let json = r#"{
++            "pools": [{
++                "rolls": 1,
++                "entries": [{
++                    "type": "minecraft:item",
++                    "name": "minecraft:stone",
++                    "modifier": [
++                        {
++                            "type": "minecraft:filtered",
++                            "item_filter": { "items": "minecraft:stone" },
++                            "on_fail": { "type": "minecraft:discard" }
++                        },
++                        {
++                            "type": "minecraft:filtered",
++                            "item_filter": { "predicates": { "minecraft:map_id": {} } },
++                            "on_pass": { "type": "minecraft:discard" }
++                        },
++                        {
++                            "type": "minecraft:set_name",
++                            "name": { "translate": "foo" },
++                            "target": "custom_name"
++                        },
++                        {
++                            "type": "minecraft:set_name",
++                            "name": { "text": "plain" },
++                            "target": "item_name"
++                        }
++                    ]
++                }]
++            }]
++        }"#;
++
++        let table = parse_loot_table(json).unwrap();
++        assert!(table.pools[0].entries[0].functions.is_empty());
++    }
++}
+diff --git a/crates/pumpkin-world/src/chunk/format/anvil.rs b/crates/pumpkin-world/src/chunk/format/anvil.rs
+index 13ab6f1c2..d66ab4454 100644
+--- a/crates/pumpkin-world/src/chunk/format/anvil.rs
++++ b/crates/pumpkin-world/src/chunk/format/anvil.rs
+@@ -698,6 +698,28 @@ impl RegionFile for AnvilRegion {
+         self.staged.contains_key(&index) || self.locations[index] != 0
+     }
+ 
++    // MINEVATES PATCH: header-only 4-byte existence probe for `skip_existing_chunks`.
++    fn chunk_exists_on_disk(path: &Path, _region: Vector2<i32>, index: usize) -> bool {
++        let Ok(file) = File::open(path) else {
++            return false;
++        };
++        let Ok(meta) = file.metadata() else {
++            return false;
++        };
++        let file_len = meta.len();
++        if file_len < HEADER_BYTES as u64 {
++            return false;
++        }
++        let mut buf = [0u8; 4];
++        if read_exact_at(&file, &mut buf, (index * 4) as u64).is_err() {
++            return false;
++        }
++        let location = u32::from_be_bytes(buf);
++        let offset = sector_offset(location);
++        let count = sector_count(location);
++        offset >= 2 && count > 0 && u64::from(offset) * SECTOR_BYTES as u64 <= file_len
++    }
++
+     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
+         let was_staged = self.staged.remove(&index).is_some();
+         let location = self.locations[index];
+diff --git a/crates/pumpkin-world/src/chunk/format/pump.rs b/crates/pumpkin-world/src/chunk/format/pump.rs
+index db021a57e..ab27ab243 100644
+--- a/crates/pumpkin-world/src/chunk/format/pump.rs
++++ b/crates/pumpkin-world/src/chunk/format/pump.rs
+@@ -283,6 +283,33 @@ impl RegionFile for PumpFile {
+         self.staged.contains_key(&index) || (self.offsets[index] != 0 && self.lengths[index] != 0)
+     }
+ 
++    // MINEVATES PATCH: header-only 8-byte existence probe for `skip_existing_chunks`.
++    fn chunk_exists_on_disk(path: &Path, _region: Vector2<i32>, index: usize) -> bool {
++        let Ok(file) = File::open(path) else {
++            return false;
++        };
++        let Ok(meta) = file.metadata() else {
++            return false;
++        };
++        let file_len = meta.len();
++        if file_len < HEADER_BYTES as u64 {
++            return false;
++        }
++        let mut sig = [0u8; 8];
++        if read_exact_at(&file, &mut sig, 0).is_err() || sig != SIGNATURE {
++            return false;
++        }
++        let mut entry = [0u8; 8];
++        if read_exact_at(&file, &mut entry, (SECTOR_BYTES + index * 8) as u64).is_err() {
++            return false;
++        }
++        let offset = u32::from_be_bytes([entry[0], entry[1], entry[2], entry[3]]);
++        let len = u32::from_be_bytes([entry[4], entry[5], entry[6], entry[7]]);
++        offset >= HEADER_SECTORS
++            && len > 0
++            && u64::from(offset) * SECTOR_BYTES as u64 + u64::from(len) <= file_len
++    }
++
+     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
+         let was_staged = self.staged.remove(&index).is_some();
+         let offset = self.offsets[index];
+diff --git a/crates/pumpkin-world/src/chunk/io/file_manager.rs b/crates/pumpkin-world/src/chunk/io/file_manager.rs
+index d78c0b40c..21252eb58 100644
+--- a/crates/pumpkin-world/src/chunk/io/file_manager.rs
++++ b/crates/pumpkin-world/src/chunk/io/file_manager.rs
+@@ -712,6 +712,61 @@ where
+     }
+ }
+ 
++impl<R: RegionFile, D: SingleChunkDataSerializer + PathFromLevelFolder> ChunkFileManager<R, D> {
++    /// MINEVATES PATCH: synchronous chunk-existence check (RAM pending/open regions first,
++    /// then header-only disk probe) for `skip_existing_chunks`.
++    pub(crate) fn is_chunk_generated_sync(
++        &self,
++        folder: &LevelFolder,
++        coord: Vector2<i32>,
++    ) -> bool {
++        let region = region_of(coord);
++        let index = region_chunk_index(coord);
++        let path = D::file_path(folder, &R::file_name(region));
++
++        let cached = self
++            .regions
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .get(&region)
++            .cloned();
++
++        if let Some(entry) = cached {
++            if entry
++                .pending
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .contains_key(&index)
++            {
++                return true;
++            }
++            if let Some(state) = entry.state() {
++                return state
++                    .read()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner)
++                    .file
++                    .has_chunk(index);
++            }
++        }
++
++        R::chunk_exists_on_disk(&path, region, index)
++    }
++}
++
++impl<D: SingleChunkDataSerializer + PathFromLevelFolder> LevelFileIO<D> {
++    pub(crate) fn is_chunk_generated_sync(
++        &self,
++        folder: &LevelFolder,
++        coord: Vector2<i32>,
++    ) -> bool {
++        match self {
++            Self::Linear(io) => io.is_chunk_generated_sync(folder, coord),
++            Self::Anvil(io) => io.is_chunk_generated_sync(folder, coord),
++            Self::Pump(io) => io.is_chunk_generated_sync(folder, coord),
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/pumpkin-world/src/chunk/io/mod.rs b/crates/pumpkin-world/src/chunk/io/mod.rs
+index 2ae03bd7a..8a938ed0a 100644
+--- a/crates/pumpkin-world/src/chunk/io/mod.rs
++++ b/crates/pumpkin-world/src/chunk/io/mod.rs
+@@ -118,6 +118,12 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
+     /// Returns whether the chunk at `index` exists in this region without reading its payload.
+     fn has_chunk(&self, index: usize) -> bool;
+ 
++    /// MINEVATES PATCH: checks whether the chunk at `index` exists in the region file at `path`
++    /// without decoding chunk payloads (used by `skip_existing_chunks` structure search).
++    fn chunk_exists_on_disk(path: &Path, region: Vector2<i32>, index: usize) -> bool {
++        Self::open(path, region).is_ok_and(|file| file.has_chunk(index))
++    }
++
+     /// Removes the chunk at `index` from this region if present.
+     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool>;
+ 
+diff --git a/crates/pumpkin-world/src/generation/generator/structure_finder.rs b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+index b57d1e5de..085669007 100644
+--- a/crates/pumpkin-world/src/generation/generator/structure_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+@@ -39,6 +39,29 @@ pub fn find_nearest_structure(
+     max_search_radius: i32,
+     world_seed: i64,
+     global_cache: &GlobalStructureCache,
++) -> StructureSearch {
++    find_nearest_structure_filtered(
++        origin,
++        placements,
++        max_search_radius,
++        world_seed,
++        global_cache,
++        |_, _| false,
++        None,
++    )
++}
++
++/// MINEVATES PATCH: same as [`find_nearest_structure`], skipping candidate chunks rejected by
++/// `should_skip_chunk` (for `skip_existing_chunks`) and aborting once `deadline` is reached.
++#[allow(clippy::too_many_arguments)]
++pub fn find_nearest_structure_filtered(
++    origin: BlockPos,
++    placements: &[&StructurePlacement],
++    max_search_radius: i32,
++    world_seed: i64,
++    global_cache: &GlobalStructureCache,
++    mut should_skip_chunk: impl FnMut(i32, i32) -> bool,
++    deadline: Option<std::time::Instant>,
+ ) -> StructureSearch {
+     if placements.is_empty() {
+         return StructureSearch::NotFound;
+@@ -49,7 +72,7 @@ pub fn find_nearest_structure(
+     // ── Pass 1: Concentric-rings (strongholds) ──────────────────────────────
+     for p in placements {
+         if let StructurePlacementType::ConcentricRings(rings) = &p.placement_type {
+-            match find_nearest_concentric(origin, rings, global_cache) {
++            match find_nearest_concentric(origin, rings, global_cache, &mut should_skip_chunk, deadline) {
+                 ConcentricSearch::Pending => return StructureSearch::Pending,
+                 ConcentricSearch::Done(Some(found))
+                     if nearest
+@@ -88,6 +111,8 @@ pub fn find_nearest_structure(
+                     world_seed,
+                     placement,
+                     *salt,
++                    &mut should_skip_chunk,
++                    deadline,
+                 ) {
+                     if nearest
+                         .as_ref()
+@@ -131,9 +156,54 @@ pub fn find_nearest_structure_start(
+         max_search_radius,
+         generator,
+         false,
++        |_, _| false,
++        |_, _, _| false,
++        None,
+     )
+ }
+ 
++/// MINEVATES PATCH: same as [`find_nearest_structure_start`], skipping chunks rejected by
++/// `should_skip_chunk` (before structure generation), starts rejected by
++/// `should_skip_structure` (after selecting the winning structure in the set), and aborting
++/// once `deadline` is reached.
++#[must_use]
++#[allow(clippy::too_many_arguments)]
++pub fn find_nearest_structure_start_filtered(
++    origin: BlockPos,
++    structure_set: &StructureSet,
++    target_structures: &[pumpkin_data::structures::StructureKeys],
++    max_search_radius: i32,
++    generator: &WorldGenerator,
++    should_skip_chunk: impl FnMut(i32, i32) -> bool,
++    should_skip_structure: impl FnMut(pumpkin_data::structures::StructureKeys, i32, i32) -> bool,
++    deadline: Option<std::time::Instant>,
++) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
++    search_structure_starts(
++        origin,
++        &[(structure_set, target_structures)],
++        max_search_radius,
++        generator,
++        false,
++        should_skip_chunk,
++        should_skip_structure,
++        deadline,
++    )
++}
++
++/// MINEVATES PATCH: vanilla `StructurePlacement.getLocatePos(ChunkPos)` adds
++/// `locate_offset` from `worldgen/structure_set/*.json`. In vanilla 26.3, only
++/// `buried_treasures.json` defines a non-zero offset (`[9, 0, 9]`), matching
++/// `BuriedTreasureStructure` placing the chest at chunk-local `(9, y, 9)`.
++#[must_use]
++pub const fn structure_locate_offset(
++    key: pumpkin_data::structures::StructureKeys,
++) -> (i32, i32, i32) {
++    match key {
++        pumpkin_data::structures::StructureKeys::BuriedTreasure => (9, 0, 9),
++        _ => (0, 0, 0),
++    }
++}
++
+ /// Searches every placement at each radius before advancing to the next ring.
+ #[must_use]
+ pub fn find_nearest_structure_start_in_sets(
+@@ -142,16 +212,29 @@ pub fn find_nearest_structure_start_in_sets(
+     max_search_radius: i32,
+     generator: &WorldGenerator,
+ ) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+-    search_structure_starts(origin, searches, max_search_radius, generator, true)
++    search_structure_starts(
++        origin,
++        searches,
++        max_search_radius,
++        generator,
++        true,
++        |_, _| false,
++        |_, _, _| false,
++        None,
++    )
+ }
+ 
+ #[expect(clippy::too_many_lines)]
++#[allow(clippy::too_many_arguments)]
+ fn search_structure_starts(
+     origin: BlockPos,
+     searches: &[(&StructureSet, &[pumpkin_data::structures::StructureKeys])],
+     max_search_radius: i32,
+     generator: &WorldGenerator,
+     first_in_each_placement: bool,
++    mut should_skip_chunk: impl FnMut(i32, i32) -> bool,
++    mut should_skip_structure: impl FnMut(pumpkin_data::structures::StructureKeys, i32, i32) -> bool,
++    deadline: Option<std::time::Instant>,
+ ) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+     use crate::{
+         biome::BiomeSupplier,
+@@ -207,6 +290,12 @@ fn search_structure_starts(
+                     ) {
+                         continue;
+                     }
++                    if deadline.is_some_and(|limit| std::time::Instant::now() >= limit) {
++                        return None;
++                    }
++                    if should_skip_chunk(chunk_x, chunk_z) {
++                        continue;
++                    }
+ 
+                     let start_at = |key| {
+                         global_cache.get_or_compute_structure_start(key, chunk_x, chunk_z, || {
+@@ -261,8 +350,18 @@ fn search_structure_starts(
+                     .filter(|key| target_structures.contains(key)) else {
+                         continue;
+                     };
+-                    // Vanilla getLocatePos: chunkPos.getMinBlockX(), 0, chunkPos.getMinBlockZ()
+-                    let position = BlockPos::new(chunk_x << 4, 0, chunk_z << 4);
++                    if should_skip_structure(key, chunk_x, chunk_z) {
++                        continue;
++                    }
++                    // MINEVATES PATCH: vanilla `StructurePlacement.getLocatePos(chunkPos)` adds
++                    // `locate_offset` (`[9, 0, 9]` in `structure_set/buried_treasures.json`,
++                    // matching `BuriedTreasureStructure` chest placement at chunk +9, +9).
++                    let (offset_x, offset_y, offset_z) = structure_locate_offset(key);
++                    let position = BlockPos::new(
++                        (chunk_x << 4) + offset_x,
++                        offset_y,
++                        (chunk_z << 4) + offset_z,
++                    );
+                     let dx = f64::from(position.0.x - origin.0.x);
+                     let dz = f64::from(position.0.z - origin.0.z);
+                     let found = FoundStructure {
+@@ -293,6 +392,8 @@ fn find_nearest_concentric(
+     // Kept for potential future bounds / distance validation.
+     _rings: &ConcentricRingsStructurePlacement,
+     global_cache: &GlobalStructureCache,
++    should_skip_chunk: &mut impl FnMut(i32, i32) -> bool,
++    deadline: Option<std::time::Instant>,
+ ) -> ConcentricSearch {
+     // No block, callers run in server tasks and the tick, which shutdown waits on
+     let strongholds = match global_cache.try_get_stronghold_chunks() {
+@@ -304,8 +405,15 @@ fn find_nearest_concentric(
+     let ox = origin.0.x as f64;
+     let oz = origin.0.z as f64;
+ 
++    if deadline.is_some_and(|limit| std::time::Instant::now() >= limit) {
++        return ConcentricSearch::Done(None);
++    }
+     strongholds
+         .iter()
++        .filter(|&&(cx, cz)| {
++            !deadline.is_some_and(|limit| std::time::Instant::now() >= limit)
++                && !should_skip_chunk(cx, cz)
++        })
+         .map(|(cx, cz)| {
+             // Vanilla getLocatePos: chunkPos.getMinBlockX(), 0, chunkPos.getMinBlockZ()
+             let bx = cx << 4;
+@@ -337,6 +445,8 @@ fn find_nearest_random_spread_at_radius(
+     world_seed: i64,
+     placement: &RandomSpreadStructurePlacement,
+     salt: u32,
++    should_skip_chunk: &mut impl FnMut(i32, i32) -> bool,
++    deadline: Option<std::time::Instant>,
+ ) -> Option<FoundStructure> {
+     let spacing = placement.spacing;
+     let ox = origin.0.x as f64;
+@@ -355,6 +465,12 @@ fn find_nearest_random_spread_at_radius(
+ 
+             let (struct_cx, struct_cz) =
+                 get_structure_chunk_in_region(placement, world_seed, rx, rz, salt);
++            if deadline.is_some_and(|limit| std::time::Instant::now() >= limit) {
++                return None;
++            }
++            if should_skip_chunk(struct_cx, struct_cz) {
++                continue;
++            }
+ 
+             // Vanilla getLocatePos: chunkPos.getMinBlockX(), 0, chunkPos.getMinBlockZ()
+             let bx = struct_cx << 4;
+@@ -423,4 +539,111 @@ mod test {
+             "no fortress starts in the chunk at {pos:?}"
+         );
+     }
++
++    #[test]
++    fn filtered_search_skips_excluded_chunk_and_claimed_structure() {
++        use super::find_nearest_structure_start_filtered;
++
++        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
++            Seed(0),
++            Dimension::THE_NETHER,
++        )));
++        let origin = BlockPos::new(11 * 16, 64, -14 * 16);
++
++        let (first_pos, first_key) = find_nearest_structure_start(
++            origin,
++            &StructureSet::NETHER_COMPLEXES,
++            &[StructureKeys::Fortress],
++            100,
++            &world_gen,
++        )
++        .expect("expected a fortress");
++        let first_chunk = (first_pos.0.x >> 4, first_pos.0.z >> 4);
++
++        let (after_chunk_skip, _) = find_nearest_structure_start_filtered(
++            origin,
++            &StructureSet::NETHER_COMPLEXES,
++            &[StructureKeys::Fortress],
++            100,
++            &world_gen,
++            |cx, cz| (cx, cz) == first_chunk,
++            |_, _, _| false,
++            None,
++        )
++        .expect("expected a second fortress when skipping first chunk");
++        assert_ne!(after_chunk_skip, first_pos);
++
++        let (after_claim_skip, _) = find_nearest_structure_start_filtered(
++            origin,
++            &StructureSet::NETHER_COMPLEXES,
++            &[StructureKeys::Fortress],
++            100,
++            &world_gen,
++            |_, _| false,
++            |key, cx, cz| key == first_key && (cx, cz) == first_chunk,
++            None,
++        )
++        .expect("expected a second fortress when skipping first claimed start");
++        assert_ne!(after_claim_skip, first_pos);
++    }
++
++    #[test]
++    fn filtered_search_aborts_when_deadline_is_expired() {
++        use super::find_nearest_structure_start_filtered;
++
++        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
++            Seed(0),
++            Dimension::THE_NETHER,
++        )));
++        let origin = BlockPos::new(11 * 16, 64, -14 * 16);
++        let expired = std::time::Instant::now()
++            .checked_sub(std::time::Duration::from_secs(1))
++            .unwrap_or_else(std::time::Instant::now);
++        let mut chunk_checks = 0usize;
++
++        let result = find_nearest_structure_start_filtered(
++            origin,
++            &StructureSet::NETHER_COMPLEXES,
++            &[StructureKeys::Fortress],
++            100,
++            &world_gen,
++            |_, _| {
++                chunk_checks += 1;
++                false
++            },
++            |_, _, _| false,
++            Some(expired),
++        );
++        assert!(result.is_none());
++        assert_eq!(chunk_checks, 0);
++    }
++
++    #[test]
++    fn buried_treasure_locate_pos_lands_on_chunk_offset_9_9() {
++        use super::structure_locate_offset;
++
++        assert_eq!(
++            structure_locate_offset(StructureKeys::BuriedTreasure),
++            (9, 0, 9)
++        );
++        assert_eq!(structure_locate_offset(StructureKeys::Fortress), (0, 0, 0));
++
++        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
++            Seed(0),
++            Dimension::OVERWORLD,
++        )));
++        let buried_set = StructureSet::get("buried_treasures")
++            .expect("buried_treasures structure set should exist");
++        let (pos, key) = find_nearest_structure_start(
++            BlockPos::new(0, 64, 0),
++            buried_set,
++            &[StructureKeys::BuriedTreasure],
++            100,
++            &world_gen,
++        )
++        .expect("expected a buried treasure");
++        assert_eq!(key, StructureKeys::BuriedTreasure);
++        assert_eq!(pos.0.x.rem_euclid(16), 9);
++        assert_eq!(pos.0.z.rem_euclid(16), 9);
++    }
+ }
+diff --git a/crates/pumpkin-world/src/level.rs b/crates/pumpkin-world/src/level.rs
+index a85950ecc..92780607e 100644
+--- a/crates/pumpkin-world/src/level.rs
++++ b/crates/pumpkin-world/src/level.rs
+@@ -782,6 +782,17 @@ impl Level {
+             .await
+     }
+ 
++    /// MINEVATES PATCH: synchronous check for whether the chunk at `pos` is loaded in memory,
++    /// pending save, or present in its region file header on disk.
++    #[must_use]
++    pub fn is_chunk_generated_sync(&self, pos: Vector2<i32>) -> bool {
++        if self.is_chunk_loaded(&pos) {
++            return true;
++        }
++        self.chunk_saver
++            .is_chunk_generated_sync(&self.level_folder, pos)
++    }
++
+     /// Deletes an unloaded chunk (and its entity chunk) from disk storage.
+     /// Returns `false` if the chunk is currently loaded or did not exist on disk.
+     pub async fn delete_chunk(&self, pos: Vector2<i32>) -> bool {
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+index fd895ec9a..81223d606 100644
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -4,8 +4,8 @@ use heck::ToShoutySnakeCase;
+ use proc_macro2::TokenStream;
+ use pumpkin_util::loot_table::{
+     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
+-    DynamicLootPool, DynamicLootTable, LootBonusFormula, LootEntityTarget, LootFunctionKind,
+-    LootNumberProvider, parser::parse_loot_table_with_predicates,
++    DynamicLootPool, DynamicLootTable, LootBonusFormula, LootEntityTarget, LootFilteredAction,
++    LootFunctionKind, LootItemFilter, LootNumberProvider, parser::parse_loot_table_with_predicates,
+ };
+ use quote::{format_ident, quote};
+ use serde::Deserialize;
+@@ -265,6 +265,51 @@ impl Generator {
+                         });
+                         quote! { LootFunctionKind::SetStewEffect(std::borrow::Cow::Borrowed(&[#(#effects),*])) }
+                     }
++                    // MINEVATES PATCH: emit tokens for `ExplorationMapFunction`, `FilteredFunction` and `SetNameFunction`.
++                    LootFunctionKind::ExplorationMap {
++                        ref destination,
++                        ref decoration,
++                        zoom,
++                        search_radius,
++                        skip_existing_chunks,
++                    } => {
++                        let destination = destination.as_ref();
++                        let decoration = decoration.as_ref();
++                        quote! {
++                            LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(#destination),
++                                decoration: std::borrow::Cow::Borrowed(#decoration),
++                                zoom: #zoom,
++                                search_radius: #search_radius,
++                                skip_existing_chunks: #skip_existing_chunks,
++                            }
++                        }
++                    }
++                    LootFunctionKind::Filtered {
++                        item_filter,
++                        on_fail,
++                    } => {
++                        let item_filter = match item_filter {
++                            LootItemFilter::HasMapId => quote! { LootItemFilter::HasMapId },
++                        };
++                        let on_fail = match on_fail {
++                            LootFilteredAction::Discard => quote! { LootFilteredAction::Discard },
++                        };
++                        quote! {
++                            LootFunctionKind::Filtered {
++                                item_filter: #item_filter,
++                                on_fail: #on_fail,
++                            }
++                        }
++                    }
++                    LootFunctionKind::SetName { ref translate } => {
++                        let translate = translate.as_ref();
++                        quote! {
++                            LootFunctionKind::SetName {
++                                translate: std::borrow::Cow::Borrowed(#translate),
++                            }
++                        }
++                    }
+                 };
+                 let condition = self.condition(&function.condition);
+                 let enchantment = function.enchantment.as_ref().map_or_else(|| quote! {None}, |name| quote! {Some(#name)});
+-- 
+2.43.0
+

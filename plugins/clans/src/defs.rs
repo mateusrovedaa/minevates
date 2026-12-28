@@ -28,6 +28,11 @@ pub struct Config {
     pub pvp_espera_horas: u32,
     /// MINEVATES PATCH: pilas from the clan's bank to leave PvP on (to free or off); back on is free.
     pub pvp_custo: f64,
+    /// MINEVATES PATCH: days a peaceful clan stays peaceful before the leader may undo it.
+    pub pacifico_dias: u32,
+    /// MINEVATES PATCH (issue #76): minutes a player who left a clan waits to join or create
+    /// another; 0 = off.
+    pub espera_entrar_min: u32,
 }
 
 impl Default for Config {
@@ -45,6 +50,8 @@ impl Default for Config {
             arena: crate::arena::ArenaCfg::default(),
             pvp_espera_horas: 72,
             pvp_custo: 500.0,
+            pacifico_dias: 7,
+            espera_entrar_min: 0,
         }
     }
 }
@@ -59,6 +66,7 @@ impl Config {
         self.guerra_min_clas = self.guerra_min_clas.clamp(2, 50);
         self.guerra_max_lutadores = self.guerra_max_lutadores.clamp(1, 50);
         self.pvp_custo = if self.pvp_custo.is_finite() { self.pvp_custo.max(0.0) } else { 500.0 };
+        self.espera_entrar_min = self.espera_entrar_min.min(7 * 24 * 60);
         if !self.chat_format.contains("{message}") {
             self.chat_format = Config::default().chat_format;
         }
@@ -139,6 +147,21 @@ pub struct Clan {
     /// MINEVATES PATCH: when the leader last changed it (seconds; 0 = never).
     #[serde(default)]
     pub pvp_mudou: u64,
+    /// MINEVATES PATCH: a peaceful clan (`/clan pacifico`, issue #103): PvP locked off, no clan
+    /// war, and its members' land plus a band around it protected from outsiders (claims plugin).
+    #[serde(default)]
+    pub pacifico: bool,
+    /// MINEVATES PATCH: when it became peaceful (seconds).
+    #[serde(default)]
+    pub pacifico_desde: u64,
+}
+
+/// MINEVATES PATCH: why `/clan pacifico` did not change it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PacErro {
+    Cargo,
+    /// Seconds still to wait.
+    Espera(u64),
 }
 
 /// MINEVATES PATCH: why `/clan pvp` did not change it.
@@ -150,6 +173,8 @@ pub enum PvpErro {
     Espera(u64),
     /// What the bank has.
     SemCaixa(f64),
+    /// MINEVATES PATCH: a peaceful clan keeps PvP off.
+    Pacifico,
 }
 
 /// MINEVATES PATCH: whose PvP decides for a clan's members.
@@ -271,6 +296,21 @@ pub struct Book {
     pub guerra: Guerra,
     /// MINEVATES PATCH: the tag of the clan that won the last war (★ in chat until the next one).
     pub campeao: Option<String>,
+    /// MINEVATES PATCH (issue #76): who left a clan lately, by player key (see `Saida`).
+    pub saidas: std::collections::BTreeMap<String, Saida>,
+}
+
+/// MINEVATES PATCH (issue #76): a player left a clan. Kept in `clans.json` so a restart does
+/// not end the wait; the official plugin ignores the field.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saida {
+    /// The player's name, for `/clan liberar <name>` while they are offline and in no clan.
+    pub nome: String,
+    /// When they left (seconds).
+    pub quando: u64,
+    /// Kicked out: the wait only holds for this clan (tag). `None`: any clan, a new one too.
+    pub so_do: Option<String>,
 }
 
 // ---- MINEVATES PATCH: weekly clan war ---------------------------------------------------
@@ -310,6 +350,8 @@ pub enum Erro {
     Cargo,
     Escala(String),
     Resultado,
+    /// MINEVATES PATCH: a peaceful clan does not go to war.
+    Pacifico,
 }
 
 /// Local day number and hour.
@@ -386,6 +428,9 @@ impl Book {
         self.virar_semana(now);
         let (_, aberta) = sexta_alvo(now);
         let tag = self.cargo(key, Rank::Officer)?;
+        if self.clans.iter().any(|c| c.tag == tag && c.pacifico) {
+            return Err(Erro::Pacifico);
+        }
         if !aberta || self.guerra.encerrada {
             return Err(Erro::Fechada);
         }
@@ -521,7 +566,7 @@ impl Book {
         if self.of(leader).is_some() {
             return Err(Problem::InAClan);
         }
-        self.clans.push(Clan { tag: tag.to_owned(), name, members: vec![Member { key: leader.to_owned(), name: leader_name.to_owned(), rank: Rank::Leader, desde: now }], home: None, friendly_fire: false, made: now, color: None, caixa: 0.0, pvp: PvpModo::Ligado, pvp_mudou: 0 });
+        self.clans.push(Clan { tag: tag.to_owned(), name, members: vec![Member { key: leader.to_owned(), name: leader_name.to_owned(), rank: Rank::Leader, desde: now }], home: None, friendly_fire: false, made: now, color: None, caixa: 0.0, pvp: PvpModo::Ligado, pvp_mudou: 0, pacifico: false, pacifico_desde: 0 });
         Ok(())
     }
 
@@ -586,6 +631,34 @@ impl Book {
         Ok(self.clans.remove(at))
     }
 
+    /// MINEVATES PATCH (issue #76): `key` just left a clan (`so_do`: kicked out of that one).
+    pub fn marcar_saida(&mut self, key: &str, nome: &str, so_do: Option<&str>, now: u64) {
+        self.saidas.insert(key.to_owned(), Saida { nome: nome.to_owned(), quando: now, so_do: so_do.map(str::to_owned) });
+    }
+
+    /// MINEVATES PATCH (issue #76): seconds `key` still waits to enter the clan `tag` (`None`:
+    /// a clan they create); 0 = may enter now.
+    pub fn espera_falta(&self, key: &str, tag: Option<&str>, espera_min: u32, now: u64) -> u64 {
+        let Some(s) = self.saidas.get(key) else { return 0 };
+        if let Some(so) = &s.so_do
+            && !tag.is_some_and(|t| t.eq_ignore_ascii_case(so))
+        {
+            return 0;
+        }
+        (s.quando + u64::from(espera_min) * 60).saturating_sub(now)
+    }
+
+    /// MINEVATES PATCH (issue #76): the staff ends someone's wait (by key or name); their name.
+    pub fn liberar(&mut self, quem: &str) -> Option<String> {
+        let key = self.saidas.iter().find(|(k, s)| *k == quem || s.nome.eq_ignore_ascii_case(quem)).map(|(k, _)| k.clone())?;
+        self.saidas.remove(&key).map(|s| s.nome)
+    }
+
+    /// MINEVATES PATCH (issue #76): forgets waits that are over (all of them when it is off).
+    pub fn limpar_saidas(&mut self, espera_min: u32, now: u64) {
+        self.saidas.retain(|_, s| s.quando + u64::from(espera_min) * 60 > now);
+    }
+
     /// MINEVATES PATCH: PvP of a player: the clan's lock, else their own `/pvp` (off by default).
     pub fn pvp_de(&self, key: &str) -> bool {
         match self.of(key).map(|c| c.pvp) {
@@ -606,6 +679,9 @@ impl Book {
         if clan.pvp == modo {
             return Err(PvpErro::Igual);
         }
+        if clan.pacifico {
+            return Err(PvpErro::Pacifico);
+        }
         let ligar = modo == PvpModo::Ligado;
         let livre_em = clan.pvp_mudou + u64::from(cfg.pvp_espera_horas) * 3600;
         if !ligar && clan.pvp_mudou > 0 && now < livre_em {
@@ -621,6 +697,41 @@ impl Book {
         Ok(custo)
     }
 
+    /// MINEVATES PATCH: `/clan pacifico`, leader only. Turning it on is free and at once: PvP
+    /// locked off and out of this week's war (the fee goes back to the bank). Turning it off only
+    /// `pacifico_dias` days later; PvP stays off until the leader changes it. Gives whether the
+    /// clan is peaceful now and its tag.
+    pub fn mudar_pacifico(&mut self, key: &str, cfg: &Config, now: u64) -> Result<(bool, String), PacErro> {
+        let clan = self.clans.iter_mut().find(|c| c.member(key).is_some()).ok_or(PacErro::Cargo)?;
+        if clan.rank_of(key) != Some(Rank::Leader) {
+            return Err(PacErro::Cargo);
+        }
+        let tag = clan.tag.clone();
+        if clan.pacifico {
+            let livre = clan.pacifico_desde + u64::from(cfg.pacifico_dias) * 86_400;
+            if now < livre {
+                return Err(PacErro::Espera(livre - now));
+            }
+            clan.pacifico = false;
+            return Ok((false, tag));
+        }
+        clan.pacifico = true;
+        clan.pacifico_desde = now;
+        if clan.pvp != PvpModo::Desligado {
+            clan.pvp = PvpModo::Desligado;
+            clan.pvp_mudou = now;
+        }
+        if let Some(at) = self.guerra.inscritos.iter().position(|i| i.tag == tag) {
+            let i = self.guerra.inscritos.remove(at);
+            if !self.guerra.encerrada
+                && let Some(cl) = self.clans.iter_mut().find(|c| c.tag == tag)
+            {
+                cl.caixa += i.pago;
+            }
+        }
+        Ok((true, tag))
+    }
+
     /// Two players in the same clan that does not allow friendly fire.
     pub fn friends(&self, a: &str, b: &str) -> bool {
         self.of(a).is_some_and(|c| !c.friendly_fire && c.member(b).is_some())
@@ -632,6 +743,19 @@ pub fn chat_line(cfg: &Config, tag: &str, player: &str, message: &str) -> String
     // What a player writes keeps no colour codes
     let said: String = message.chars().filter(|c| !c.is_control()).take(256).collect::<String>().replace('&', "＆");
     cfg.chat_format.replace("{tag}", tag).replace("{player}", player).replace("{message}", &said)
+}
+
+/// MINEVATES PATCH: `/clan c <message>` as `/cc <message>`. Basics owns the chat channels, so mute
+/// and log are the same whichever way the line is sent. `None` for any other command.
+pub fn como_cc(command: &str) -> Option<String> {
+    let (first, rest) = command.trim_start_matches('/').split_once(char::is_whitespace)?;
+    let first = first.rsplit(':').next().unwrap_or_default();
+    if !["clan", "clans"].iter().any(|n| first.eq_ignore_ascii_case(n)) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let (word, message) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    ["c", "chat"].iter().any(|n| word.eq_ignore_ascii_case(n)).then(|| format!("cc {}", message.trim()).trim_end().to_owned())
 }
 
 #[cfg(test)]
@@ -715,6 +839,33 @@ mod tests {
     }
 
     #[test]
+    fn clan_pacifico() {
+        let cfg = Config::default();
+        let mut b = Book::default();
+        b.create("RED", "Red", "a", "A", 0).unwrap();
+        b.join("RED", "b", "B", 10, 0).unwrap();
+        let dia = 86_400;
+        assert_eq!(b.mudar_pacifico("b", &cfg, dia), Err(PacErro::Cargo));
+        // inscrito na guerra: sai e a taxa volta ao caixa
+        b.guerra.inscritos.push(Inscrito { tag: "RED".into(), pago: 200.0, escala: Vec::new() });
+        assert_eq!(b.mudar_pacifico("a", &cfg, dia), Ok((true, "RED".into())));
+        assert!(b.clans[0].pacifico);
+        assert_eq!(b.clans[0].pvp, PvpModo::Desligado);
+        assert!(!b.pvp_de("b"));
+        assert!(b.guerra.inscritos.is_empty());
+        assert_eq!(b.clans[0].caixa, 200.0);
+        // PvP travado e sem guerra enquanto pacifico
+        assert_eq!(b.mudar_pvp("a", PvpModo::Ligado, &cfg, dia + 10), Err(PvpErro::Pacifico));
+        assert_eq!(b.inscrever("a", &cfg, dia + 10), Err(Erro::Pacifico));
+        // desligar so depois de 7 dias
+        assert_eq!(b.mudar_pacifico("a", &cfg, dia + 6 * dia), Err(PacErro::Espera(dia)));
+        assert_eq!(b.mudar_pacifico("a", &cfg, dia + 7 * dia), Ok((false, "RED".into())));
+        assert!(!b.clans[0].pacifico);
+        assert_eq!(b.clans[0].pvp, PvpModo::Desligado, "o PvP fica como estava");
+        assert_eq!(b.mudar_pvp("a", PvpModo::Ligado, &cfg, dia + 7 * dia), Ok(0.0));
+    }
+
+    #[test]
     fn tags_and_names() {
         assert!(valid_tag("AB1"));
         assert!(!valid_tag("A"));
@@ -746,6 +897,60 @@ mod tests {
         assert_eq!(b.leave("a"), Ok(()));
         assert_eq!(b.disband("b").map(|c| c.tag), Ok("RED".into()));
         assert!(b.clans.is_empty());
+    }
+
+    #[test]
+    fn espera_para_entrar_depois_de_sair() {
+        let mut b = Book::default();
+        let h = 60;
+        b.create("RED", "Red", "a", "A", 0).unwrap();
+        b.create("BLU", "Blue", "z", "Z", 0).unwrap();
+        b.join("red", "b", "B", 9, 0).unwrap();
+        // Saiu: espera para qualquer clan, inclusive para criar um
+        b.leave("b").unwrap();
+        b.marcar_saida("b", "Bia", None, 1000);
+        assert_eq!(b.espera_falta("b", Some("RED"), h, 1000), 3600);
+        assert_eq!(b.espera_falta("b", Some("BLU"), h, 1000 + 1080), 2520);
+        assert_eq!(b.espera_falta("b", None, h, 1000 + 3599), 1);
+        assert_eq!(b.espera_falta("b", Some("BLU"), h, 1000 + 3600), 0);
+        // Desligado (0): ninguem espera
+        assert_eq!(b.espera_falta("b", Some("RED"), 0, 1000), 0);
+        // Quem nunca saiu nao espera
+        assert_eq!(b.espera_falta("c", Some("RED"), h, 1000), 0);
+        // Expulso: so espera para voltar ao mesmo clan
+        b.join("red", "c", "C", 9, 0).unwrap();
+        b.kick("a", "c").unwrap();
+        b.marcar_saida("c", "Caio", Some("RED"), 1000);
+        assert_eq!(b.espera_falta("c", Some("red"), h, 1000), 3600);
+        assert_eq!(b.espera_falta("c", Some("BLU"), h, 1000), 0);
+        assert_eq!(b.espera_falta("c", None, h, 1000), 0);
+        // A staff libera pelo nome
+        assert_eq!(b.liberar("bia"), Some("Bia".into()));
+        assert_eq!(b.espera_falta("b", Some("RED"), h, 1000), 0);
+        assert_eq!(b.liberar("bia"), None);
+        // A limpeza esquece quem ja pode entrar
+        b.limpar_saidas(h, 1000 + 3599);
+        assert!(b.saidas.contains_key("c"));
+        b.limpar_saidas(h, 1000 + 3600);
+        assert!(b.saidas.is_empty());
+    }
+
+    #[test]
+    fn saidas_vem_vazias_de_um_clans_json_antigo() {
+        let b: Book = serde_json::from_str(r#"{"clans":[]}"#).unwrap();
+        assert!(b.saidas.is_empty());
+        let cfg: Config = toml::from_str("max-members = 5").unwrap();
+        assert_eq!(cfg.espera_entrar_min, 0);
+    }
+
+    #[test]
+    fn clan_c_vira_cc() {
+        assert_eq!(como_cc("clan c oi  gente").as_deref(), Some("cc oi  gente"));
+        assert_eq!(como_cc("/Clans CHAT oi").as_deref(), Some("cc oi"));
+        assert_eq!(como_cc("clans:clan c").as_deref(), Some("cc"));
+        for outro in ["clan", "clan create c", "clan color c", "cc oi", "msg clan c"] {
+            assert_eq!(como_cc(outro), None, "{outro}");
+        }
     }
 
     #[test]

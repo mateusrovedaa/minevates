@@ -1,0 +1,55 @@
+From 1ab9a2d349a0b3becb87b98c7c818c79406e3724 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Wed, 16 Dec 2026 13:31:05 -0300
+Subject: [PATCH] minevates: send the world's clock and weather after a respawn
+ or a dimension change
+
+Vanilla PlayerList.sendLevelInfo. The client re-creates its level, so it forgets the rain, and it only
+got a day clock at a join or when the time was set (and then only that world's players): someone
+who joined in the Nether saw the Nether's clock in the overworld, and someone in the Nether when the
+overworld's night was skipped kept the night after coming back.
+---
+ crates/pumpkin-core/src/world/mod.rs | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 38f3859c..98d527b4 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -5029,6 +5029,33 @@ impl World {
+                 .init_client(client);
+         }
+ 
++        // MINEVATES: vanilla `PlayerList.sendLevelInfo` after a respawn or a dimension change:
++        // the world's clock and weather. The client re-creates its level, so it forgets the
++        // rain, and it only gets a day clock at a join or when the time is set (a `/time`, a
++        // night skipped by sleeping, and then only for that world's players): someone who
++        // joined in the Nether saw the Nether's clock in the overworld, and someone in the
++        // Nether when the overworld's night was skipped kept the night after coming back.
++        player.send_time(self);
++        let (is_raining, rain_level, thunder_level) = {
++            let weather = self
++                .weather
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            (
++                weather.raining,
++                weather.rain_level.clamp(0.0, 1.0),
++                weather.thunder_level.clamp(0.0, 1.0),
++            )
++        };
++        if is_raining {
++            player.try_send_client_packet(&CGameEvent::new(GameEvent::BeginRaining, 0.0));
++            player.try_send_client_packet(&CGameEvent::new(GameEvent::RainLevelChange, rain_level));
++            player.try_send_client_packet(&CGameEvent::new(
++                GameEvent::ThunderLevelChange,
++                thunder_level,
++            ));
++        }
++
+         // TODO: World spawn (compass stuff)
+ 
+         if let ClientPlatform::Java(client) = player.client.as_ref()
+-- 
+2.55.0
+

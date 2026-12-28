@@ -1,0 +1,208 @@
+From bd58fd035bbfd7cb0fa4b380653e8731d157ebf2 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sun, 20 Dec 2026 16:24:29 -0300
+Subject: [PATCH 72/73] minevates: the watchdog says what the machine was short
+ of and where the kernel holds a silent thread
+
+On 20/12 the thread handling a player's packets stood still for 16 and 18 s and did not answer the watchdog's signal, so there was no stack: a thread only fails to run a signal handler while the kernel holds it (disk, memory reclaim, CPU limit). The stall line now carries the Linux pressure (PSI) of CPU, disk and memory over the last 10 s and the container's CPU-limit counter; for a thread that does not answer, its kernel state, accumulated block I/O delay, system call and the kernel function it sleeps in. The other threads are dumped in that case too. Issue #95.
+---
+ crates/pumpkin-core/src/vigia.rs | 140 ++++++++++++++++++++++++++++---
+ 1 file changed, 129 insertions(+), 11 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/vigia.rs b/crates/pumpkin-core/src/vigia.rs
+index 5f0cb2b4f..31dadfc34 100644
+--- a/crates/pumpkin-core/src/vigia.rs
++++ b/crates/pumpkin-core/src/vigia.rs
+@@ -28,6 +28,9 @@ const MAX_POR_HORA: u32 = 10;
+ struct Slot {
+     /// `pthread_t` of the owner, 0 = free.
+     thread: AtomicU64,
++    /// Kernel thread id of the owner (Linux), to read its state in `/proc` when it does not
++    /// answer the signal.
++    tid: AtomicU64,
+     /// Nanoseconds since `INICIO` when the outermost guard opened, 0 = idle.
+     desde: AtomicU64,
+     /// Bumped on every outermost guard, so one stall is dumped only once.
+@@ -38,6 +41,7 @@ struct Slot {
+ static TABELA: [Slot; SLOTS] = [const {
+     Slot {
+         thread: AtomicU64::new(0),
++        tid: AtomicU64::new(0),
+         desde: AtomicU64::new(0),
+         vez: AtomicU64::new(0),
+         rotulo: AtomicUsize::new(0),
+@@ -161,6 +165,11 @@ fn registrar() -> usize {
+     // SAFETY: `pthread_self` has no preconditions.
+     let eu = unsafe { libc::pthread_self() };
+     TABELA[i].thread.store(eu as u64, Relaxed);
++    #[cfg(target_os = "linux")]
++    // SAFETY: `gettid` has no preconditions.
++    TABELA[i]
++        .tid
++        .store(unsafe { libc::gettid() } as u64, Relaxed);
+     i
+ }
+ 
+@@ -235,7 +244,12 @@ fn laco() {
+                 .get(s.rotulo.load(Relaxed))
+                 .copied()
+                 .unwrap_or("?");
+-            despejar(s.thread.load(Relaxed), rotulo, (t - desde) / 1_000_000);
++            despejar(
++                s.thread.load(Relaxed),
++                s.tid.load(Relaxed),
++                rotulo,
++                (t - desde) / 1_000_000,
++            );
+         }
+     }
+ }
+@@ -255,27 +269,115 @@ fn colher(espera: Duration) -> Option<Vec<usize>> {
+ }
+ 
+ fn texto(frames: &[usize]) -> String {
+-    frames.iter().map(|f| endereco(*f)).collect::<Vec<_>>().join(" ")
++    frames
++        .iter()
++        .map(|f| endereco(*f))
++        .collect::<Vec<_>>()
++        .join(" ")
+ }
+ 
+-fn despejar(thread: u64, rotulo: &str, ms: u64) {
++fn despejar(thread: u64, tid: u64, rotulo: &str, ms: u64) {
+     PRONTO.store(false, SeqCst);
+     // SAFETY: the id came from `pthread_self` on a tick thread (rayon or the ticker), which
+     // live as long as the server.
+     if unsafe { libc::pthread_kill(thread as libc::pthread_t, SINAL) } != 0 {
+         return;
+     }
+-    let Some(frames) = colher(Duration::from_millis(500)) else {
+-        tracing::warn!("[vigia] {rotulo} parado ha {ms} ms, a thread nao respondeu ao sinal");
+-        return;
+-    };
+-    tracing::warn!(
+-        "[vigia] {rotulo} parado ha {ms} ms; pilha (simbolizar com o binario sem strip): {}",
+-        texto(&frames)
+-    );
++    let host = pressao_do_host();
++    if let Some(frames) = colher(Duration::from_millis(500)) {
++        tracing::warn!(
++            "[vigia] {rotulo} parado ha {ms} ms{host}; pilha (simbolizar com o binario sem strip): {}",
++            texto(&frames)
++        );
++    } else {
++        // A thread only fails to run a signal handler while the kernel holds it (disk, memory
++        // reclaim, CPU limit): say where, the stack cannot be had
++        tracing::warn!(
++            "[vigia] {rotulo} parado ha {ms} ms{host}, a thread nao respondeu ao sinal{}",
++            estado_no_kernel(tid)
++        );
++    }
+     todas_as_threads();
+ }
+ 
++/// The first `avg10=` of a pressure file (`some`: share of the last 10 s in which at least one
++/// task waited for the resource).
++fn avg10(pressao: &str) -> Option<&str> {
++    pressao
++        .lines()
++        .next()?
++        .split_whitespace()
++        .find_map(|campo| campo.strip_prefix("avg10="))
++}
++
++/// State (field 3), major page faults (field 12: pages it had to fetch from disk or swap) and
++/// block I/O delay in centiseconds (field 42) of a `/proc/.../stat` line.
++fn estado_e_disco(stat: &str) -> Option<(&str, &str, &str)> {
++    // The name, in parentheses, may hold spaces: the fields start after the last `)`
++    let mut campos = stat.rsplit_once(')')?.1.split_whitespace();
++    let estado = campos.next()?;
++    let faltas = campos.nth(8)?;
++    Some((estado, faltas, campos.nth(29)?))
++}
++
++/// What the machine was short of while the thread stood still: Linux pressure (PSI) of CPU,
++/// disk and memory and the time the container spent held by its CPU limit. Empty where the
++/// files do not exist (macOS, old kernels, a container that hides them).
++fn pressao_do_host() -> String {
++    let mut partes = Vec::new();
++    for (nome, arquivo) in [
++        ("cpu", "/proc/pressure/cpu"),
++        ("disco", "/proc/pressure/io"),
++        ("memoria", "/proc/pressure/memory"),
++    ] {
++        if let Ok(texto) = std::fs::read_to_string(arquivo)
++            && let Some(valor) = avg10(&texto)
++        {
++            partes.push(format!("{nome} {valor}%"));
++        }
++    }
++    for arquivo in ["/sys/fs/cgroup/cpu.stat", "/sys/fs/cgroup/cpu/cpu.stat"] {
++        if let Ok(texto) = std::fs::read_to_string(arquivo)
++            && let Some(linha) = texto.lines().find(|l| l.starts_with("throttled_"))
++        {
++            partes.push(format!("limite de cpu {linha}"));
++            break;
++        }
++    }
++    // Memory of this process that the machine pushed to swap: reading it back is a disk wait
++    if let Ok(texto) = std::fs::read_to_string("/proc/self/status")
++        && let Some(linha) = texto.lines().find(|l| l.starts_with("VmSwap:"))
++    {
++        let troca = linha["VmSwap:".len()..].trim();
++        partes.push(format!("memoria do servidor na troca {troca}"));
++    }
++    if partes.is_empty() {
++        String::new()
++    } else {
++        format!(" (host, ultimos 10 s: {})", partes.join(", "))
++    }
++}
++
++/// Where the kernel holds a thread that did not answer the signal: its state (`D` = waiting
++/// for disk or memory, uninterruptible), the block I/O delay it has accumulated, the system
++/// call it is in and the kernel function it sleeps in.
++fn estado_no_kernel(tid: u64) -> String {
++    let ler = |arquivo: &str| {
++        std::fs::read_to_string(format!("/proc/self/task/{tid}/{arquivo}"))
++            .map(|texto| texto.trim().to_owned())
++            .unwrap_or_default()
++    };
++    let stat = ler("stat");
++    let Some((estado, faltas, disco)) = estado_e_disco(&stat) else {
++        return String::new();
++    };
++    format!(
++        "; no kernel: estado {estado}, {faltas} pagina(s) buscada(s) no disco, espera de disco acumulada {disco} cs, syscall [{}], dormindo em [{}]",
++        ler("syscall"),
++        ler("wchan")
++    )
++}
++
+ /// The stalled thread is usually waiting on another one (a plugin call, a lock): dump every
+ /// thread of the process once, grouping threads with the same stack (idle workers) in one line.
+ #[cfg(target_os = "linux")]
+@@ -368,3 +470,19 @@ pub fn teste(tipo: &str) {
+         std::thread::sleep(Duration::from_secs(5));
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::{avg10, estado_e_disco};
++
++    #[test]
++    fn reads_pressure_and_thread_state() {
++        let psi = "some avg10=12.34 avg60=1.00 avg300=0.10 total=123\nfull avg10=9.99 avg60=0.5 avg300=0.0 total=7\n";
++        assert_eq!(avg10(psi), Some("12.34"));
++        assert_eq!(avg10(""), None);
++        // `man 5 proc`: 52 fields; the thread name may hold spaces and parentheses
++        let stat = "4242 (Simula tion-1)) D 1 4242 4242 0 -1 4194560 100 0 33 0 5 6 0 0 20 0 61 0 1234 5678 90 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 777 0 0 0 0 0 0 0 0 0 0";
++        assert_eq!(estado_e_disco(stat), Some(("D", "33", "777")));
++        assert_eq!(estado_e_disco("lixo"), None);
++    }
++}
+-- 
+2.55.0
+

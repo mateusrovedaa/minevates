@@ -1,0 +1,138 @@
+From afc87e2536b8dcd9f82c957d9079e04eac9ced83 Mon Sep 17 00:00:00 2001
+From: guilherme-possebon
+ <47215500+guilherme-possebon@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:36:39 +0000
+Subject: [PATCH] minevates: iron golems spawn standing in one layer of water
+
+Vanilla IronGolem.checkSpawnObstruction checks the two blocks above the
+golem's feet with their fluid but the feet block with Fluids.EMPTY, so a
+villager-summoned golem may spawn on a floor covered by flowing water, as iron
+farms build it. Pumpkin rejected any fluid in all three blocks, so a farm with a
+water floor never got a golem. Split the fluid out of is_valid_empty_spawn_block
+like vanilla isValidEmptySpawnBlock and pass none for the feet. Adds a unit test.
+---
+ .../src/entity/passive/iron_golem.rs          | 63 ++++++++++++++++++-
+ .../pumpkin-core/src/world/natural_spawner.rs | 13 +++-
+ 2 files changed, 73 insertions(+), 3 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/entity/passive/iron_golem.rs b/crates/pumpkin-core/src/entity/passive/iron_golem.rs
+index cc457a4..aeb4bba 100644
+--- a/crates/pumpkin-core/src/entity/passive/iron_golem.rs
++++ b/crates/pumpkin-core/src/entity/passive/iron_golem.rs
+@@ -39,7 +39,9 @@ use crate::entity::{
+     player::Player,
+ };
+ use crate::plugin::api::events::entity::entity_target::TargetReason;
+-use crate::world::natural_spawner::is_valid_empty_spawn_block;
++use crate::world::natural_spawner::{
++    is_valid_empty_spawn_block, is_valid_empty_spawn_block_with_fluid,
++};
+ 
+ use super::water_animal;
+ 
+@@ -315,9 +317,18 @@ impl Mob for IronGolemEntity {
+             return false;
+         }
+         let entity_type = &EntityType::IRON_GOLEM;
+-        [pos, pos.up(), pos.up().up()]
++        // MINEVATES PATCH: vanilla `IronGolem.checkSpawnObstruction` checks the two blocks above
++        // the feet with their fluid but the feet block with `Fluids.EMPTY`, so a golem may spawn
++        // standing in one layer of water (the water floor of iron farms); Pumpkin refused it.
++        [pos.up(), pos.up().up()]
+             .iter()
+             .all(|pos| is_valid_empty_spawn_block(level, level.get_block_state(pos), entity_type))
++            && is_valid_empty_spawn_block_with_fluid(
++                level,
++                level.get_block_state(&pos),
++                false,
++                entity_type,
++            )
+             && water_animal::check_spawn_obstruction(self, level)
+     }
+ 
+@@ -346,3 +357,51 @@ impl Mob for IronGolemEntity {
+         true
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::entity::ai::test_support::world;
++    use pumpkin_data::Block;
++    use pumpkin_util::math::vector2::Vector2;
++    use pumpkin_world::chunk::ChunkData;
++    use pumpkin_world::world::BlockFlags;
++
++    type TestResult = Result<(), Box<dyn std::error::Error>>;
++
++    // MINEVATES PATCH: vanilla `IronGolem.checkSpawnObstruction` lets the feet block hold water.
++    #[tokio::test]
++    async fn golem_spawns_in_one_layer_of_water_but_not_under_it() -> TestResult {
++        let folder = tempfile::tempdir()?;
++        let world = world(&folder);
++        world
++            .level
++            .loaded_chunks
++            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
++        let set = |y: i32, block: &Block| {
++            world.set_block_state(
++                &BlockPos::new(0, y, 0),
++                block.default_state.id,
++                BlockFlags::NOTIFY_ALL,
++            );
++        };
++        set(63, &Block::STONE);
++        let golem = IronGolemEntity::new(Entity::new(
++            world.clone(),
++            Vector3::new(0.5, 64.0, 0.5),
++            &EntityType::IRON_GOLEM,
++        ));
++
++        assert!(golem.check_spawn_obstruction(world.as_ref()));
++        set(64, &Block::WATER);
++        assert!(golem.check_spawn_obstruction(world.as_ref()));
++        set(65, &Block::WATER);
++        assert!(!golem.check_spawn_obstruction(world.as_ref()));
++        set(65, &Block::AIR);
++        set(64, &Block::STONE);
++        assert!(!golem.check_spawn_obstruction(world.as_ref()));
++
++        world.level.shutdown().await;
++        Ok(())
++    }
++}
+diff --git a/crates/pumpkin-core/src/world/natural_spawner.rs b/crates/pumpkin-core/src/world/natural_spawner.rs
+index 34719f4..19c8d2e 100644
+--- a/crates/pumpkin-core/src/world/natural_spawner.rs
++++ b/crates/pumpkin-core/src/world/natural_spawner.rs
+@@ -1256,6 +1256,17 @@ pub fn is_valid_empty_spawn_block(
+     level: &dyn SpawnRuleLevel,
+     state: &'static BlockState,
+     entity_type: &'static EntityType,
++) -> bool {
++    is_valid_empty_spawn_block_with_fluid(level, state, state.is_liquid(), entity_type)
++}
++
++// MINEVATES PATCH: vanilla `NaturalSpawner.isValidEmptySpawnBlock` takes the fluid apart from
++// the block, so `IronGolem.checkSpawnObstruction` can pass `Fluids.EMPTY` for the feet block.
++pub fn is_valid_empty_spawn_block_with_fluid(
++    level: &dyn SpawnRuleLevel,
++    state: &'static BlockState,
++    has_fluid: bool,
++    entity_type: &'static EntityType,
+ ) -> bool {
+     if state.is_full_cube() {
+         return false;
+@@ -1264,7 +1275,7 @@ pub fn is_valid_empty_spawn_block(
+     if level.world().block_registry.is_signal_source(block, state) {
+         return false;
+     }
+-    if state.is_liquid() {
++    if has_fluid {
+         return false;
+     }
+     if block.has_tag(&MINECRAFT_PREVENT_MOB_SPAWNING_INSIDE) {
+-- 
+2.43.0
+

@@ -1,0 +1,163 @@
+From a5754a0efb39ac075973e9bb6183603a8af560a2 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Wed, 16 Dec 2026 08:21:23 -0300
+Subject: [PATCH 50/51] minevates: /perfil auto and /perfil lento start off and
+ can be toggled
+
+Automatic reports every 10 min and the slow tick log filled logs/ on an idle server. Both now
+start off; /perfil auto <min> and /perfil lento <ms> turn them on or off (0 = off) and the choice
+is kept in logs/perfil/config.txt across restarts.
+---
+ .../src/command/commands/perfil.rs            | 35 ++++++++++++++-
+ crates/pumpkin-core/src/perfil.rs             | 43 ++++++++++++++++++-
+ crates/pumpkin-core/src/world/mod.rs          |  5 ++-
+ 3 files changed, 78 insertions(+), 5 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/command/commands/perfil.rs b/crates/pumpkin-core/src/command/commands/perfil.rs
+index ebcf3637..daf8c623 100644
+--- a/crates/pumpkin-core/src/command/commands/perfil.rs
++++ b/crates/pumpkin-core/src/command/commands/perfil.rs
+@@ -2,7 +2,10 @@
+ //!
+ //! `/perfil`            summary in the console, full report in `logs/perfil/`, starts over
+ //! `/perfil ver`        the same summary without starting over (the automatic window goes on)
+-//! `/perfil auto <min>` automatic report every <min> minutes (0 = off; 10 at startup)
++//! `/perfil auto <min>` automatic report every <min> minutes (0 = off)
++//! `/perfil lento <ms>` logs each world tick of at least <ms> ms with its phases (0 = off)
++//!
++//! Both start off and are kept in `logs/perfil/config.txt` across restarts.
+ //!
+ //! Each report also adds a line to `logs/perfil/resumo.csv`, to follow the trend over days.
+ 
+@@ -356,6 +359,7 @@ enum Modo {
+     Relatorio,
+     Ver,
+     Auto,
++    Lento,
+ }
+ 
+ struct PerfilExecutor(Modo);
+@@ -373,6 +377,17 @@ impl CommandExecutor for PerfilExecutor {
+                 } else {
+                     format!("Relatório automático a cada {minutos} min em {PASTA}/.")
+                 });
++                linhas.push(salvar());
++            }
++            Modo::Lento => {
++                let ms = IntegerArgumentType::get(context, "ms")?;
++                perfil::LENTO_MS.store(u64::try_from(ms).unwrap_or(0), Ordering::Relaxed);
++                linhas.push(if ms == 0 {
++                    "Log de tick lento desligado.".to_string()
++                } else {
++                    format!("Tick de mundo com {ms} ms ou mais vai para o log.")
++                });
++                linhas.push(salvar());
+             }
+             Modo::Ver => match perfil::espiar() {
+                 Some(p) => linhas = relatorio(server, &p, false),
+@@ -393,7 +408,20 @@ impl CommandExecutor for PerfilExecutor {
+     }
+ }
+ 
++fn salvar() -> String {
++    match perfil::salvar_config() {
++        Ok(()) => format!("Guardado em {} (vale depois de reiniciar).", perfil::CONFIG),
++        Err(e) => format!("Não consegui guardar em {}: {e} (vale até reiniciar).", perfil::CONFIG),
++    }
++}
++
+ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistry) {
++    perfil::carregar_config();
++    tracing::info!(
++        "[perfil] relatório automático: {} min, log de tick lento: {} ms (0 = desligado; /perfil auto e /perfil lento)",
++        perfil::AUTO_MINUTOS.load(Ordering::Relaxed),
++        perfil::LENTO_MS.load(Ordering::Relaxed)
++    );
+     registry.register_permission_or_panic(Permission::new(
+         PERMISSION,
+         DESCRIPTION,
+@@ -409,6 +437,11 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
+                 literal("auto").then(
+                     argument("minutos", IntegerArgumentType::new(0, 1440)).executes(PerfilExecutor(Modo::Auto)),
+                 ),
++            )
++            .then(
++                literal("lento").then(
++                    argument("ms", IntegerArgumentType::new(0, 60_000)).executes(PerfilExecutor(Modo::Lento)),
++                ),
+             ),
+     );
+ }
+diff --git a/crates/pumpkin-core/src/perfil.rs b/crates/pumpkin-core/src/perfil.rs
+index b9c78665..e7fb9ebd 100644
+--- a/crates/pumpkin-core/src/perfil.rs
++++ b/crates/pumpkin-core/src/perfil.rs
+@@ -90,8 +90,47 @@ pub struct Perfil {
+ 
+ static PERFIL: Mutex<Option<Perfil>> = Mutex::new(None);
+ 
+-/// Minutes between automatic reports (0 = off). Changed by `/perfil auto`.
+-pub static AUTO_MINUTOS: AtomicU64 = AtomicU64::new(10);
++/// Minutes between automatic reports (0 = off). Changed by `/perfil auto`, kept in `CONFIG`.
++pub static AUTO_MINUTOS: AtomicU64 = AtomicU64::new(0);
++/// A world tick at least this slow goes to the log (0 = off). Changed by `/perfil lento`.
++pub static LENTO_MS: AtomicU64 = AtomicU64::new(0);
++/// Both settings survive restarts here (`auto=<min>` and `lento=<ms>`); both off without it.
++pub const CONFIG: &str = "logs/perfil/config.txt";
++
++/// Reads `CONFIG` at startup; a missing or broken line leaves that setting off.
++pub fn carregar_config() {
++    let Ok(texto) = std::fs::read_to_string(CONFIG) else {
++        return;
++    };
++    for linha in texto.lines() {
++        let Some((chave, valor)) = linha.split_once('=') else {
++            continue;
++        };
++        let Ok(valor) = valor.trim().parse::<u64>() else {
++            continue;
++        };
++        match chave.trim() {
++            "auto" => AUTO_MINUTOS.store(valor, Ordering::Relaxed),
++            "lento" => LENTO_MS.store(valor, Ordering::Relaxed),
++            _ => {}
++        }
++    }
++}
++
++/// Writes both settings to `CONFIG`.
++pub fn salvar_config() -> std::io::Result<()> {
++    if let Some(pasta) = std::path::Path::new(CONFIG).parent() {
++        std::fs::create_dir_all(pasta)?;
++    }
++    std::fs::write(
++        CONFIG,
++        format!(
++            "auto={}\nlento={}\n",
++            AUTO_MINUTOS.load(Ordering::Relaxed),
++            LENTO_MS.load(Ordering::Relaxed)
++        ),
++    )
++}
+ 
+ fn com<R>(alvo: &str, f: impl FnOnce(&mut Alvo) -> R) -> R {
+     let mut guard = PERFIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 69034008..38f3859c 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -2468,8 +2468,9 @@ impl World {
+             )
+         };
+         crate::perfil::tick_do_mundo(pf, total_elapsed.as_nanos() as u64, fases);
+-        // MINEVATES PATCH: a very slow tick goes to the log, with its phases
+-        if total_elapsed.as_millis() >= 250 {
++        // MINEVATES PATCH: a slow tick goes to the log with its phases (`/perfil lento <ms>`)
++        let lento = crate::perfil::LENTO_MS.load(Ordering::Relaxed);
++        if lento > 0 && total_elapsed.as_millis() >= u128::from(lento) {
+             tracing::warn!("[perfil] tick lento em {pf}: {}", fases());
+         }
+         if total_elapsed.as_millis() > 50 {
+-- 
+2.55.0
+

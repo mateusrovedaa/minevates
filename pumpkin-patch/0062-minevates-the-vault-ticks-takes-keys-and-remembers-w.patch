@@ -1,0 +1,496 @@
+From 4d95d937cc868980ae277231488d03b9c3bf78db Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sat, 19 Dec 2026 21:31:43 -0300
+Subject: [PATCH] minevates: the vault ticks, takes keys and remembers who
+ opened it
+
+The vault had no tick, so a generated vault stayed inactive and refused every
+trial key. Follow vanilla VaultBlockEntity.Server: an unrewarded player within
+activation_range turns it active, none within deactivation_range turns it
+back; a key starts unlocking, 14 ticks later it ejects one stack every 20 ticks
+from the front, then goes inactive. rewarded_players (newest 128),
+items_to_eject and state_updating_resumes_at are saved in server_data, so a
+restart no longer lets a player open it again. The display item and the
+particles are not done.
+---
+ crates/pumpkin-core/src/block/blocks/vault.rs |  66 +---
+ .../pumpkin-core/src/block/entities/vault.rs  | 308 ++++++++++++++++--
+ 2 files changed, 297 insertions(+), 77 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/vault.rs b/crates/pumpkin-core/src/block/blocks/vault.rs
+index 20e64323..5ed723bd 100644
+--- a/crates/pumpkin-core/src/block/blocks/vault.rs
++++ b/crates/pumpkin-core/src/block/blocks/vault.rs
+@@ -2,7 +2,6 @@ use std::sync::Arc;
+ 
+ use pumpkin_data::BlockStateId;
+ use pumpkin_data::block_properties::{VaultLikeProperties, VaultState};
+-use pumpkin_data::item::Item;
+ use pumpkin_data::sound::{Sound, SoundCategory};
+ use pumpkin_macros::pumpkin_block;
+ use pumpkin_world::world::BlockFlags;
+@@ -10,8 +9,6 @@ use pumpkin_world::world::BlockFlags;
+ use crate::block::entities::vault::VaultBlockEntity;
+ use crate::block::registry::BlockActionResult;
+ use crate::block::{BlockBehaviour, OnPlaceArgs, PlacedArgs, UseWithItemArgs};
+-use crate::entity::EntityBase;
+-use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
+ 
+ #[pumpkin_block("minecraft:vault")]
+ pub struct VaultBlock;
+@@ -50,12 +47,13 @@ impl BlockBehaviour for VaultBlock {
+             return BlockActionResult::PassToDefaultBlockAction;
+         };
+ 
+-        let item_id = args.item_stack.item.id;
+-        let is_valid_key = if props.ominous {
+-            item_id == Item::OMINOUS_TRIAL_KEY.id
+-        } else {
+-            item_id == Item::TRIAL_KEY.id
+-        };
++        // MINEVATES PATCH: the key comes from the vault's `config.key_item`, and the reward is
++        // ejected by the block entity tick over the next seconds, like vanilla (see
++        // `VaultBlockEntity`). Before, the loot dropped at once and the vault went back to
++        // `active` in the same call.
++        let key = vault_entity.key_item(props.ominous);
++        let is_valid_key =
++            key.strip_prefix("minecraft:").unwrap_or(&key) == args.item_stack.item.registry_key;
+ 
+         if !is_valid_key {
+             args.world.play_sound(
+@@ -87,56 +85,10 @@ impl BlockBehaviour for VaultBlock {
+             SoundCategory::Blocks,
+             &args.position.to_f64(),
+         );
+-        args.world.play_sound(
+-            Sound::BlockVaultOpenShutter,
+-            SoundCategory::Blocks,
+-            &args.position.to_f64(),
+-        );
+-
+-        props.vault_state = VaultState::Ejecting;
+-        args.world.set_block_state(
+-            args.position,
+-            props.to_state_id(args.block),
+-            BlockFlags::NOTIFY_ALL,
+-        );
+-
+-        args.world.play_sound(
+-            Sound::BlockVaultEjectItem,
+-            SoundCategory::Blocks,
+-            &args.position.to_f64(),
+-        );
+ 
+-        let custom_loot_table = vault_entity
+-            .config
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            .as_ref()
+-            .and_then(|cfg| cfg.get_string("loot_table").map(str::to_owned));
+-        let default_loot_table = if props.ominous {
+-            "minecraft:chests/trial_chambers/reward_ominous"
+-        } else {
+-            "minecraft:chests/trial_chambers/reward"
+-        };
+-        let loot_table_key = custom_loot_table.as_deref().unwrap_or(default_loot_table);
+-        let loot_stacks = args
+-            .world
+-            .get_loot_table(loot_table_key)
+-            .map(|handle| {
+-                let params = LootContextParameters {
+-                    world: Some(args.world),
+-                    position: Some(args.position.to_centered_f64()),
+-                    this_entity: Some(args.player.as_ref() as &dyn EntityBase),
+-                    ..Default::default()
+-                };
+-                generate_loot_from_handle(&handle, rand::random(), &params)
+-            })
+-            .unwrap_or_default();
+-
+-        for stack in loot_stacks {
+-            args.world.drop_stack(args.position, stack);
+-        }
++        vault_entity.unlock(args.world, args.player, props.ominous);
+ 
+-        props.vault_state = VaultState::Active;
++        props.vault_state = VaultState::Unlocking;
+         args.world.set_block_state(
+             args.position,
+             props.to_state_id(args.block),
+diff --git a/crates/pumpkin-core/src/block/entities/vault.rs b/crates/pumpkin-core/src/block/entities/vault.rs
+index c3b17bd2..f8ba8ff2 100644
+--- a/crates/pumpkin-core/src/block/entities/vault.rs
++++ b/crates/pumpkin-core/src/block/entities/vault.rs
+@@ -1,18 +1,45 @@
+ use super::BlockEntity;
++use crate::entity::EntityBase;
++use crate::world::World;
++use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
++use pumpkin_data::HorizontalFacingExt;
++use pumpkin_data::block_properties::{VaultLikeProperties, VaultState};
++use pumpkin_data::item_stack::ItemStack;
++use pumpkin_data::sound::{Sound, SoundCategory};
+ use pumpkin_nbt::compound::NbtCompound;
++use pumpkin_nbt::tag::NbtTag;
++use pumpkin_util::GameMode;
+ use pumpkin_util::math::position::BlockPos;
+-use rustc_hash::FxHashSet;
+-use std::sync::Mutex;
++use pumpkin_world::world::BlockFlags;
++use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
++use std::sync::{Arc, Mutex};
+ use uuid::Uuid;
+ 
++// MINEVATES PATCH: the vault never ticked, so a generated vault stayed `inactive` (dark) and
++// refused every trial key, and the rewarded players lived only in memory (a restart let the
++// same player open it again). This follows vanilla `VaultBlockEntity.Server`: a player who has
++// not opened the vault yet within `activation_range` (4) turns it `active`, none within
++// `deactivation_range` (4.5) turns it back; a key turns it `unlocking`, 14 ticks later
++// `ejecting`, one stack every 20 ticks from the front, then `inactive`. `rewarded_players`
++// (up to 128, oldest forgotten first), `items_to_eject` and `state_updating_resumes_at` are
++// saved in `server_data` like vanilla. Not done: the floating display item and the particles
++// from the player to the keyhole (`shared_data`), which are only visual.
+ pub struct VaultBlockEntity {
+     pub position: BlockPos,
+     pub config: Mutex<Option<NbtCompound>>,
+     pub server_data: Mutex<Option<NbtCompound>>,
+     pub shared_data: Mutex<Option<NbtCompound>>,
+-    pub rewarded_players: Mutex<FxHashSet<Uuid>>,
++    /// Oldest first, like vanilla's list.
++    pub rewarded_players: Mutex<Vec<Uuid>>,
++    items_to_eject: Mutex<Vec<ItemStack>>,
++    resumes_at: AtomicI64,
++    dirty: AtomicBool,
+ }
+ 
++const MAX_REWARDED_PLAYERS: usize = 128;
++const UNLOCKING_DELAY_TICKS: i64 = 14;
++const EJECT_DELAY_TICKS: i64 = 20;
++
+ impl BlockEntity for VaultBlockEntity {
+     fn resource_location(&self) -> &'static str {
+         Self::ID
+@@ -22,16 +49,41 @@ impl BlockEntity for VaultBlockEntity {
+         self.position
+     }
+ 
+-    fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
++    fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
+     where
+         Self: Sized,
+     {
++        let server_data = nbt.get_compound("server_data").cloned();
++        let list = |name: &str| {
++            server_data
++                .as_ref()
++                .and_then(|data| data.get_list(name))
++                .unwrap_or_default()
++        };
++        let rewarded_players = list("rewarded_players")
++            .iter()
++            .filter_map(NbtTag::extract_uuid)
++            .collect();
++        let items_to_eject = list("items_to_eject")
++            .iter()
++            .filter_map(|tag| match tag {
++                NbtTag::Compound(item) => ItemStack::read_item_stack(item),
++                _ => None,
++            })
++            .collect();
++        let resumes_at = server_data
++            .as_ref()
++            .and_then(|data| data.get_long("state_updating_resumes_at"))
++            .unwrap_or(0);
+         Self {
+             position,
+             config: Mutex::new(nbt.get_compound("config").cloned()),
+-            server_data: Mutex::new(nbt.get_compound("server_data").cloned()),
++            server_data: Mutex::new(server_data),
+             shared_data: Mutex::new(nbt.get_compound("shared_data").cloned()),
+-            rewarded_players: Mutex::new(FxHashSet::default()),
++            rewarded_players: Mutex::new(rewarded_players),
++            items_to_eject: Mutex::new(items_to_eject),
++            resumes_at: AtomicI64::new(resumes_at),
++            dirty: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -41,11 +93,32 @@ impl BlockEntity for VaultBlockEntity {
+         {
+             nbt.put_compound("config", cfg.clone());
+         }
+-        if let Ok(data) = self.server_data.lock()
+-            && let Some(data) = data.as_ref()
+-        {
+-            nbt.put_compound("server_data", data.clone());
+-        }
++        let mut data = self
++            .server_data
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .clone()
++            .unwrap_or_default();
++        data.put_list(
++            "rewarded_players",
++            lock(&self.rewarded_players)
++                .iter()
++                .map(|uuid| NbtTag::uuid(*uuid))
++                .collect(),
++        );
++        data.put_list(
++            "items_to_eject",
++            lock(&self.items_to_eject)
++                .iter()
++                .filter_map(ItemStack::to_nbt)
++                .map(NbtTag::Compound)
++                .collect(),
++        );
++        data.put_long(
++            "state_updating_resumes_at",
++            self.resumes_at.load(Ordering::Relaxed),
++        );
++        nbt.put_compound("server_data", data);
+         if let Ok(shared) = self.shared_data.lock()
+             && let Some(shared) = shared.as_ref()
+         {
+@@ -63,11 +136,87 @@ impl BlockEntity for VaultBlockEntity {
+         Some(nbt)
+     }
+ 
++    fn tick(&self, world: &Arc<World>) {
++        let block = world.get_block(&self.position);
++        if block.id != pumpkin_data::BlockId::VAULT {
++            return;
++        }
++        let now = game_time(world);
++        if now < self.resumes_at.load(Ordering::Relaxed) {
++            return;
++        }
++        let mut props = VaultLikeProperties::from_state_id(world.get_block_state_id(&self.position));
++        let next = match props.vault_state {
++            VaultState::Inactive => {
++                if self.has_unrewarded_player(world, self.range("activation_range", 4.0)) {
++                    self.sound(world, Sound::BlockVaultActivate);
++                    VaultState::Active
++                } else {
++                    VaultState::Inactive
++                }
++            }
++            VaultState::Active => {
++                if self.has_unrewarded_player(world, self.range("deactivation_range", 4.5)) {
++                    VaultState::Active
++                } else {
++                    self.sound(world, Sound::BlockVaultDeactivate);
++                    VaultState::Inactive
++                }
++            }
++            VaultState::Unlocking => {
++                self.sound(world, Sound::BlockVaultOpenShutter);
++                VaultState::Ejecting
++            }
++            VaultState::Ejecting => {
++                let stack = {
++                    let mut items = lock(&self.items_to_eject);
++                    (!items.is_empty()).then(|| items.remove(0))
++                };
++                if let Some(stack) = stack {
++                    world.drop_stack_from_face(
++                        &self.position,
++                        props.facing.to_block_direction(),
++                        stack,
++                    );
++                    self.sound(world, Sound::BlockVaultEjectItem);
++                    self.resumes_at
++                        .store(now + EJECT_DELAY_TICKS, Ordering::Relaxed);
++                    self.dirty.store(true, Ordering::Relaxed);
++                    VaultState::Ejecting
++                } else {
++                    self.sound(world, Sound::BlockVaultCloseShutter);
++                    VaultState::Inactive
++                }
++            }
++        };
++        if next != props.vault_state {
++            props.vault_state = next;
++            world.set_block_state(&self.position, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
++            self.dirty.store(true, Ordering::Relaxed);
++        }
++    }
++
++    fn is_dirty(&self) -> bool {
++        self.dirty.load(Ordering::Relaxed)
++    }
++
++    fn clear_dirty(&self) {
++        self.dirty.store(false, Ordering::Relaxed);
++    }
++
+     fn as_any(&self) -> &dyn std::any::Any {
+         self
+     }
+ }
+ 
++fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
++    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
++}
++
++fn game_time(world: &World) -> i64 {
++    lock(&world.level_time).query_gametime()
++}
++
+ impl VaultBlockEntity {
+     pub const ID: &'static str = "minecraft:vault";
+ 
+@@ -78,21 +227,140 @@ impl VaultBlockEntity {
+             config: Mutex::new(None),
+             server_data: Mutex::new(None),
+             shared_data: Mutex::new(None),
+-            rewarded_players: Mutex::new(FxHashSet::default()),
++            rewarded_players: Mutex::new(Vec::new()),
++            items_to_eject: Mutex::new(Vec::new()),
++            resumes_at: AtomicI64::new(0),
++            dirty: AtomicBool::new(false),
+         }
+     }
+ 
++    fn config_string(&self, key: &str) -> Option<String> {
++        lock(&self.config)
++            .as_ref()
++            .and_then(|cfg| cfg.get_string(key).map(str::to_owned))
++    }
++
++    fn range(&self, key: &str, default: f64) -> f64 {
++        lock(&self.config)
++            .as_ref()
++            .and_then(|cfg| cfg.get_double(key))
++            .unwrap_or(default)
++    }
++
++    /// The key this vault takes: `config.key_item.id`, else the trial key (ominous key for an
++    /// ominous vault, whose config sets it in the generated structure).
++    #[must_use]
++    pub fn key_item(&self, ominous: bool) -> String {
++        lock(&self.config)
++            .as_ref()
++            .and_then(|cfg| cfg.get_compound("key_item"))
++            .and_then(|key| key.get_string("id").map(str::to_owned))
++            .unwrap_or_else(|| {
++                if ominous {
++                    "minecraft:ominous_trial_key".to_owned()
++                } else {
++                    "minecraft:trial_key".to_owned()
++                }
++            })
++    }
++
++    fn sound(&self, world: &Arc<World>, sound: Sound) {
++        world.play_sound(sound, SoundCategory::Blocks, &self.position.to_centered_f64());
++    }
++
++    fn has_unrewarded_player(&self, world: &World, range: f64) -> bool {
++        let center = self.position.to_centered_f64();
++        let rewarded = lock(&self.rewarded_players);
++        world.players.load().iter().any(|player| {
++            let entity = player.get_entity();
++            player.gamemode.load() != GameMode::Spectator
++                && entity.is_alive()
++                && entity.pos.load().squared_distance_to_vec(&center) <= range * range
++                && !rewarded.contains(&player.gameprofile.id)
++        })
++    }
++
+     pub fn has_rewarded(&self, player_id: &Uuid) -> bool {
+-        self.rewarded_players
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            .contains(player_id)
++        lock(&self.rewarded_players).contains(player_id)
+     }
+ 
++    /// Vanilla `VaultServerData.addToRewardedPlayers`: keeps the newest 128.
+     pub fn mark_rewarded(&self, player_id: Uuid) {
+-        self.rewarded_players
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            .insert(player_id);
++        let mut rewarded = lock(&self.rewarded_players);
++        rewarded.push(player_id);
++        if rewarded.len() > MAX_REWARDED_PLAYERS {
++            let excess = rewarded.len() - MAX_REWARDED_PLAYERS;
++            rewarded.drain(..excess);
++        }
++        self.dirty.store(true, Ordering::Relaxed);
++    }
++
++    /// Rolls the reward and starts unlocking; the tick ejects it.
++    pub fn unlock(
++        &self,
++        world: &Arc<World>,
++        player: &Arc<crate::entity::player::Player>,
++        ominous: bool,
++    ) {
++        let loot_table = self.config_string("loot_table").unwrap_or_else(|| {
++            if ominous {
++                "minecraft:chests/trial_chambers/reward_ominous".to_owned()
++            } else {
++                "minecraft:chests/trial_chambers/reward".to_owned()
++            }
++        });
++        let loot = world
++            .get_loot_table(&loot_table)
++            .map(|handle| {
++                let params = LootContextParameters {
++                    world: Some(world),
++                    position: Some(self.position.to_centered_f64()),
++                    this_entity: Some(player.as_ref() as &dyn EntityBase),
++                    ..Default::default()
++                };
++                generate_loot_from_handle(&handle, rand::random(), &params)
++            })
++            .unwrap_or_default();
++        *lock(&self.items_to_eject) = loot.into_iter().filter(|s| !s.is_empty()).collect();
++        self.resumes_at
++            .store(game_time(world) + UNLOCKING_DELAY_TICKS, Ordering::Relaxed);
++        self.dirty.store(true, Ordering::Relaxed);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn rewarded_players_and_items_survive_save() {
++        let vault = VaultBlockEntity::new(BlockPos::new(1, 2, 3));
++        let first = Uuid::from_u128(1);
++        vault.mark_rewarded(first);
++        lock(&vault.items_to_eject).push(ItemStack::new(3, &pumpkin_data::item::Item::DIAMOND));
++        vault.resumes_at.store(42, Ordering::Relaxed);
++
++        let mut nbt = NbtCompound::new();
++        vault.write_nbt(&mut nbt);
++        let loaded = VaultBlockEntity::from_nbt(&nbt, vault.position);
++
++        assert!(loaded.has_rewarded(&first));
++        assert!(!loaded.has_rewarded(&Uuid::from_u128(2)));
++        let items = lock(&loaded.items_to_eject);
++        assert_eq!(items.len(), 1);
++        assert_eq!(items[0].item_count, 3);
++        assert_eq!(loaded.resumes_at.load(Ordering::Relaxed), 42);
++    }
++
++    #[test]
++    fn keeps_only_the_newest_128_rewarded_players() {
++        let vault = VaultBlockEntity::new(BlockPos::new(0, 0, 0));
++        for i in 0..130u128 {
++            vault.mark_rewarded(Uuid::from_u128(i));
++        }
++        assert!(!vault.has_rewarded(&Uuid::from_u128(0)));
++        assert!(!vault.has_rewarded(&Uuid::from_u128(1)));
++        assert!(vault.has_rewarded(&Uuid::from_u128(2)));
++        assert!(vault.has_rewarded(&Uuid::from_u128(129)));
+     }
+ }
+-- 
+2.55.0
+

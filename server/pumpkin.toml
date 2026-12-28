@@ -46,7 +46,14 @@ packs = []
 [world]
 lighting = "default"
 autosave_ticks = 6000
+# MINEVATES (patch 0049): true = itens iguais que se encostam (a mesma distância do jogo oficial,
+# meio bloco) viram um item só, com a quantidade em cima ("x300"), sem limite de pilha (ou até
+# group_dropped_items_max; 0 = sem limite). false = como no jogo oficial (junta só até 64).
+group_dropped_items = true
+group_dropped_items_max = 0
 chunk_io_threads = 0
+# monstro a mais de 64 blocos acima ou abaixo do jogador mais perto nao nasce nem fica (patch 0051, #81)
+monster_despawn_vertical = 64
 
 [world.chunk]
 type = "pump"
@@ -54,6 +61,17 @@ type = "pump"
 [world.entity_islands]
 unaudited_reach = 16.0
 knockback_reach = 4.0
+
+# MINEVATES (patch 0085, #95): DAB. Ligado, o mob longe de todos os jogadores escolhe o que fazer
+# só a cada distância²/2^activation_dist_mod ticks (no máximo max_tick_freq); andar, cair e o
+# caminho já escolhido seguem a cada tick. Perto (start_distance) e em luta, pânico, corda,
+# montaria, raid, domesticado e chefes, nada muda. false = como no jogo oficial.
+[world.dab]
+enabled = false
+start_distance = 12
+max_tick_freq = 20
+activation_dist_mod = 8
+blacklisted_entities = []
 
 [networking.query]
 enabled = false
@@ -141,7 +159,7 @@ page_max = 2560
 total_multiplier = 0.98
 
 [networking.bedrock]
-enabled = true
+enabled = false
 online_mode = true
 max_players = 1000
 view_distance = 10
@@ -234,6 +252,10 @@ blocked_permissions = []
 inherit_env = false
 loopback_only = false
 verify_signatures = true
+# Minevates (patch 0058): o tick espera no maximo isto pelos plugins em cada evento (ms; 0 = sem limite)
+event_deadline_ms = 200
+# Minevates (patch 0058): se um destes nao responder no prazo, o evento e cancelado em vez de seguir
+cancel_on_deadline = ["claims", "regions", "login", "clans"]
 
 [plugins.overrides.graves]
 enabled = true
@@ -255,6 +277,13 @@ allowed_permissions = ["fs.read.data", "fs.write.data", "http.outbound", "networ
 blocked_permissions = []
 
 [plugins.overrides.skins.environment]
+
+[plugins.overrides.market]
+enabled = true
+allowed_permissions = ["fs.read.data", "fs.write.data"]
+blocked_permissions = []
+
+[plugins.overrides.market.environment]
 
 [plugins.overrides.basics]
 enabled = true

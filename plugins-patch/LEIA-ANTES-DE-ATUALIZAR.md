@@ -1,6 +1,11 @@
 # Minevates: plugins modificados (leia antes de atualizar)
 
 Nenhum plugin do servidor é o oficial puro. Dez são a versão 0.10.1 da coleção
+https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`,
+`graves` e `login` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
+`blocklog`, `claims`, `perms`, `regions`, `rewards` e `skins` só foram
+traduzidos. Dois são nossos por inteiro: `oldpvp` e `eventos`. O `scripts` é o
+
 https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`
 e `graves` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
 `blocklog`, `claims`, `login`, `perms`, `regions`, `rewards` e `skins` só foram
@@ -54,6 +59,9 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   se o clan não escolheu). O `chat-format` em `plugins/data/basics/config.toml`
   usa a variável `{clan}`, que vira `[TAG] ` para quem está em um clan e fica
   vazia para quem não está.
+- `basics`: categorias do `/shop` aceitam `lore` opcional e `highlight = true`, que aplica brilho
+  e painéis decorativos apenas nos espaços livres da linha; ambos desligados por padrão. A categoria
+  Mercado fica destacada no slot 31. Categorias podem executar um comando de console em vez de abrir uma página; botões de comando sem preço também são aceitos; o console pode abrir `shop <jogador>` para retornar do mercado.
 - `basics`: limite diário de venda por item no `/sell`. A seção `[limits]` do
   `plugins/data/basics/worth.toml` diz quanto cada jogador vende por dia
   (hoje: 16 lingotes de ouro). O dia vira à meia-noite de Brasília. O
@@ -77,6 +85,8 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
 - `basics`: todas as mensagens em português, no lugar do inglês, em `lang.rs`.
   Os nomes dos comandos continuam os mesmos.
   Numa versão nova, reaplique ou traduza de novo.
+- `login`: a liberação vale por visita (a cada entrada no servidor, e de novo
+  depois de recarregar o plugin). Numa versão nova, reaplique.
 - Tradução: as mensagens em inglês de basics, blocklog, claims, clans, graves,
   login, perms, regions, rewards e skins foram trocadas por português (sem
   acento). Os nomes dos comandos, subcomandos, flags e permissões ficaram iguais,
@@ -95,6 +105,10 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   tempo nenhum teleporte do basics (`/spawn`, `/home`, `/warp`, `/tpa`, `/back`,
   `/rtp`) nem o `/clan home` funciona, e um teleporte que estava esperando é
   cancelado. Morrer tira a marca. Admins com `basics:bypass.combat` passam.
+  No `basics`, o plugin também guarda quem lançou flechas e tridentes
+  (`ProjectileLaunchEvent`, até 30 s em voo) para que abates à distância contem
+  no `/ranking kills` (até 15 s entre o acerto e a morte) e marquem combate,
+  como no `clans`.
 - `oldpvp`: além de tirar a espera do golpe, deixa o machado com o dano da 1.8
   (1 a menos que a espada do mesmo material), senão ele bateria mais forte que
   a espada sem custo nenhum.
@@ -117,9 +131,35 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   em combate. Depois do nome (tab e acima da cabeça) aparece ⚔ vermelho (ligado)
   ou ☮ verde (desligado): todo jogador entra num time do placar (`sem`, `sem_p`,
   `cla_<tag>`, `cla_<tag>_p`, `adm…`). Poção arremessada e lobo ainda passam.
-- `basics`: `/p <mensagem>` (ou `/perto`) fala só com quem está no mesmo mundo a até
-  `local-chat-radius` blocos (padrão 100), marcado `[Perto]`; não vai para o Discord e o
-  blocklog guarda como `[perto]`. O chat normal continua global. (`/s` é do `/tphere`.)
+- `basics` e `clans`: três canais de chat (issue #60), com marca e cor próprias: `[G]` Global
+  (`/g`, `/global`), `[P]` Perto (`/p`, `/perto`; mesmo mundo, até `local-chat-radius` blocos,
+  padrão 100) e `[C]` Clan (`/cc`). O comando sozinho troca o canal em que o jogador fala, até
+  ele sair; com mensagem, envia só aquela. `/chats` explica os canais. Todos recebem os três.
+  Nas 3 primeiras mensagens no Perto depois de entrar, quem não escolheu canal é avisado de que
+  está no Perto e do `/g`; quando ninguém ouve, o aviso sai sempre.
+  `default-channel` no `config.toml` do `basics` é o canal de quem entra: `"perto"` (o nosso) ou
+  `"global"`; vazio (o padrão) deixa o chat normal global e sem `[G]`, como antes.
+  O `/cc` saiu do `clans` e é do `basics`, que pede ao `clans` a linha pronta e os membros
+  (`kind: "chat"`). Por isso `/mute`, `/mutechat`, `/ignore` e o filtro agora valem também no chat do clan.
+  Ele continua pedindo a permissão `clans:use`.
+  O `/clan c` vira `/cc` antes de rodar. Só o `[G]` vai para o Discord; o blocklog guarda os outros como `[perto]` e `[clan TAG]`.
+  `livres`, da arena, libera os canais durante a guerra. (`/s` é do `/tphere`.)
+  Teste: `tests/bots/canais-chat.sh`.
+- `blocklog`: com o nosso Pumpkin (patch 0075), grava pela pasta `fila`, em memória, que o
+  servidor oferece a um plugin cujos dados ficam no disco: cada gravação vira um arquivo
+  `.lote` lá, e o servidor o acrescenta aos arquivos de `plugins/data/blocklog` em cerca de 1 s.
+  Assim o disco parado (o backup da hospedagem, a cada 4 horas) não segura o blocklog nem a
+  trava que todos os plugins dividem (issue #95). Uma consulta só vê o que o servidor já
+  gravou, então o que aconteceu no último segundo (ou enquanto o disco está parado) aparece um
+  pouco depois. Sem a pasta `fila` (Pumpkin sem o 0075), grava direto no disco como antes, agora
+  sem esperar o `fsync` da tabela de nomes.
+- `basics` e `clans`: se o `basics` não consegue gravar o saldo (disco cheio, sem permissão),
+  recusa o `withdraw` de outros plugins com `"error": "could not save"` e volta o saldo em
+  memória, e a falha aparece no log (issue #74). `deposit` e `set` continuam valendo em memória
+  e são gravados no próximo save que der certo, só com a falha no log: quem paga (rewards,
+  quests, crates, `/clan disband`) ignora a recusa e o dinheiro sumiria. O `clans` lê a recusa
+  do `withdraw` como "o Basics não respondeu", não como "sem dinheiro".
+  Teste: `tests/bots/saldo-sem-gravar.sh`.
 - `clans`: fora de guerra a arena é aberta para visita; durante a guerra, quem não luta
   recebe um aviso e um `/spawn` a cada 10 s (antes, a cada segundo, sempre, o que dava
   flood porque o `/spawn` espera 3 s parado).
@@ -129,6 +169,9 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   clan vencedor, vivo ou não. Os comandos `abrir`/`fechar` da arena também ligam e desligam o
   PvP da região `arena` (`rg flag arena pvp allow|deny`), que fica negado fora da luta para a
   visita. Teste: `tests/bots/guerra.sh`.
+- `clans`: na hora da chamada, se a guerra não tem o mínimo de clans inscritos, ela é
+  cancelada ali mesmo e as taxas voltam ao caixa, com aviso no chat (antes ficava parada até
+  alguém usar `/guerra` depois da sexta).
 - `clans`, regras da guerra no código: o lutador é posto no sobrevivência e perde voo e god
   (`/fly`, `/god`, `/admin` do basics) enquanto está na luta, checado a cada segundo. Só é
   chamado quem entrou no clan antes das 20h do dia da luta (`desde` de cada membro em
@@ -154,6 +197,78 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   (`discord-webhook`), só no painel: é segredo. Precisa de `fs.read.data`,
   `fs.write.data`, `http.outbound` e `network.dns` no `pumpkin.toml`. Instalado
   em 11/12/2026 com `relampago-ligado = false` (só testes).
+  Temporada de Natal e Ano Novo (`[natal]` no `config.toml`, de 23/12 a 1/1): pinheiros,
+  presentes e neve no spawn, bonecos de neve, pisca-pisca no muro, Papai Noel (um presente
+  por dia), corrida do chat de Natal, "Presente perdido", fogos e sete ondas na virada; tudo
+  sai sozinho no fim.
+  Desenho em `docs/eventos.md`. Os cliques e as quebras do baú perdido e dos presentes
+  passaram a ser tratados na hora (antes o cancelamento era ignorado e o baú abria e
+  quebrava).
+  Clan pacífico (issue #103): `/clan pacifico confirmar`, só o líder, de graça;
+  trava o PvP em desligado, tira o clan da guerra (a taxa volta ao caixa) e só
+  pode ser desfeito `pacifico-dias` (7) depois. O `claims` pergunta ao `clans`
+  quais clans são pacíficos a cada 10 s e protege os terrenos dos membros e
+  `pacifico-faixa` (16) blocos em volta contra quem é de fora (quebrar, colocar,
+  balde, ferir animais, explosões), com aviso ao entrar e alerta para a staff
+  (no jogo, para quem tem `claims:admin`, e no canal da administração pelo
+  `eventos`). O holograma fica 2 blocos acima da casa do clan, feito pelo
+  `basics` quando alguém passa a até 128 blocos (pedido `holo` por IPC). Pisar na plantação
+  também é bloqueado, mas precisa do Pumpkin com o patch 0054.
+  Espera para entrar em clan (issue #76): com `espera-entrar-min` acima de 0
+  (padrão 0, o servidor usa 60), quem sai com `/clan leave` só entra em outro
+  clan, ou cria um, depois desse tempo. O `/clan leave` avisa e pede
+  `/clan leave confirmar`. Quem é expulso espera só para voltar ao mesmo clan;
+  no `/clan disband`, só o líder espera. A espera fica em `clans.json`, campo
+  `saidas` (o `clans` oficial ignora o campo). A administração libera antes
+  com `/clan liberar <jogador>` (também no console).
+
+- `market` (mercado entre jogadores, issue #16; entra no servidor agora): em português, sem imposto
+  nem taxa (quem vende recebe tudo). As pilas saem pelas licenças: sem licença, 2 anúncios no ar ao
+  mesmo tempo; licenças por 30 dias acrescentam 5, 10 ou 15 vagas (total 7, 12 ou 17), vendidas na tela de licenças do mercado
+  (a mesma de novo soma 30 dias, outra troca a atual). O preço é por unidade, com faixa por item no
+  `config.toml` (`[prices]`) para ir regulando. A primeira tela lista os itens à venda com o menor
+  preço por unidade; um clique mostra os anúncios daquele item do mais barato ao mais caro.
+  Livros encantados, poções, poções de arremesso e persistentes e flechas com efeito ficam
+  separados pelo encantamento ou efeito (`defs::kind`), cada um com o seu ícone e a sua menor oferta;
+  a faixa de preço continua a do item.
+  A categoria Mercado abre o mercado diretamente; as telas voltam à loja e à tela anterior,
+  e a tela de licenças mostra preços e pede confirmação. Anúncios próprios aparecem em cinza e
+  não podem ser comprados e permitem confirmar o cancelamento. Compras parciais escolhem a
+  quantidade; preços por unidade aceitam até dois decimais. A venda pela interface agrupa pilhas
+  com os mesmos componentes e limita cada anúncio ao máximo de uma pilha do item. Sem oferta nem
+  faixa específica, a sugestão vem de `suggested-price` (padrão 10 pilas); os botões ajustam o
+  preço até 100 pilas por clique. Meus anúncios pede confirmação antes de cancelar, e a retirada
+  de devolvidos gera uma linha no log. A API não expõe
+  componentes padrão explicitamente removidos, que podem não ser preservados no anúncio.
+  Vendas com vendedor offline
+  geram avisos no próximo login; ao voltar para uma versão anterior, entregue os avisos pendentes
+  do campo `notices` de `market.json` antes de reiniciar com a versão antiga. Antes de reverter,
+  copie também o objeto `licenses` de `market.json`; com o servidor parado, antes de iniciar a versão
+  nova, restaure apenas esse objeto no arquivo atualizado, sem sobrescrever anúncios ou outras
+  alterações feitas no intervalo. A lista soma as unidades e mostra a quantidade de ofertas; operações
+  geram logs com id, jogadores, item, quantidade e preço para recuperação manual. Inventário,
+  saldo e anúncios não são transacionais em uma interrupção do processo.
+  `market abrir <jogador>` (botão do `/shop`) abre a tela no tick seguinte. Precisa de
+  `[plugins.overrides.market]` no `pumpkin.toml` (sem ela o Pumpkin não carrega o plugin) e do
+  `config.toml` em `plugins/data/market/`: o deploy automático só troca os `.wasm`, então os dois e
+  a categoria nova do `shop.toml` sobem à mão. Teste: `tests/bots/mercado.sh`.
+
+- `regions` e `claims`: o claims pergunta ao regions antes de criar ou aumentar um Terreno (pelo
+  `/claim`, pela pá de ouro ou ao redimensionar) e recusa se ele encosta numa região onde construir
+  é proibido para o jogador ("Isso invade uma area protegida do servidor: spawn"). O `/claim`
+  criava o Terreno direto, sem passar pelo regions, e um ficou no meio do spawn (-8..2, 5..15),
+  travando um presente de Natal e as portas e botões dali para todo mundo. O regions responde
+  `{"kind":"area","flag","world","x1","z1","x2","z2","player"}` com as regiões que recusam. Sem
+  resposta (regions não instalado), o Terreno é criado como antes. Teste: `tests/bots/terreno-spawn.sh`.
+
+- `regions` e `claims`: explosão, pistão e fogo só olham a região ou o Terreno do mundo onde
+  aconteceram (issue #89). Antes os eventos não diziam o mundo e a proteção valia nas mesmas
+  coordenadas em todos: a região do spawn do overworld (-36..36) barrava explosões no End perto
+  de 0,0 (o End Crystal não explodia, sem som nem dano) e um Terreno do overworld barrava TNT e
+  pistão no Nether. O mundo vem do Pumpkin com o patch 0066 (`server.get_world_by_name("minevates:event")`
+  no handler, por `event_dimension` do `common`); num Pumpkin sem ele, os plugins fazem como
+  antes (protegem em todos os mundos). No overworld nada muda. Teste: `tests/bots/explosao-mundo.sh`.
+
 - `spawners`: nosso (issue #47), **ainda não instalado no painel**. Spawners temporários:
   o jogador mata o mob um número de vezes (estatística `Killed` do jogo), paga em
   pilas em `/spawners` ou pela `/shop` e coloca um spawner que some sozinho em 15,
@@ -182,26 +297,26 @@ não tem cor de tag.
 
 Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 
-- `basics-0.10.1-minevates.wasm`
-  sha256 `746ff44c4721c6e1e8bae64527850983776e38f736dad2cfe53722cf024ca8a3`
+- `basics-0.10.1-minevates.wasm` — SHA-256 `07d659a3940e1ea468150217bd8dcb39b1d2cacbf6b80ef55aa6b0539ef66976`
 - `blocklog-0.10.1-minevates.wasm`
-  sha256 `8ea2f5296251850404e7d407a8dcfd249ed4ae31afffbfc2a881226a5f30ba24`
+  sha256 `c440d66b8ca3e48708858e8edf218554cd8628d84cd85ac2f10977293624b793`
 - `claims-0.10.1-minevates.wasm`
-  sha256 `c4385e74cf544b877cf01d5aaff5ff2d043c429c363415d3cf4c26157a89aa8c`
+  sha256 `0c36647d36e4d135cfcc76869614dead6a1d802656b7a5c3b063f2cbc84d4667`
 - `clans-0.10.1-minevates.wasm`
-  sha256 `2924f48818e359c5f86c492d2fe738caebe775915ba8e57a2a5d924731d0eebd`
+  sha256 `882a2745862c7af1d26d81f649355de65f9ecc7a58e54aae6a4a643738c14313`
 - `eventos-minevates.wasm`
-  sha256 `88ae669e006d37285b59898213a823d8b825c21e25aaac65ae34b2bbc276a2ad`
+  sha256 `274a3c44f91482c404982641e5309f7a1716c0364272c7688bf2ff38205fa960`
 - `graves-0.10.1-minevates.wasm`
   sha256 `1687af84ad9c8c395f298f950b8a5a43beec0f82b4555584754b36364d3f9e8d`
 - `login-0.10.1-minevates.wasm`
-  sha256 `b7f24373d9af45228ca431e8cf7890ce90913745a044272db6d213675e4370f7`
+  sha256 `3a5fb95d8f99250431c8cf912b2f0e026bf99156077dd93bcb80f8753ac01e4e`
 - `oldpvp-minevates.wasm`
   sha256 `35929bf63fe8cdecc83179a324c9d46aba07d8e0f8ec1a7d93c95aede0768f7a`
 - `perms-0.10.1-minevates.wasm`
   sha256 `11b6a021638c7c0897aca0dcbde9809c898f794d4ad8f36833e84495d8fce8ac`
+- `market-0.10.1-minevates.wasm` — SHA-256 `ae089ca25e1cae072cac2da790cd7f96f171b8a4423dde2699524436707bad87`
 - `regions-0.10.1-minevates.wasm`
-  sha256 `a931766a6f406e252b20399fc3c43d63ab09d4da7755fef5b76e212827d6ab3f`
+  sha256 `baeef8120f8d9aa969565dd49adbe075689a6105f0bdac52f261cc95ea41ab99`
 - `rewards-0.10.1-minevates.wasm`
   sha256 `6711ac04b65c51a459b159360f5c0f0a95d88fa424ee842b9316475efe7712cd`
 - `skins-0.10.1-minevates.wasm`
@@ -229,14 +344,14 @@ só é ignorado pelo Pumpkin se o nome não terminar em `.wasm`.
        git apply --3way /tmp/minevates.patch
        cd plugins
        rustup target add wasm32-wasip2
-       cargo test -p clans -p basics -p graves -p oldpvp
-       cargo build --release --target wasm32-wasip2 -p basics -p clans -p graves -p oldpvp
-       # resultado: plugins/target/wasm32-wasip2/release/{basics,clans,graves,oldpvp}.wasm
+       cargo test -p clans -p basics -p graves -p login -p oldpvp -p market
+       RUSTFLAGS="--remap-path-prefix=$HOME=/build" cargo build --release --target wasm32-wasip2 -p basics -p clans -p graves -p login -p oldpvp -p market
+       # resultado: plugins/target/wasm32-wasip2/release/{basics,clans,graves,login,oldpvp,market}.wasm
 
    Depois do commit, troque `758fd35` neste texto pelo hash do novo commit
    "vendor".
 
-3. Atualize sempre `basics` e `clans` juntos. O `oldpvp` só depende da API de
+3. Atualize sempre `basics` e `clans` juntos (sem o par, o `/cc` some ou fica com dois donos). O `oldpvp` só depende da API de
    plugins do Pumpkin: recompile se uma versão nova do Pumpkin não carregá-lo.
 4. Se voltar ao `basics` oficial, tire `{clan}` do `chat-format`, senão o
    texto `{clan}` aparece literalmente no chat. Se voltar ao `clans` oficial,

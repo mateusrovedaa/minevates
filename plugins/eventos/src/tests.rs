@@ -309,3 +309,84 @@ fn aviso_ligou_diz_quanto_ficou_fora_e_se_caiu() {
     assert!(!limpo.contains("Fora do ar") && !limpo.contains("Nao desligou"), "{limpo}");
     assert!(webhook_valido("https://discord.com/api/webhooks/1/x") && !webhook_valido("https://exemplo.com/x"));
 }
+
+mod natal_testes {
+    use crate::natal::*;
+
+    // 2026-12-21 00:00 UTC, em dias desde 1970
+    const DIA_21_12: i64 = 20_808;
+
+    #[test]
+    fn datas_e_temporada_que_vira_o_ano() {
+        assert_eq!(mes_dia(0), (1, 1));
+        assert_eq!(mes_dia(DIA_21_12), (12, 21));
+        assert_eq!(mes_dia(DIA_21_12 + 11), (1, 1));
+        let mut c = NatalCfg { ligado: true, ..NatalCfg::default() };
+        assert!(!c.na_temporada(DIA_21_12 + 1)); // 22/12
+        assert!(c.na_temporada(DIA_21_12 + 2)); // 23/12
+        assert!(c.na_temporada(DIA_21_12 + 11)); // 1/1
+        assert!(!c.na_temporada(DIA_21_12 + 12)); // 2/1
+        c.ligado = false;
+        assert!(!c.na_temporada(DIA_21_12 + 4));
+    }
+
+    #[test]
+    fn contagem_e_fogos_da_virada() {
+        let meia_noite_1_1 = ((DIA_21_12 + 11) * 86_400 + 3 * 3600) as u64; // 00:00 em Brasilia
+        assert_eq!(virada(meia_noite_1_1 - 10, -3.0), Some(Virada::Contagem(10)));
+        assert_eq!(virada(meia_noite_1_1 - 1, -3.0), Some(Virada::Contagem(1)));
+        assert!(matches!(virada(meia_noite_1_1, -3.0), Some(Virada::Fogos { ref chave, .. }) if chave.starts_with("ano")));
+        assert!(matches!(virada(meia_noite_1_1 + 59, -3.0), Some(Virada::Fogos { .. })));
+        assert_eq!(virada(meia_noite_1_1 + 60, -3.0), None);
+        assert_eq!(virada(meia_noite_1_1 - 11, -3.0), None);
+        let natal = meia_noite_1_1 - 7 * 86_400;
+        assert!(matches!(virada(natal, -3.0), Some(Virada::Fogos { ref chave, .. }) if chave.starts_with("natal")));
+        assert_eq!(virada(natal - 5, -3.0), None); // 24/12 sem contagem
+    }
+
+    #[test]
+    fn pinheiro_sem_bloco_repetido_e_com_estrela() {
+        let v = pinheiro([10, 64, -5]);
+        let mut pos: Vec<_> = v.iter().map(|(p, _)| *p).collect();
+        pos.sort();
+        let n = pos.len();
+        pos.dedup();
+        assert_eq!(n, pos.len());
+        assert!(v.contains(&([10, 72, -5], "minecraft:glowstone")));
+        assert!(v.iter().all(|(p, _)| p[1] >= 64 && p[1] <= 72));
+        assert!(v.iter().any(|(_, b)| b.contains("wool")));
+    }
+
+    #[test]
+    fn cada_presente_uma_vez_por_jogador() {
+        let mut e = NatalEstado::default();
+        assert!(e.abrir("Ana", [1, 2, 3]));
+        assert!(!e.abrir("Ana", [1, 2, 3]));
+        assert!(e.abrir("Bia", [1, 2, 3]));
+        assert!(e.abrir("Bia", [4, 5, 6]));
+        assert_eq!(e.placar(5), vec![("Bia".into(), 2), ("Ana".into(), 1)]);
+        assert_eq!(sem_estado(FOLHA), "minecraft:spruce_leaves");
+    }
+
+    #[test]
+    fn pisca_a_cada_dois_blocos_e_pares_da_mesma_cor() {
+        let v = pisca_posicoes(&[[-4, 73, -31, 4, 73, -31], [4, 73, -31, 4, 73, -27]]);
+        // 5 no primeiro trecho; o canto (4,-31) nao repete
+        assert_eq!(v, vec![[-4, 73, -31], [-2, 73, -31], [0, 73, -31], [2, 73, -31], [4, 73, -31], [4, 73, -29], [4, 73, -27]]);
+        assert_eq!(vela(0), "minecraft:red_candle[candles=4,lit=true]");
+        assert_eq!(vela(1), "minecraft:red_candle[candles=4,lit=false]");
+        assert_eq!(vela(2), "minecraft:lime_candle[candles=4,lit=true]");
+    }
+
+    #[test]
+    fn sete_ondas_so_nos_primeiros_minutos_de_1_de_janeiro() {
+        // 1/1/2027 00:00 em Brasilia (UTC-3) = 03:00 UTC
+        let virada = (DIA_21_12 + 11) as u64 * 86_400 + 3 * 3600;
+        assert_eq!(janela_ondas(virada, -3.0, 10), Some(format!("ondas-{}", DIA_21_12 + 11)));
+        assert!(janela_ondas(virada + 599, -3.0, 10).is_some());
+        assert!(janela_ondas(virada + 600, -3.0, 10).is_none());
+        assert!(janela_ondas(virada - 1, -3.0, 10).is_none());
+        // Natal nao tem ondas
+        assert!(janela_ondas(virada - 7 * 86_400, -3.0, 10).is_none());
+    }
+}

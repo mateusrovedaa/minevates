@@ -1,0 +1,1540 @@
+From 4f051ba6d470e8430a6a7bdad6db6d011da872c3 Mon Sep 17 00:00:00 2001
+From: Lucas Gustavo Weber <lucao8976@gmail.com>
+Date: Mon, 21 Dec 2026 08:48:00 -0300
+Subject: [PATCH] minevates: persist map data and claimed structures to disk
+
+Maps are saved to <world>/data/map_<id>.dat (gzip NBT with the vanilla
+fields, plus minevates_decorations so exploration and treasure markers
+survive restarts) and claimed structures for skip_existing_chunks to
+<world>/data/minevates_claimed_structures.dat.
+
+One thread of its own does the disk work, as the POI writer does: the
+autosave (once per world) and /save-all never share a .dat.tmp, and the
+tick only sends a message; the copy, the gzip and the write are off the
+tick. A failed write is marked again and retried by the next save. A map
+in a player's hand that is not in memory is read by the same thread.
+/save-all and shutdown wait for it, and /save-all reports a map that could
+not be written.
+
+A map is written as soon as it is created, so a server killed before the
+next autosave does not leave the item blank. The initial map_id advances
+past max_saved_map_id, and level.dat is written at startup with a reserve
+of ids ahead (a normal stop writes the exact next one), so after a crash
+no map id is reused, by this binary or by an older one.
+
+An explorer map is saved while it is still pending, with its search
+request inside (minevates_request). If the server stops before the search
+ends, the search is queued again, off the tick, the first time a player
+holds the map. A claimed structure keeps the id of its map and reaches the
+disk before the finished map, so that search may take its own target again
+and no other map is sent there.
+---
+ crates/pumpkin-core/src/entity/player.rs  |   12 +-
+ crates/pumpkin-core/src/item/items/map.rs |    2 +
+ crates/pumpkin-core/src/server/mod.rs     |   62 +-
+ crates/pumpkin-core/src/world/map.rs      | 1038 ++++++++++++++++++++-
+ crates/pumpkin-core/src/world/mod.rs      |    4 +
+ 5 files changed, 1068 insertions(+), 50 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+index 4cf841421..1ada879fd 100644
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -6902,12 +6902,22 @@ impl Player {
+                 && let Some(map_id_comp) = stack.get_data_component::<MapIdImpl>()
+             {
+                 let map_id = map_id_comp.id;
+-                if let Some(map_data_arc) = server.map_manager.get_map(map_id)
++                // MINEVATES PATCH: a map that is not in memory yet is read by the map disk thread
++                if let Some(map_data_arc) = server.map_manager.get_map_or_request(map_id)
+                     && let Ok(mut map_data) = map_data_arc.try_lock()
+                 {
+                     // MINEVATES PATCH: explorer maps resolve structure search and biome preview off-tick;
+                     // wait until the background job finishes before updating pixels or syncing to the client.
+                     if map_data.pending {
++                        // MINEVATES PATCH: the server stopped before the search ended: do it again
++                        if let Some(server) = self.world().server.upgrade() {
++                            crate::world::map::resume_explorer_map(
++                                &server,
++                                map_id,
++                                &map_data_arc,
++                                &mut map_data,
++                            );
++                        }
+                         continue;
+                     }
+                     if !map_data.locked {
+diff --git a/crates/pumpkin-core/src/item/items/map.rs b/crates/pumpkin-core/src/item/items/map.rs
+index b953e941a..090056538 100644
+--- a/crates/pumpkin-core/src/item/items/map.rs
++++ b/crates/pumpkin-core/src/item/items/map.rs
+@@ -58,6 +58,8 @@ impl ItemBehaviour for MapItem {
+             pos.z.floor() as i32,
+             0, // Default scale
+         );
++        // MINEVATES PATCH: on disk before the autosave, or a killed server leaves the item blank
++        server.map_manager.save_new_map(map_id);
+ 
+         let mut filled_map = ItemStack::new(1, &Item::FILLED_MAP);
+         filled_map.patch.push((
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+index fd99a3d58..54c7b1851 100644
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -80,6 +80,9 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
+ 
+ use crate::data::advancement_data::AdvancementManager;
+ 
++/// MINEVATES PATCH: map ids kept ahead in `level.dat` while the server runs, for a kill
++const MAP_ID_RESERVE: i32 = 1000;
++
+ /// Represents a Minecraft server instance.
+ #[repr(C)]
+ pub struct Server {
+@@ -346,6 +349,25 @@ impl Server {
+                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
+         );
+ 
++        // MINEVATES PATCH: maps are kept in `<world>/data`; the next id starts after the highest map file,
++        // as `level.dat` may be older than the files when the server was killed
++        let map_manager = MapManager::with_data_dir(world_path.join("data"));
++        let initial_map_id = level_info
++            .load()
++            .map_id
++            .max(map_manager.max_saved_map_id().map_or(0, |id| id.saturating_add(1)));
++        // MINEVATES PATCH: `level.dat` goes to disk now with the ids of this session reserved. After
++        // a kill, neither this binary nor an older one, which does not know the map files, gives
++        // the id of an existing item to another map; a normal stop writes the exact next id
++        level_info.rcu(|info| {
++            let mut info = (**info).clone();
++            info.map_id = initial_map_id.saturating_add(MAP_ID_RESERVE);
++            info
++        });
++        if let Err(err) = AnvilLevelInfo.write_world_info(&level_info.load(), &world_path) {
++            error!("Failed to reserve map ids in {LEVEL_DAT_FILE_NAME}: {err}");
++        }
++
+         let server = Self {
+             basic_config,
+             advanced_config,
+@@ -360,7 +382,8 @@ impl Server {
+             game_test_state: server_test_manager::GameTestServerState::default(),
+             game_test_driver: server_test_manager::GameTestDriver::default(),
+             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
+-            map_id: level_info.load().map_id.into(),
++            // MINEVATES PATCH: not below the ids already on disk
++            map_id: initial_map_id.into(),
+             worlds: ArcSwap::from_pointee(vec![]),
+             dimensions,
+             command_dispatcher,
+@@ -371,7 +394,8 @@ impl Server {
+             listing,
+             branding: CachedBranding::new(),
+             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
+-            map_manager: MapManager::new(),
++            // MINEVATES PATCH: created above, with the data folder
++            map_manager,
+             defaultgamemode,
+             player_data_storage,
+             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
+@@ -730,6 +754,10 @@ impl Server {
+             return Err(format!("Failed to save world info: {err}"));
+         }
+ 
++        // MINEVATES PATCH: `/save-all` waits for the maps too. If one fails, the players and worlds
++        // are saved all the same and the error is returned at the end
++        let maps_saved = self.map_manager.save_dirty();
++
+         if let Err(err) = self.player_data_storage.save_all_players(self) {
+             error!("Failed to save player data: {err}");
+             return Err(format!("Failed to save player data: {err}"));
+@@ -748,6 +776,12 @@ impl Server {
+             world.save().await;
+         }
+ 
++        // MINEVATES PATCH: not "saved" when a map is not on disk
++        if let Err(err) = maps_saved {
++            error!("Failed to save maps: {err}");
++            return Err(format!("Failed to save maps: {err}"));
++        }
++
+         self.management_hub.broadcast_server_saved();
+ 
+         Ok(())
+@@ -1113,6 +1147,16 @@ impl Server {
+         }
+         self.sync_day_time();
+         self.map_manager.shutdown_explorer_maps();
++        // MINEVATES PATCH: after the last searches, and before the process ends
++        if let Err(err) = self.map_manager.save_dirty() {
++            error!("Failed to save maps at shutdown, their last changes are lost: {err}");
++        }
++        // MINEVATES PATCH: a normal stop gives back the ids that were reserved and not used
++        self.level_info.rcu(|info| {
++            let mut info = (**info).clone();
++            info.map_id = self.map_id.load(Ordering::SeqCst);
++            info
++        });
+         let level_data = self.level_info.load();
+         // then lets save the world info
+ 
+@@ -1422,11 +1466,15 @@ impl Server {
+     /// Generates a new map id.
+     pub fn next_map_id(&self) -> i32 {
+         let id = self.map_id.fetch_add(1, Ordering::SeqCst);
+-        self.level_info.rcu(|level_info| {
+-            let mut new_level_info = (**level_info).clone();
+-            new_level_info.map_id = self.map_id.load(Ordering::SeqCst);
+-            new_level_info
+-        });
++        // MINEVATES PATCH: `level_info` holds the reserve made at startup; it only changes when the
++        // ids run out, and the next save of `level.dat` writes the new one
++        if id >= self.level_info.load().map_id {
++            self.level_info.rcu(|level_info| {
++                let mut new_level_info = (**level_info).clone();
++                new_level_info.map_id = id.saturating_add(MAP_ID_RESERVE);
++                new_level_info
++            });
++        }
+         id
+     }
+ 
+diff --git a/crates/pumpkin-core/src/world/map.rs b/crates/pumpkin-core/src/world/map.rs
+index b67f9e265..1f7ff3d79 100644
+--- a/crates/pumpkin-core/src/world/map.rs
++++ b/crates/pumpkin-core/src/world/map.rs
+@@ -7,6 +7,10 @@ use pumpkin_data::map_color::MapColor;
+ use pumpkin_data::map_decoration::MapDecorationType;
+ use pumpkin_data::structures::{StructureKeys, StructurePlacementType, StructureSet};
+ use pumpkin_data::tag::{self, RegistryKey, Taggable};
++// MINEVATES PATCH: map files are gzip NBT
++use pumpkin_nbt::compound::NbtCompound;
++use pumpkin_nbt::nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag_to_bytes};
++use pumpkin_nbt::tag::NbtTag;
+ use pumpkin_util::math::{position::BlockPos, sin, vector2::Vector2};
+ use pumpkin_world::biome::BiomeSupplier;
+ use pumpkin_world::generation::biome_coords;
+@@ -19,11 +23,14 @@ use rustc_hash::FxHashMap;
+ use std::borrow::Cow;
+ use std::cmp::Ordering;
+ use std::collections::VecDeque;
+-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+-use std::sync::{Arc, Mutex};
++// MINEVATES PATCH: `fs`, `path`, `AtomicBool`, `mpsc` and `error` are for the map files
++use std::fs::{self, File};
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
++use std::sync::{Arc, Mutex, mpsc};
+ use std::sync::Condvar;
+ use std::time::{Duration, Instant};
+-use tracing::warn;
++use tracing::{error, warn};
+ 
+ pub const MAP_SIZE: i32 = 128;
+ pub const HALF_MAP_SIZE: i32 = 64;
+@@ -37,6 +44,10 @@ pub const DEFAULT_EXPLORER_MAP_TIMEOUT: Duration =
+ const MAX_PENDING_EXPLORER_MAPS: usize = 64;
+ const EXPLORER_MAP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+ 
++// MINEVATES PATCH: vanilla 26.3 DataVersion for saved `data/map_<id>.dat` files.
++const MAP_DATA_VERSION: i32 = 5023;
++const CLAIMED_STRUCTURES_FILE: &str = "minevates_claimed_structures.dat";
++
+ // Vanilla `MapColor.Brightness` packed ids.
+ const BRIGHTNESS_LOW: u8 = 0;
+ const BRIGHTNESS_NORMAL: u8 = 1;
+@@ -44,7 +55,7 @@ const BRIGHTNESS_HIGH: u8 = 2;
+ const BRIGHTNESS_LOWEST: u8 = 3;
+ 
+ /// MINEVATES PATCH: structure start already targeted by an explorer map with
+-/// `skip_existing_chunks: true` (kept in memory for the current session).
++/// `skip_existing_chunks: true`. MINEVATES PATCH: persisted in `<world>/data/minevates_claimed_structures.dat`.
+ #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+ struct ClaimedStructure {
+     dimension: String,
+@@ -53,6 +64,187 @@ struct ClaimedStructure {
+     chunk_z: i32,
+ }
+ 
++/// MINEVATES PATCH: work for the map disk thread, done in the order it was sent.
++enum MapWork {
++    /// Every changed map and the claimed structures. `/save-all` and the shutdown wait for the
++    /// answer, the number of files that could not be written; the autosave does not.
++    SaveChanged(Option<mpsc::SyncSender<usize>>),
++    /// A map that was just created, written without waiting for the autosave.
++    SaveMap(i32),
++    /// A map a player is holding that is not in memory yet.
++    Load(i32),
++}
++
++/// MINEVATES PATCH: what the tick and the map disk thread share. After startup only that thread
++/// writes the files, so two saves never use the same `.dat.tmp` and an older copy never lands
++/// after a newer one (the autosave runs once per world, and `/save-all` may come in the middle).
++struct MapStore {
++    data_dir: Option<PathBuf>,
++    maps: Arc<DashMap<i32, Arc<Mutex<MapData>>>>,
++    /// Ids without a file, so the disk is not asked again every tick.
++    missing: DashSet<i32>,
++    /// Ids already sent to the disk thread to be loaded.
++    loading: DashSet<i32>,
++    /// With the map each one was given to: a search done again after a restart may take its own.
++    claimed_structures: DashMap<ClaimedStructure, i32>,
++    claimed_dirty: AtomicBool,
++}
++
++impl MapStore {
++    fn new(data_dir: Option<PathBuf>) -> Self {
++        Self {
++            claimed_structures: data_dir
++                .as_deref()
++                .map_or_else(DashMap::new, load_claimed_structures),
++            data_dir,
++            maps: Arc::new(DashMap::new()),
++            missing: DashSet::new(),
++            loading: DashSet::new(),
++            claimed_dirty: AtomicBool::new(false),
++        }
++    }
++
++    fn run(&self, work: MapWork) {
++        match work {
++            MapWork::SaveChanged(done) => {
++                // The shards are released before any map is locked or written
++                let maps: Vec<_> = self
++                    .maps
++                    .iter()
++                    .map(|entry| (*entry.key(), entry.value().clone()))
++                    .collect();
++                let mut failed = 0;
++                for (id, map) in maps {
++                    failed += usize::from(!self.save_map(id, &map));
++                }
++                // Also tries again a claim that failed along with one of the maps above
++                failed += usize::from(!self.save_claimed_structures());
++                if let Some(done) = done {
++                    let _ = done.send(failed);
++                }
++            }
++            MapWork::SaveMap(id) => {
++                let map = self.maps.get(&id).map(|entry| entry.value().clone());
++                if let Some(map) = map {
++                    self.save_map(id, &map);
++                }
++                self.save_claimed_structures();
++            }
++            MapWork::Load(id) => {
++                let _ = self.load(id);
++                self.loading.remove(&id);
++            }
++        }
++    }
++
++    /// `false` when the file could not be written.
++    fn save_map(&self, id: i32, map: &Mutex<MapData>) -> bool {
++        let Some(dir) = &self.data_dir else {
++            return true;
++        };
++        let nbt = {
++            let mut data = map
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            // A pending map is only worth a file when it can be searched again after a restart
++            if (data.pending && data.explorer_request.is_none()) || !data.storage_dirty {
++                return true;
++            }
++            // Cleared with the copy, so a change made during the write marks it again
++            data.storage_dirty = false;
++            data.to_nbt()
++        };
++        // The claim of a target is made before the map shows it, so with the copy above taken, it
++        // reaches the disk first: no other map is sent to the same structure after a kill
++        self.save_claimed_structures();
++        let path = dir.join(format!("map_{id}.dat"));
++        if let Err(err) = write_gzip_nbt_atomically(&path, nbt) {
++            error!("Failed to save map data {}: {err}", path.display());
++            // The next save tries again
++            map.lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .storage_dirty = true;
++            return false;
++        }
++        true
++    }
++
++    /// `false` when the file could not be written.
++    fn save_claimed_structures(&self) -> bool {
++        let Some(dir) = &self.data_dir else {
++            return true;
++        };
++        if !self.claimed_dirty.swap(false, AtomicOrdering::AcqRel) {
++            return true;
++        }
++        let path = dir.join(CLAIMED_STRUCTURES_FILE);
++        let nbt = serialize_claimed_structures(&self.claimed_structures);
++        if let Err(err) = write_gzip_nbt_atomically(&path, nbt) {
++            error!(
++                "Failed to save claimed structures {}: {err}",
++                path.display()
++            );
++            self.claimed_dirty.store(true, AtomicOrdering::Release);
++            return false;
++        }
++        true
++    }
++
++    fn load(&self, id: i32) -> Option<Arc<Mutex<MapData>>> {
++        let dir = self.data_dir.as_ref()?;
++        if let Some(data) = load_map_file(dir, id) {
++            let map = self
++                .maps
++                .entry(id)
++                .or_insert_with(|| Arc::new(Mutex::new(data)))
++                .value()
++                .clone();
++            Some(map)
++        } else {
++            self.missing.insert(id);
++            None
++        }
++    }
++}
++
++/// MINEVATES PATCH: what an explorer map is still looking for. Saved with the map while it is
++/// `pending`, so a server that stops before the search ends does it again after the restart.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ExplorerMapRequest {
++    origin: BlockPos,
++    destination: String,
++    decoration: &'static MapDecorationType,
++    zoom: i8,
++    search_radius: i32,
++    skip_existing_chunks: bool,
++}
++
++impl ExplorerMapRequest {
++    fn to_nbt(&self) -> NbtCompound {
++        let mut nbt = NbtCompound::new();
++        nbt.put_int("x", self.origin.0.x);
++        nbt.put_int("y", self.origin.0.y);
++        nbt.put_int("z", self.origin.0.z);
++        nbt.put_string("destination", self.destination.clone());
++        nbt.put_string("decoration", self.decoration.name.to_owned());
++        nbt.put_byte("zoom", self.zoom);
++        nbt.put_int("search_radius", self.search_radius);
++        nbt.put_bool("skip_existing_chunks", self.skip_existing_chunks);
++        nbt
++    }
++
++    fn from_nbt(nbt: &NbtCompound) -> Option<Self> {
++        Some(Self {
++            origin: BlockPos::new(nbt.get_int("x")?, nbt.get_int("y")?, nbt.get_int("z")?),
++            destination: nbt.get_string("destination")?.to_owned(),
++            decoration: MapDecorationType::from_name(nbt.get_string("decoration")?)?,
++            zoom: nbt.get_byte("zoom")?.clamp(0, MAX_SCALE),
++            search_radius: nbt.get_int("search_radius")?,
++            skip_existing_chunks: nbt.get_bool("skip_existing_chunks")?,
++        })
++    }
++}
++
+ type ExplorerMapTask = Box<dyn FnOnce() + Send + 'static>;
+ 
+ struct ExplorerQueueState {
+@@ -198,8 +390,11 @@ impl ExplorerMapQueue {
+ }
+ 
+ pub struct MapManager {
+-    pub maps: DashMap<i32, Arc<Mutex<MapData>>>,
+-    claimed_structures: DashSet<ClaimedStructure>,
++    // MINEVATES PATCH: shared with the map disk thread through `store`
++    pub maps: Arc<DashMap<i32, Arc<Mutex<MapData>>>>,
++    store: Arc<MapStore>,
++    /// Channel to the map disk thread; `None` keeps the maps in memory only.
++    disk: Option<mpsc::Sender<MapWork>>,
+     explorer_queue: Arc<ExplorerMapQueue>,
+     explorer_map_timeout_ms: AtomicU64,
+ }
+@@ -213,17 +408,84 @@ impl Default for MapManager {
+ impl MapManager {
+     #[must_use]
+     pub fn new() -> Self {
++        Self::with_store(MapStore::new(None), None)
++    }
++
++    /// MINEVATES PATCH: creates a map manager backed by `<world>/data` for persistent
++    /// `map_<id>.dat` files and `minevates_claimed_structures.dat`, with a thread of its own
++    /// for the disk: when the host's disk stalls, the tick does not stop with it (#95).
++    #[must_use]
++    pub fn with_data_dir(data_dir: PathBuf) -> Self {
++        let (send, recv) = mpsc::channel();
++        let manager = Self::with_store(MapStore::new(Some(data_dir)), Some(send));
++        let store = Arc::clone(&manager.store);
++        // Ends when the manager, and the sender with it, is dropped
++        std::thread::Builder::new()
++            .name("mapa-disco".into())
++            .spawn(move || {
++                for work in recv {
++                    store.run(work);
++                }
++            })
++            .expect("spawn the map disk thread");
++        manager
++    }
++
++    fn with_store(store: MapStore, disk: Option<mpsc::Sender<MapWork>>) -> Self {
+         Self {
+-            maps: DashMap::new(),
+-            claimed_structures: DashSet::new(),
++            maps: Arc::clone(&store.maps),
++            store: Arc::new(store),
++            disk,
+             explorer_queue: Arc::new(ExplorerMapQueue::new()),
+             explorer_map_timeout_ms: AtomicU64::new(DEFAULT_EXPLORER_MAP_TIMEOUT_MS),
+         }
+     }
+ 
++    /// MINEVATES PATCH: returns the highest `id` found in `<data_dir>/map_<id>.dat` so a
++    /// crash before `level.dat` is flushed cannot reuse an existing map ID.
++    #[must_use]
++    pub fn max_saved_map_id(&self) -> Option<i32> {
++        let dir = self.store.data_dir.as_ref()?;
++        let entries = fs::read_dir(dir).ok()?;
++        entries
++            .filter_map(Result::ok)
++            .filter_map(|entry| {
++                let name = entry.file_name();
++                let name = name.to_str()?;
++                let num = name.strip_prefix("map_")?.strip_suffix(".dat")?;
++                let id = num.parse::<i32>().ok()?;
++                (id >= 0).then_some(id)
++            })
++            .max()
++    }
++
++    /// MINEVATES PATCH: returns the map, reading its file right here when it is not in memory yet. Only for the
++    /// rare player actions that need the answer now (cartography table, crafting); code that
++    /// runs every tick uses `get_map_or_request`.
+     #[must_use]
+     pub fn get_map(&self, id: i32) -> Option<Arc<Mutex<MapData>>> {
+-        self.maps.get(&id).map(|m| m.clone())
++        if let Some(m) = self.maps.get(&id) {
++            return Some(m.clone());
++        }
++        if self.store.missing.contains(&id) {
++            return None;
++        }
++        self.store.load(id)
++    }
++
++    /// MINEVATES PATCH: returns the map if it is in memory; otherwise asks the disk thread for
++    /// it and returns `None`, so the tick never waits for the disk. The caller asks again on
++    /// the next tick.
++    #[must_use]
++    pub fn get_map_or_request(&self, id: i32) -> Option<Arc<Mutex<MapData>>> {
++        if let Some(m) = self.maps.get(&id) {
++            return Some(m.clone());
++        }
++        if self.disk.is_some() && !self.store.missing.contains(&id) && self.store.loading.insert(id)
++        {
++            self.send_to_disk(MapWork::Load(id));
++        }
++        None
+     }
+ 
+     #[must_use]
+@@ -235,6 +497,8 @@ impl MapManager {
+         z: i32,
+         scale: i8,
+     ) -> Arc<Mutex<MapData>> {
++        // MINEVATES PATCH: the id has a map now
++        self.store.missing.remove(&id);
+         let map = Arc::new(Mutex::new(MapData::new(dimension, x, z, scale)));
+         self.maps.insert(id, map.clone());
+         map
+@@ -250,6 +514,8 @@ impl MapManager {
+         scale: i8,
+         unlimited_tracking: bool,
+     ) -> Arc<Mutex<MapData>> {
++        // MINEVATES PATCH: the id has a map now
++        self.store.missing.remove(&id);
+         let map = Arc::new(Mutex::new(MapData::create_fresh(
+             dimension,
+             origin_x,
+@@ -272,6 +538,8 @@ impl MapManager {
+         origin_z: i32,
+         scale: i8,
+     ) -> Arc<Mutex<MapData>> {
++        // MINEVATES PATCH: the id has a map now
++        self.store.missing.remove(&id);
+         let map = Arc::new(Mutex::new(MapData::create_pending(
+             dimension, origin_x, origin_z, scale,
+         )));
+@@ -312,6 +580,7 @@ impl MapManager {
+         self.explorer_queue.shutdown(EXPLORER_MAP_SHUTDOWN_TIMEOUT);
+     }
+ 
++    /// MINEVATES PATCH: whether the structure was given to a map other than `for_map`.
+     #[must_use]
+     pub fn is_structure_claimed(
+         &self,
+@@ -319,13 +588,19 @@ impl MapManager {
+         key: StructureKeys,
+         chunk_x: i32,
+         chunk_z: i32,
++        for_map: Option<i32>,
+     ) -> bool {
+-        self.claimed_structures.contains(&ClaimedStructure {
+-            dimension: dimension.to_owned(),
+-            structure: key.to_name().to_owned(),
+-            chunk_x,
+-            chunk_z,
+-        })
++        // MINEVATES PATCH: a server stopped between the claim and the finished map searches again,
++        // and its own claim must not send that map to another structure
++        self.store
++            .claimed_structures
++            .get(&ClaimedStructure {
++                dimension: dimension.to_owned(),
++                structure: key.to_name().to_owned(),
++                chunk_x,
++                chunk_z,
++            })
++            .is_some_and(|owner| Some(*owner) != for_map)
+     }
+ 
+     pub fn claim_structure(
+@@ -334,13 +609,56 @@ impl MapManager {
+         key: StructureKeys,
+         chunk_x: i32,
+         chunk_z: i32,
++        map_id: i32,
+     ) {
+-        self.claimed_structures.insert(ClaimedStructure {
++        // MINEVATES PATCH: a new claim is saved with the maps
++        let claim = ClaimedStructure {
+             dimension: dimension.to_owned(),
+             structure: key.to_name().to_owned(),
+             chunk_x,
+             chunk_z,
+-        });
++        };
++        if self.store.claimed_structures.insert(claim, map_id) != Some(map_id) {
++            self.store.claimed_dirty.store(true, AtomicOrdering::Release);
++        }
++    }
++
++    fn send_to_disk(&self, work: MapWork) {
++        if let Some(disk) = &self.disk
++            && disk.send(work).is_err()
++        {
++            error!("The map disk thread stopped, maps are not being saved");
++        }
++    }
++
++    /// MINEVATES PATCH: saves all changed maps and claimed structures and waits until they are
++    /// on disk, with any autosave still on its way (`/save-all` and shutdown).
++    ///
++    /// # Errors
++    /// When a file could not be written; it stays marked for the next save.
++    pub fn save_dirty(&self) -> Result<(), String> {
++        if self.disk.is_none() {
++            return Ok(());
++        }
++        let (done, wait) = mpsc::sync_channel(1);
++        self.send_to_disk(MapWork::SaveChanged(Some(done)));
++        match wait.recv() {
++            Ok(0) => Ok(()),
++            Ok(failed) => Err(format!("{failed} map file(s) could not be written")),
++            Err(_) => Err("the map disk thread stopped".to_owned()),
++        }
++    }
++
++    /// MINEVATES PATCH: asks the disk thread to save what changed, without waiting. The tick
++    /// only sends a message: the copy, the gzip and the write all happen on that thread.
++    pub fn save_dirty_async(&self) {
++        self.send_to_disk(MapWork::SaveChanged(None));
++    }
++
++    /// MINEVATES PATCH: asks the disk thread to save a map that was just created, so a server
++    /// killed before the next autosave does not leave its item blank.
++    pub fn save_new_map(&self, id: i32) {
++        self.send_to_disk(MapWork::SaveMap(id));
+     }
+ }
+ 
+@@ -355,8 +673,14 @@ pub struct MapData {
+     pub decorations: Vec<MapDecoration>,
+     pub dirty: bool,
+     /// MINEVATES PATCH: true while off-tick explorer map resolution is still running;
+-    /// prevents ticking, syncing, or cloning incomplete placeholder data on a cartography table.
++    /// prevents ticking, syncing, saving, or cloning incomplete placeholder data.
+     pub pending: bool,
++    /// MINEVATES PATCH: tracks unsaved changes for disk persistence (`data/map_<id>.dat`).
++    pub storage_dirty: bool,
++    /// MINEVATES PATCH: the search that fills this map, kept until it ends.
++    explorer_request: Option<ExplorerMapRequest>,
++    /// MINEVATES PATCH: the map came from disk still pending: the search has to be queued again.
++    resume_search: bool,
+     /// MINEVATES PATCH: incremented whenever pixel colors change so each player receives the full
+     /// patch on first view, after reconnect, or after any pixel update (vanilla `MapItemSavedData.HoldingPlayer`).
+     pub color_version: u64,
+@@ -376,10 +700,149 @@ impl MapData {
+             decorations: Vec::new(),
+             dirty: true,
+             pending: false,
++            // MINEVATES PATCH: a new map is not on disk yet
++            storage_dirty: true,
++            explorer_request: None,
++            resume_search: false,
+             color_version: 1,
+         }
+     }
+ 
++    /// MINEVATES PATCH: keeps the search with the pending map, to be saved with it.
++    fn set_explorer_request(&mut self, request: ExplorerMapRequest) {
++        self.explorer_request = Some(request);
++        self.storage_dirty = true;
++    }
++
++    /// MINEVATES PATCH: serializes this map in vanilla `data/map_<id>.dat` NBT format, plus
++    /// `minevates_decorations` so exploration/treasure markers survive server restarts.
++    #[must_use]
++    pub fn to_nbt(&self) -> NbtCompound {
++        let mut data = NbtCompound::new();
++        data.put_byte("scale", self.scale);
++        data.put_string("dimension", self.dimension.minecraft_name.to_owned());
++        data.put_bool("trackingPosition", true);
++        data.put_bool("unlimitedTracking", self.unlimited_tracking);
++        data.put_bool("locked", self.locked);
++        data.put_int("xCenter", self.center_x);
++        data.put_int("zCenter", self.center_z);
++        let color_bytes: Box<[i8]> = self.colors.iter().map(|&b| b as i8).collect();
++        data.put("colors", NbtTag::ByteArray(color_bytes));
++        data.put_list("banners", Vec::new());
++        data.put_list("frames", Vec::new());
++
++        if !self.decorations.is_empty() {
++            let decorations = self
++                .decorations
++                .iter()
++                .map(|decoration| {
++                    let mut entry = NbtCompound::new();
++                    if let Some(kind) =
++                        u32::try_from(decoration.icon_type).ok().and_then(MapDecorationType::from_id)
++                    {
++                        entry.put_string("type", kind.name.to_owned());
++                    }
++                    entry.put_int("icon_type", decoration.icon_type);
++                    entry.put_byte("x", decoration.x);
++                    entry.put_byte("z", decoration.z);
++                    entry.put_byte("direction", decoration.direction);
++                    if let Some(name) = &decoration.display_name {
++                        entry.put_string("display_name", name.clone());
++                    }
++                    NbtTag::Compound(entry)
++                })
++                .collect();
++            data.put_list("minevates_decorations", decorations);
++        }
++
++        if self.pending
++            && let Some(request) = &self.explorer_request
++        {
++            data.put_compound("minevates_request", request.to_nbt());
++        }
++
++        let mut root = NbtCompound::new();
++        root.put_int("DataVersion", MAP_DATA_VERSION);
++        root.put_compound("data", data);
++        root
++    }
++
++    /// MINEVATES PATCH: loads a map from vanilla `data/map_<id>.dat` NBT format.
++    #[must_use]
++    pub fn from_nbt(root: &NbtCompound) -> Option<Self> {
++        let data = root.get_compound("data").unwrap_or(root);
++        let center_x = data.get_int("xCenter")?;
++        let center_z = data.get_int("zCenter")?;
++        let scale = data.get_byte("scale").unwrap_or(0).clamp(0, MAX_SCALE);
++        let locked = data.get_bool("locked").unwrap_or(false);
++        let unlimited_tracking = data.get_bool("unlimitedTracking").unwrap_or(false);
++        let dimension = data
++            .get_string("dimension")
++            .and_then(Dimension::from_name)
++            .cloned()
++            .unwrap_or(Dimension::OVERWORLD);
++
++        let mut colors = Box::new([0u8; (MAP_SIZE * MAP_SIZE) as usize]);
++        if let Some(bytes) = data.get_byte_array("colors")
++            && bytes.len() == colors.len()
++        {
++            for (dst, &src) in colors.iter_mut().zip(bytes.iter()) {
++                *dst = src as u8;
++            }
++        }
++
++        let mut decorations = Vec::new();
++        if let Some(list) = data.get_list("minevates_decorations") {
++            for tag in list {
++                let Some(entry) = tag.extract_compound() else {
++                    continue;
++                };
++                let icon_type = entry
++                    .get_string("type")
++                    .and_then(MapDecorationType::from_name)
++                    .map(|kind| kind.id as i32)
++                    .or_else(|| entry.get_int("icon_type"));
++                let (Some(icon_type), Some(x), Some(z), Some(direction)) = (
++                    icon_type,
++                    entry.get_byte("x"),
++                    entry.get_byte("z"),
++                    entry.get_byte("direction"),
++                ) else {
++                    continue;
++                };
++                decorations.push(MapDecoration {
++                    icon_type,
++                    x,
++                    z,
++                    direction,
++                    display_name: entry.get_string("display_name").map(str::to_owned),
++                });
++            }
++        }
++
++        let explorer_request = data
++            .get_compound("minevates_request")
++            .and_then(ExplorerMapRequest::from_nbt);
++        let pending = explorer_request.is_some();
++
++        Some(Self {
++            scale,
++            locked,
++            unlimited_tracking,
++            dimension,
++            center_x,
++            center_z,
++            colors,
++            decorations,
++            dirty: false,
++            pending,
++            storage_dirty: false,
++            explorer_request,
++            resume_search: pending,
++            color_version: u64::from(!pending),
++        })
++    }
++
+     /// MINEVATES PATCH: creates a placeholder explorer map while structure search and biome
+     /// preview run off the tick thread.
+     #[must_use]
+@@ -392,6 +855,8 @@ impl MapData {
+         let mut data = Self::create_fresh(dimension, origin_x, origin_z, scale, true);
+         data.pending = true;
+         data.dirty = false;
++        // MINEVATES PATCH: nothing to save until it has a request or a result
++        data.storage_dirty = false;
+         data.color_version = 0;
+         data
+     }
+@@ -426,6 +891,8 @@ impl MapData {
+                 self.colors[idx] = color;
+                 self.color_version = self.color_version.wrapping_add(1);
+                 self.dirty = true;
++                // MINEVATES PATCH: saved by the next autosave
++                self.storage_dirty = true;
+             }
+         }
+     }
+@@ -454,6 +921,8 @@ impl MapData {
+             display_name,
+         });
+         self.dirty = true;
++        // MINEVATES PATCH: saved by the next autosave
++        self.storage_dirty = true;
+     }
+ 
+     /// MINEVATES PATCH: renders coastline and water outlines from the world generator's
+@@ -761,6 +1230,113 @@ pub(crate) fn horizontal_distance_exact(origin: &BlockPos, target: &BlockPos) ->
+     dx.hypot(dz)
+ }
+ 
++/// MINEVATES PATCH: writes through a temporary file and a rename, so a server killed in the
++/// middle leaves the old file whole. The bytes are built first: a full disk is an error of
++/// `fs::write`, while a dropped `BufWriter` would hide it and rename a cut file into place.
++fn write_gzip_nbt_atomically(path: &Path, root: NbtCompound) -> std::io::Result<()> {
++    let bytes = write_gzip_compound_tag_to_bytes(root)
++        .map_err(|err| std::io::Error::other(err.to_string()))?;
++    if let Some(parent) = path.parent() {
++        fs::create_dir_all(parent)?;
++    }
++    let tmp = path.with_extension("dat.tmp");
++    fs::write(&tmp, bytes)?;
++    fs::rename(&tmp, path)
++}
++
++fn load_map_file(dir: &Path, id: i32) -> Option<MapData> {
++    let path = dir.join(format!("map_{id}.dat"));
++    let file = match File::open(&path) {
++        Ok(file) => file,
++        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
++        Err(err) => {
++            warn!("Failed to open map data {}: {err}", path.display());
++            return None;
++        }
++    };
++    let root = match read_gzip_compound_tag(file) {
++        Ok(root) => root,
++        Err(err) => {
++            warn!("Failed to decode map data {}: {err}", path.display());
++            return None;
++        }
++    };
++    let map = MapData::from_nbt(&root);
++    if map.is_none() {
++        warn!("Invalid map data structure in {}", path.display());
++    }
++    map
++}
++
++fn serialize_claimed_structures(claimed: &DashMap<ClaimedStructure, i32>) -> NbtCompound {
++    let entries = claimed
++        .iter()
++        .map(|entry| {
++            let mut item = NbtCompound::new();
++            let claim = entry.key();
++            item.put_string("dimension", claim.dimension.clone());
++            item.put_string("structure", claim.structure.clone());
++            item.put_int("chunk_x", claim.chunk_x);
++            item.put_int("chunk_z", claim.chunk_z);
++            item.put_int("map_id", *entry.value());
++            NbtTag::Compound(item)
++        })
++        .collect();
++    let mut data = NbtCompound::new();
++    data.put_list("claimed", entries);
++    let mut root = NbtCompound::new();
++    root.put_int("DataVersion", MAP_DATA_VERSION);
++    root.put_compound("data", data);
++    root
++}
++
++fn load_claimed_structures(dir: &Path) -> DashMap<ClaimedStructure, i32> {
++    let result = DashMap::new();
++    let path = dir.join(CLAIMED_STRUCTURES_FILE);
++    let file = match File::open(&path) {
++        Ok(file) => file,
++        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return result,
++        Err(err) => {
++            warn!("Failed to open claimed structures {}: {err}", path.display());
++            return result;
++        }
++    };
++    let root = match read_gzip_compound_tag(file) {
++        Ok(root) => root,
++        Err(err) => {
++            warn!(
++                "Failed to decode claimed structures {}: {err}",
++                path.display()
++            );
++            return result;
++        }
++    };
++    let data = root.get_compound("data").unwrap_or(&root);
++    if let Some(list) = data.get_list("claimed") {
++        for tag in list {
++            let Some(item) = tag.extract_compound() else {
++                continue;
++            };
++            if let (Some(dimension), Some(structure), Some(chunk_x), Some(chunk_z)) = (
++                item.get_string("dimension"),
++                item.get_string("structure"),
++                item.get_int("chunk_x"),
++                item.get_int("chunk_z"),
++            ) {
++                let claim = ClaimedStructure {
++                    dimension: dimension.to_owned(),
++                    structure: structure.to_owned(),
++                    chunk_x,
++                    chunk_z,
++                };
++                // No map has the id -1
++                result.insert(claim, item.get_int("map_id").unwrap_or(-1));
++            }
++        }
++    }
++    result
++}
++
+ /// Locates the closest structure among `wanted` within `search_radius` regions of `origin`,
+ /// mirroring vanilla's `ChunkGenerator.findNearestMapStructure`.
+ #[must_use]
+@@ -778,6 +1354,8 @@ pub fn find_nearest_map_structure(
+         search_radius,
+         skip_existing_chunks,
+         None,
++        // MINEVATES PATCH: not searching for a map
++        None,
+     )
+ }
+ 
+@@ -791,6 +1369,8 @@ pub fn find_nearest_map_structure_with_deadline(
+     search_radius: i32,
+     skip_existing_chunks: bool,
+     deadline: Option<Instant>,
++    // MINEVATES PATCH: the map the search is for, which may take the structure it claimed before
++    for_map: Option<i32>,
+ ) -> MapStructureSearch {
+     let seed = world.level.seed.0;
+     let world_gen = world.level.world_gen.load_full();
+@@ -848,6 +1428,8 @@ pub fn find_nearest_map_structure_with_deadline(
+                                         keys[0],
+                                         cx,
+                                         cz,
++                                        // MINEVATES PATCH: not its own claim
++                                        for_map,
+                                     )
+                                 })
+                         },
+@@ -871,7 +1453,8 @@ pub fn find_nearest_map_structure_with_deadline(
+                     skip_existing_chunks
+                         && server.as_ref().is_some_and(|s| {
+                             s.map_manager
+-                                .is_structure_claimed(dimension_name, key, cx, cz)
++                                // MINEVATES PATCH: not its own claim
++                                .is_structure_claimed(dimension_name, key, cx, cz, for_map)
+                         })
+                 },
+                 deadline,
+@@ -953,6 +1536,8 @@ impl ExplorerMapJob {
+                 *map_data = resolved;
+                 map_data.pending = false;
+                 map_data.dirty = true;
++                // MINEVATES PATCH: the result replaces the request on disk
++                map_data.storage_dirty = true;
+                 map_data.color_version = next_version;
+             }
+             MapStructureSearch::TimedOut => {
+@@ -965,7 +1550,10 @@ impl ExplorerMapJob {
+                     .lock()
+                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                 map_data.pending = false;
++                // MINEVATES PATCH: the search ended, it is not done again after a restart
++                map_data.explorer_request = None;
+                 map_data.dirty = true;
++                map_data.storage_dirty = true;
+                 map_data.color_version = map_data.color_version.wrapping_add(1).max(1);
+             }
+             MapStructureSearch::NotFound | MapStructureSearch::Pending => {
+@@ -974,7 +1562,10 @@ impl ExplorerMapJob {
+                     .lock()
+                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                 map_data.pending = false;
++                // MINEVATES PATCH: the search ended, it is not done again after a restart
++                map_data.explorer_request = None;
+                 map_data.dirty = true;
++                map_data.storage_dirty = true;
+                 map_data.color_version = map_data.color_version.wrapping_add(1).max(1);
+             }
+         }
+@@ -1029,52 +1620,122 @@ pub fn create_explorer_map_data(
+         origin.0.z,
+         zoom,
+     );
++    let request = ExplorerMapRequest {
++        origin,
++        destination: destination.to_owned(),
++        decoration,
++        zoom,
++        search_radius,
++        skip_existing_chunks,
++    };
++    map_arc
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner)
++        .set_explorer_request(request.clone());
++    if !queue_explorer_map_search(&server, world_arc, map_id, map_arc, request, wanted) {
++        server.map_manager.maps.remove(&map_id);
++        warn!(
++            "Dropping explorer map {map_id} ({destination}): pending queue is full or shutting down"
++        );
++        return None;
++    }
++    // MINEVATES PATCH: the request is on disk while the search runs, and the file keeps the id taken
++    server.map_manager.save_new_map(map_id);
++    Some(map_id)
++}
++
++/// MINEVATES PATCH: queues the search that fills a pending map. `false` when the queue is full.
++fn queue_explorer_map_search(
++    server: &Arc<crate::server::Server>,
++    world: Arc<World>,
++    map_id: i32,
++    map_arc: Arc<Mutex<MapData>>,
++    request: ExplorerMapRequest,
++    wanted: Vec<StructureKeys>,
++) -> bool {
++    let ExplorerMapRequest {
++        origin,
++        destination,
++        decoration,
++        zoom,
++        search_radius,
++        skip_existing_chunks,
++    } = request;
+     let job = ExplorerMapJob {
+         map_id,
+         map_arc,
+         dimension: world.dimension.clone(),
+         decoration,
+         zoom,
+-        destination: destination.to_owned(),
++        destination,
+     };
+     let timeout = server.map_manager.explorer_map_timeout();
+     let server_for_task = server.clone();
+-    let destination_owned = destination.to_owned();
+-    let enqueued = server.map_manager.enqueue_explorer_map_job(
++    server.map_manager.enqueue_explorer_map_job(
+         &server.runtime,
+         Box::new(move || {
+             let deadline = Instant::now() + timeout;
+             let search = find_nearest_map_structure_with_deadline(
+-                &world_arc,
++                &world,
+                 origin,
+                 &wanted,
+                 search_radius,
+                 skip_existing_chunks,
+                 Some(deadline),
++                Some(map_id),
+             );
+             if skip_existing_chunks
+                 && let MapStructureSearch::Found(target, structure_key) = search
+             {
+                 server_for_task.map_manager.claim_structure(
+-                    world_arc.dimension.minecraft_name,
++                    world.dimension.minecraft_name,
+                     structure_key,
+                     target.0.x >> 4,
+                     target.0.z >> 4,
++                    map_id,
+                 );
+             }
+-            let world_gen = world_arc.level.world_gen.load_full();
++            let world_gen = world.level.world_gen.load_full();
+             job.apply_result(&world_gen, search, deadline);
++            server_for_task.map_manager.save_new_map(map_id);
+         }),
+-    );
+-    if !enqueued {
+-        server.map_manager.maps.remove(&map_id);
+-        warn!(
+-            "Dropping explorer map {} ({destination_owned}): pending queue is full or shutting down",
+-            map_id
+-        );
+-        return None;
++    )
++}
++
++/// MINEVATES PATCH: a map in a player's hand that came from disk still pending (the server
++/// stopped before its search ended) goes back to the search queue, once. With the queue full
++/// it stays as it is and the next tick tries again.
++pub fn resume_explorer_map(
++    server: &Arc<crate::server::Server>,
++    map_id: i32,
++    map_arc: &Arc<Mutex<MapData>>,
++    data: &mut MapData,
++) {
++    if !data.pending || !data.resume_search || !server.map_manager.can_enqueue_explorer_map() {
++        return;
++    }
++    let world = server
++        .worlds
++        .load()
++        .iter()
++        .find(|world| world.dimension == data.dimension)
++        .cloned();
++    let search = data.explorer_request.clone().and_then(|request| {
++        let wanted = resolve_structure_destination(&request.destination)?;
++        Some((world?, request, wanted))
++    });
++    if let Some((world, request, wanted)) = search {
++        data.resume_search =
++            !queue_explorer_map_search(server, world, map_id, map_arc.clone(), request, wanted);
++    } else {
++        // Nothing to search for any more: an ordinary blank map
++        data.pending = false;
++        data.resume_search = false;
++        data.explorer_request = None;
++        data.dirty = true;
++        data.storage_dirty = true;
++        data.color_version = data.color_version.wrapping_add(1).max(1);
+     }
+-    Some(map_id)
+ }
+ 
+ /// Resolves `minecraft:map_post_processing` (`MapItem.onCraftedPostProcess`) on a crafted map stack.
+@@ -1124,16 +1785,21 @@ pub fn resolve_map_post_processing(
+                 orig.center_z,
+                 orig.scale,
+             );
+-            if let Ok(mut new_map) = new_arc.try_lock() {
+-                new_map.locked = true;
+-                new_map.unlimited_tracking = orig.unlimited_tracking;
+-                *new_map.colors = *orig.colors;
+-                new_map.color_version = new_map.color_version.wrapping_add(1);
+-                new_map.decorations.clone_from(&orig.decorations);
+-                new_map.dirty = true;
+-            }
++            // MINEVATES PATCH: `lock`, not `try_lock`: the disk thread may be copying the new map
++            // for an autosave, and skipping the copy here would leave the locked map blank
++            let mut new_map = new_arc
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            new_map.locked = true;
++            new_map.unlimited_tracking = orig.unlimited_tracking;
++            *new_map.colors = *orig.colors;
++            new_map.color_version = new_map.color_version.wrapping_add(1);
++            new_map.decorations.clone_from(&orig.decorations);
++            new_map.dirty = true;
++            new_map.storage_dirty = true;
+         }
+     }
++    server.map_manager.save_new_map(new_id);
+     stack
+         .patch
+         .retain(|(id, _)| *id != DataComponent::MapPostProcessing);
+@@ -1261,6 +1927,47 @@ mod tests {
+         assert!(counts.iter().all(|&c| c == 1));
+     }
+ 
++    // MINEVATES PATCH: tests of the map files
++    #[test]
++    fn map_data_disk_round_trip_preserves_pixels_and_decorations() {
++        let dir = tempfile::TempDir::new().unwrap();
++        let manager = MapManager::with_data_dir(dir.path().to_path_buf());
++        let map_arc = manager.create_fresh_map(7, Dimension::OVERWORLD, 128, -64, 1, true);
++        let expected_colors;
++        let expected_decorations;
++        let expected_center;
++        {
++            let mut map = map_arc.lock().unwrap();
++            map.set_color(10, 20, MapColor::COLOR_ORANGE.id * 4 + BRIGHTNESS_HIGH);
++            map.set_color(11, 20, MapColor::COLOR_BROWN.id * 4 + BRIGHTNESS_LOW);
++            map.add_decoration(
++                &MapDecorationType::RED_X,
++                128.0,
++                -64.0,
++                TARGET_DECORATION_ROTATION,
++                Some("Tesouro".to_owned()),
++            );
++            map.locked = true;
++            expected_colors = map.colors.clone();
++            expected_decorations = map.decorations.clone();
++            expected_center = (map.center_x, map.center_z);
++        }
++        manager.save_dirty().unwrap();
++
++        let reloaded = MapManager::with_data_dir(dir.path().to_path_buf());
++        assert_eq!(reloaded.max_saved_map_id(), Some(7));
++        let loaded_arc = reloaded.get_map(7).expect("saved map should reload");
++        let loaded = loaded_arc.lock().unwrap();
++        assert_eq!(loaded.scale, 1);
++        assert!(loaded.locked);
++        assert!(loaded.unlimited_tracking);
++        assert_eq!(loaded.dimension, Dimension::OVERWORLD);
++        assert_eq!((loaded.center_x, loaded.center_z), expected_center);
++        assert_eq!(loaded.colors, expected_colors);
++        assert_eq!(loaded.decorations, expected_decorations);
++        assert!(!loaded.storage_dirty);
++    }
++
+     #[test]
+     fn biome_preview_aborts_cleanly_when_deadline_is_expired() {
+         let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+@@ -1489,6 +2196,8 @@ mod tests {
+             StructureKeys::AbandonedCampForest,
+             12,
+             -8,
++            // MINEVATES PATCH: the map it was given to
++            7,
+         );
+ 
+         assert!(manager.is_structure_claimed(
+@@ -1496,12 +2205,257 @@ mod tests {
+             StructureKeys::AbandonedCampForest,
+             12,
+             -8,
++            None,
+         ));
+         assert!(!manager.is_structure_claimed(
+             Dimension::OVERWORLD.minecraft_name,
+             StructureKeys::AbandonedCampForest,
+             13,
+             -8,
++            None,
++        ));
++    }
++
++    // MINEVATES PATCH: tests of the map files, down to the end of the module
++    #[test]
++    fn pending_map_is_not_saved_until_resolved() {
++        let dir = tempfile::TempDir::new().unwrap();
++        let manager = MapManager::with_data_dir(dir.path().to_path_buf());
++        let map_arc = manager.create_pending_map(9, Dimension::OVERWORLD, 0, 0, 2);
++        {
++            let map = map_arc.lock().unwrap();
++            assert!(map.pending);
++            assert!(!map.storage_dirty);
++            assert_eq!(map.color_version, 0);
++        }
++        manager.save_dirty().unwrap();
++        assert!(!dir.path().join("map_9.dat").exists());
++
++        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
++            Seed(0),
++            Dimension::OVERWORLD,
++        )));
++        let job = ExplorerMapJob {
++            map_id: 9,
++            map_arc: map_arc.clone(),
++            dimension: Dimension::OVERWORLD,
++            decoration: &MapDecorationType::MANSION,
++            zoom: 2,
++            destination: "minecraft:mansion".to_owned(),
++        };
++        job.apply_result(
++            &world_gen,
++            MapStructureSearch::Found(BlockPos::new(16, 0, 32), StructureKeys::Mansion),
++            Instant::now() + Duration::from_secs(10),
++        );
++        {
++            let map = map_arc.lock().unwrap();
++            assert!(!map.pending);
++            assert!(map.dirty);
++            assert!(map.storage_dirty);
++            assert!(map.color_version >= 1);
++            assert_eq!(map.decorations.len(), 1);
++        }
++        manager.save_dirty().unwrap();
++        assert!(dir.path().join("map_9.dat").exists());
++    }
++
++    #[test]
++    fn claimed_structures_persist_across_restart() {
++        let dir = tempfile::TempDir::new().unwrap();
++        let manager = MapManager::with_data_dir(dir.path().to_path_buf());
++        manager.claim_structure(
++            Dimension::OVERWORLD.minecraft_name,
++            StructureKeys::AbandonedCampForest,
++            12,
++            -8,
++            7,
++        );
++        manager.save_dirty().unwrap();
++
++        let reloaded = MapManager::with_data_dir(dir.path().to_path_buf());
++        assert!(reloaded.is_structure_claimed(
++            Dimension::OVERWORLD.minecraft_name,
++            StructureKeys::AbandonedCampForest,
++            12,
++            -8,
++            None,
++        ));
++        assert!(!reloaded.is_structure_claimed(
++            Dimension::OVERWORLD.minecraft_name,
++            StructureKeys::AbandonedCampForest,
++            13,
++            -8,
++            None,
+         ));
+     }
++
++    #[test]
++    fn failed_map_write_is_retried() {
++        let dir = tempfile::TempDir::new().unwrap();
++        let data = dir.path().join("data");
++        // A file where the folder should be: the write fails
++        std::fs::write(&data, b"").unwrap();
++        let manager = MapManager::with_data_dir(data.clone());
++        let map = manager.create_map(3, Dimension::OVERWORLD, 0, 0, 0);
++        manager.claim_structure(
++            Dimension::OVERWORLD.minecraft_name,
++            StructureKeys::Mansion,
++            1,
++            2,
++            7,
++        );
++        // The map and the claims
++        assert_eq!(
++            manager.save_dirty(),
++            Err("2 map file(s) could not be written".to_owned())
++        );
++        assert!(map.lock().unwrap().storage_dirty);
++
++        std::fs::remove_file(&data).unwrap();
++        manager.save_dirty().unwrap();
++        assert!(!map.lock().unwrap().storage_dirty);
++        let reloaded = MapManager::with_data_dir(data);
++        assert!(reloaded.get_map(3).is_some());
++        assert!(reloaded.is_structure_claimed(
++            Dimension::OVERWORLD.minecraft_name,
++            StructureKeys::Mansion,
++            1,
++            2,
++            None,
++        ));
++    }
++
++    #[test]
++    fn autosaves_and_save_all_at_the_same_time_keep_the_last_change() {
++        let dir = tempfile::TempDir::new().unwrap();
++        let manager = MapManager::with_data_dir(dir.path().to_path_buf());
++        let map = manager.create_map(5, Dimension::OVERWORLD, 0, 0, 0);
++        std::thread::scope(|scope| {
++            for x in 0..4 {
++                let (manager, map) = (&manager, &map);
++                scope.spawn(move || {
++                    for z in 0..MAP_SIZE as usize {
++                        map.lock().unwrap().set_color(x, z, 7);
++                        if x % 2 == 0 {
++                            manager.save_dirty_async();
++                        } else {
++                            manager.save_dirty().unwrap();
++                        }
++                    }
++                });
++            }
++        });
++        manager.save_dirty().unwrap();
++
++        assert!(!dir.path().join("map_5.dat.tmp").exists());
++        let reloaded = MapManager::with_data_dir(dir.path().to_path_buf());
++        let loaded = reloaded.get_map(5).expect("the file should be whole");
++        assert_eq!(loaded.lock().unwrap().colors, map.lock().unwrap().colors);
++    }
++
++    #[test]
++    fn new_map_reaches_disk_without_an_autosave_and_loads_off_the_tick() {
++        let dir = tempfile::TempDir::new().unwrap();
++        let wait_for = |what: &dyn Fn() -> bool| {
++            let deadline = Instant::now() + Duration::from_secs(10);
++            while !what() {
++                assert!(Instant::now() < deadline, "the disk thread did not answer");
++                std::thread::sleep(Duration::from_millis(5));
++            }
++        };
++        let manager = MapManager::with_data_dir(dir.path().to_path_buf());
++        let _ = manager.create_map(11, Dimension::OVERWORLD, 0, 0, 0);
++        manager.save_new_map(11);
++        wait_for(&|| dir.path().join("map_11.dat").exists());
++
++        let reloaded = MapManager::with_data_dir(dir.path().to_path_buf());
++        assert!(reloaded.get_map_or_request(11).is_none());
++        wait_for(&|| reloaded.get_map_or_request(11).is_some());
++        // No file: remembered as missing instead of asking the disk on every tick
++        assert!(reloaded.get_map_or_request(12).is_none());
++        wait_for(&|| reloaded.store.missing.contains(&12));
++        assert!(reloaded.get_map_or_request(12).is_none());
++    }
++
++    #[test]
++    fn pending_map_keeps_its_search_across_a_restart() {
++        let dir = tempfile::TempDir::new().unwrap();
++        let request = ExplorerMapRequest {
++            origin: BlockPos::new(1, 120, -7),
++            destination: "minecraft:mansion".to_owned(),
++            decoration: &MapDecorationType::MANSION,
++            zoom: 2,
++            search_radius: 50,
++            skip_existing_chunks: true,
++        };
++        let manager = MapManager::with_data_dir(dir.path().to_path_buf());
++        let map = manager.create_pending_map(9, Dimension::OVERWORLD, 1, -7, 2);
++        map.lock().unwrap().set_explorer_request(request.clone());
++        manager.save_dirty().unwrap();
++
++        let reloaded = MapManager::with_data_dir(dir.path().to_path_buf());
++        assert_eq!(reloaded.max_saved_map_id(), Some(9));
++        let map = reloaded.get_map(9).expect("the pending map has a file");
++        {
++            let map = map.lock().unwrap();
++            assert!(map.pending && map.resume_search);
++            assert_eq!(map.explorer_request, Some(request));
++        }
++        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
++            Seed(0),
++            Dimension::OVERWORLD,
++        )));
++        let job = ExplorerMapJob {
++            map_id: 9,
++            map_arc: map,
++            dimension: Dimension::OVERWORLD,
++            decoration: &MapDecorationType::MANSION,
++            zoom: 2,
++            destination: "minecraft:mansion".to_owned(),
++        };
++        job.apply_result(
++            &world_gen,
++            MapStructureSearch::Found(BlockPos::new(16, 0, 32), StructureKeys::Mansion),
++            Instant::now() + Duration::from_secs(10),
++        );
++        reloaded.save_dirty().unwrap();
++
++        let done = MapManager::with_data_dir(dir.path().to_path_buf());
++        let map = done.get_map(9).unwrap();
++        let map = map.lock().unwrap();
++        assert!(!map.pending && !map.resume_search && map.explorer_request.is_none());
++        assert_eq!(map.decorations.len(), 1);
++    }
++
++    #[test]
++    fn claim_blocks_other_maps_but_not_its_own_search_after_a_restart() {
++        let dir = tempfile::TempDir::new().unwrap();
++        let overworld = Dimension::OVERWORLD.minecraft_name;
++        let mansion = StructureKeys::Mansion;
++        let manager = MapManager::with_data_dir(dir.path().to_path_buf());
++        manager.claim_structure(overworld, mansion, 1, 2, 9);
++        manager.save_dirty().unwrap();
++
++        let reloaded = MapManager::with_data_dir(dir.path().to_path_buf());
++        assert!(reloaded.is_structure_claimed(overworld, mansion, 1, 2, Some(8)));
++        assert!(reloaded.is_structure_claimed(overworld, mansion, 1, 2, None));
++        assert!(!reloaded.is_structure_claimed(overworld, mansion, 1, 2, Some(9)));
++    }
++
++    #[test]
++    fn saving_a_map_puts_its_claim_on_disk_with_it() {
++        let dir = tempfile::TempDir::new().unwrap();
++        let manager = MapManager::with_data_dir(dir.path().to_path_buf());
++        let map = manager.create_map(4, Dimension::OVERWORLD, 0, 0, 0);
++        manager.claim_structure(
++            Dimension::OVERWORLD.minecraft_name,
++            StructureKeys::Mansion,
++            1,
++            2,
++            4,
++        );
++        assert!(manager.store.save_map(4, &map));
++        assert!(dir.path().join(CLAIMED_STRUCTURES_FILE).exists());
++    }
+ }
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index b82454645..dabf835b5 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -2804,6 +2804,10 @@ impl World {
+                     {
+                         error!("Failed to save POI: {e}");
+                     }
++                    // MINEVATES PATCH: persist dirty maps and claimed structures off the tick thread on autosave.
++                    if let Some(server) = self.server.upgrade() {
++                        server.map_manager.save_dirty_async();
++                    }
+                 }
+             }
+             level_time.time_of_day
+-- 
+2.56.1.windows.2
+

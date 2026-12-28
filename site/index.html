@@ -132,6 +132,7 @@ details.log li b{color:var(--ink)}
       <div class="cta">
         <a class="btn main" id="btn-whats" href="#">Entrar no grupo do WhatsApp</a>
         <a class="btn" id="btn-discord" href="#">Discord</a>
+        <a class="btn" href="https://github.com/mateusrovedaa/minevates" rel="noopener">GitHub</a>
       </div>
       <div class="logos">
         <a href="https://dati.dev.br" aria-label="DATI"><img class="dati" src="/minevates/dati-logo.svg" alt="DATI" width="52" height="52"></a>
@@ -154,7 +155,7 @@ details.log li b{color:var(--ink)}
 <section class="band alt" id="como-funciona"><div class="wrap">
   <h2>Como o servidor funciona</h2>
   <div class="grid3">
-    <div class="card"><h3>Versão</h3><p>Minecraft Java <strong>26.3</strong>. Há também uma porta para Bedrock (celular e console, versão 1.26.70), mas ela exige conta Microsoft e ainda está em teste.</p></div>
+    <div class="card"><h3>Versão</h3><p>Minecraft Java <strong>26.3</strong>. A entrada pelo Bedrock (celular e console) está desligada por enquanto.</p></div>
     <div class="card"><h3>Conta não original</h3><p>O servidor aceita conta não original. Por isso todo mundo cria uma senha no jogo, para ninguém entrar com o seu nick.</p></div>
     <div class="card"><h3>Spawn protegido</h3><p>Uma área de 65×65 em volta do spawn é segura: sem construção, sem PvP, sem explosões, sem fogo e sem monstros. Volte para lá com <code>/spawn</code>.</p></div>
     <div class="card"><h3>Terrenos</h3><p>Você protege sua base e escolhe quem pode construir nela. Fora dos terrenos o mundo é livre. Veja <a href="#terreno">como proteger</a>.</p></div>
@@ -263,10 +264,11 @@ details.log li b{color:var(--ink)}
       </tbody></table>
       <h3 style="margin-top:20px">Membro</h3>
       <table class="cmds"><tbody>
-        <tr><td><code>/cc &lt;mensagem&gt;</code></td><td>Chat só do clan (também <code>/clan c</code>).</td></tr>
+        <tr><td><code>/cc &lt;mensagem&gt;</code></td><td>Envia uma mensagem só para o clan (também <code>/clan c</code>).</td></tr>
+        <tr><td><code>/cc</code></td><td>Passa a falar no chat do clan até você trocar de canal ou sair do servidor.</td></tr>
         <tr><td><code>/clan home</code></td><td>Vai para a base do clan após 3 segundos parado.</td></tr>
         <tr><td><code>/clan caixa</code></td><td>Mostra o caixa do clan. <code>/clan caixa depositar &lt;valor&gt;</code> põe dinheiro nele.</td></tr>
-        <tr><td><code>/clan leave</code></td><td>Sai do clan. O líder precisa antes passar a liderança ou desfazer o clan.</td></tr>
+        <tr><td><code>/clan leave</code></td><td>Sai do clan. O líder precisa antes passar a liderança ou desfazer o clan. Depois de sair, você espera 1 hora para entrar em outro clan, criar um ou voltar; por isso o comando avisa e pede <code>/clan leave confirmar</code>.</td></tr>
       </tbody></table>
     </div>
     <div class="card">
@@ -284,6 +286,7 @@ details.log li b{color:var(--ink)}
         <tr><td><code>/clan leader &lt;nick&gt;</code></td><td>Passa a liderança; você vira oficial.</td></tr>
         <tr><td><code>/clan ff on|off</code></td><td>Liga ou desliga dano entre membros (vem desligado).</td></tr>
         <tr><td><code>/clan pvp ligado|livre|desligado</code></td><td>PvP dos membros. <code>livre</code>: cada um escolhe com <code>/pvp</code>. Ligar é na hora e de graça; sair do <code>ligado</code> só 3 dias depois da última mudança e custa pilas do caixa.</td></tr>
+        <tr><td><code>/clan pacifico</code></td><td>Explica o clan pacífico; <code>/clan pacifico confirmar</code> liga. O clan abre mão de competir: PvP de todos travado em desligado e fora da guerra de clans. Em troca, nos terrenos dos membros e até 16 blocos em volta, quem é de fora não quebra, não coloca, não usa balde nem fere animais; quem chega vê o aviso, e um holograma fica na casa do clan. Desfazer só 7 dias depois. Sem custo.</td></tr>
         <tr><td><code>/clan caixa sacar &lt;valor&gt;</code></td><td>Tira dinheiro do caixa.</td></tr>
         <tr><td><code>/clan disband confirm</code></td><td>Desfaz o clan.</td></tr>
       </tbody></table>
@@ -300,8 +303,8 @@ details.log li b{color:var(--ink)}
   <div class="grid3">
     <div class="card"><h3>Andar pelo mapa</h3><table class="cmds"><tbody>
       <tr><td><code>/spawn</code></td><td>Volta ao spawn.</td></tr>
-      <tr><td><code>/back</code></td><td>Volta ao lugar anterior ou onde você morreu.</td></tr>
-      <tr><td><code>/rtp</code></td><td>Teleporte aleatório de 200 a 3.000 blocos, só no mundo normal. Uma vez por minuto. Também <code>/wild</code>.</td></tr>
+      <tr><td><code>/back</code></td><td>Volta ao lugar da sua última morte. Custa 30 pilas.</td></tr>
+      <tr><td><code>/rtp</code></td><td>Teleporte aleatório de 200 a 3.000 blocos, só no mundo normal. Uma vez por minuto; 3 grátis por dia, depois 50 pilas cada. Também <code>/wild</code>.</td></tr>
       <tr><td><code>/warp arena</code></td><td>Visita a arena da guerra de clans. <code>/warp</code> lista os lugares.</td></tr>
     </tbody></table></div>
     <div class="card"><h3>Casas</h3><table class="cmds"><tbody>
@@ -323,14 +326,18 @@ details.log li b{color:var(--ink)}
     <div class="card"><h3>Conversa</h3><table class="cmds"><tbody>
       <tr><td><code>/m &lt;nick&gt; &lt;msg&gt;</code></td><td>Mensagem privada (também <code>/pm</code>).</td></tr>
       <tr><td><code>/r &lt;msg&gt;</code></td><td>Responde a última privada.</td></tr>
-      <tr><td><code>/p &lt;msg&gt;</code></td><td>Fala só com quem está a até 100 blocos de você.</td></tr>
       <tr><td><code>/mail send &lt;nick&gt; &lt;msg&gt;</code></td><td>Recado para quem está offline (a pessoa precisa já ter entrado no servidor). Ler: <code>/mail</code>. Apagar: <code>/mail clear</code>.</td></tr>
-      <tr><td><code>/cc &lt;msg&gt;</code></td><td>Chat do clan.</td></tr>
     </tbody></table></div>
+    <div class="card"><h3>Canais de chat</h3><table class="cmds"><tbody>
+      <tr><td><code>/g</code></td><td><b style="color:#55ff55">[G] Global</b>: todo mundo no servidor.</td></tr>
+      <tr><td><code>/p</code></td><td><b style="color:#ffff55">[P] Perto</b>: quem está no mesmo mundo, a até 100 blocos. É o canal de quem entra.</td></tr>
+      <tr><td><code>/cc</code></td><td><b style="color:#55ffff">[C] Clan</b>: só o seu clan, a qualquer distância.</td></tr>
+      <tr><td><code>/chats</code></td><td>Explica os canais e mostra o seu.</td></tr>
+    </tbody></table><p style="margin-top:10px;color:var(--soft);font-size:14px">O comando sozinho troca o canal em que você fala, até sair do servidor. Com mensagem, como <code>/g alguém vende ferro?</code>, envia só aquela. Você recebe os três, seja qual for o seu.</p></div>
     <div class="card"><h3>Ajuda</h3><table class="cmds"><tbody>
       <tr><td><code>/tutorial</code></td><td>Guia de entrada.</td></tr>
       <tr><td><code>/clantutorial</code></td><td>Guia de clans.</td></tr>
-      <tr><td><code>/economia</code></td><td>Guia de dinheiro, loja e recompensas (também <code>/dinheiro</code>).</td></tr>
+      <tr><td><code>/economia</code></td><td>Guia de dinheiro, loja, mercado e recompensas (também <code>/dinheiro</code>).</td></tr>
       <tr><td><code>/rules</code></td><td>Regras.</td></tr>
       <tr><td><code>/helpop &lt;msg&gt;</code></td><td>Chama a staff.</td></tr>
     </tbody></table><p style="margin-top:10px;color:var(--soft);font-size:14px">A staff aparece no chat com o prefixo <strong style="color:#ff5a5a">[Admin]</strong>.</p></div>
@@ -364,13 +371,21 @@ details.log li b{color:var(--ink)}
     </div>
     <div class="card"><h3>Loja: <code>/shop</code></h3>
       <p>Menu com categorias: blocos, cores, madeiras e biomas, Nether e End, decoração, comida, minérios, utilidades e drops. Clique para comprar; shift+clique compra a pilha inteira.</p>
-      <p>Na categoria <b>Drops</b> o servidor só compra.</p>
+      <p>Na categoria <b>Drops</b> o servidor só compra. O botão <b>Mercado dos jogadores</b>, em destaque, abre o <a href="#mercado">mercado</a>.</p>
     </div>
     <div class="card"><h3>Vender para o servidor</h3>
       <p><code>/sell hand</code> vende o item na mão e <code>/sell all</code> o inventário todo. Também dá para vender clicando com o botão direito na <code>/shop</code>.</p>
       <p>O servidor compra minérios (diamante, ouro, lápis, redstone, carvão), drops de monstros (pólvora, osso, flecha, linha, pérola do Ender, blaze rod e outros) e alguns troféus raros. Cada item tem um limite por dia, que zera à meia-noite.</p>
       <p>Itens renomeados ou encantados não são vendidos.</p>
     </div>
+  </div>
+  <div class="card" style="margin-top:20px" id="mercado">
+    <h3>Mercado dos jogadores: <code>/market</code></h3>
+    <p>Um jogador vende para o outro, sem taxa: quem vende recebe o valor inteiro. Abra com <code>/market</code> (ou <code>/mercado</code>) ou pelo botão em destaque na <code>/shop</code>; dá para ir e voltar entre a loja e o mercado pelos botões da tela.</p>
+    <p><b>Comprar</b>: a primeira tela mostra os itens à venda. Clique num item para ver os anúncios, do mais barato por unidade ao mais caro. Dá para comprar só uma parte do anúncio (1, 8, 16, 32 ou tudo). Se o inventário estiver cheio, a compra não acontece e nada é cobrado. O seu próprio anúncio aparece em cinza e não pode ser comprado; clicar nele abre a opção de cancelar.</p>
+    <p><b>Vender</b>: no mercado, clique em <b>Vender um item</b>, escolha o item do inventário, ajuste o preço por unidade e a quantidade (até uma pilha por anúncio) e confirme. Também dá para segurar o item e usar <code>/market vender &lt;preço por unidade&gt; [quantidade]</code>. Cada item tem uma faixa de preço permitida, para evitar golpes e erros de digitação; a tela sugere o preço da oferta mais barata.</p>
+    <p><b>Quantos anúncios</b>: todo mundo pode ter 2 no ar ao mesmo tempo. Licenças de 30 dias, compradas na tela do mercado, somam 5, 10 ou 15 vagas (total de 7, 12 ou 17). Comprar a mesma licença de novo soma os dias. As pilas das licenças saem da economia.</p>
+    <p><b>Quando vende</b>: as pilas caem na hora, mesmo com você offline; ao entrar, você vê o que vendeu. Anúncio que passa 7 dias sem vender volta para <code>/market caixa</code>, de onde você pega os itens de volta.</p>
   </div>
   <div class="card" style="margin-top:20px">
     <h3>Spawners temporários: <code>/spawners</code></h3>
@@ -386,6 +401,10 @@ details.log li b{color:var(--ink)}
       <tr><td><code>/worth [item]</code></td><td>Preço de venda e quanto ainda dá para vender hoje. Sem item, vale o que está na mão.</td></tr>
       <tr><td><code>/paytoggle</code></td><td>Recusa pagamentos.</td></tr>
       <tr><td><code>/baltop</code></td><td>Ranking dos mais ricos.</td></tr>
+      <tr><td><code>/market</code></td><td>Mercado dos jogadores (também <code>/mercado</code>).</td></tr>
+      <tr><td><code>/market vender &lt;preço&gt; [qtd]</code></td><td>Anuncia o item da mão, com o preço por unidade.</td></tr>
+      <tr><td><code>/market meus</code></td><td>Seus anúncios; clique para cancelar e pegar o item de volta.</td></tr>
+      <tr><td><code>/market caixa</code></td><td>Itens de anúncios que venceram sem vender.</td></tr>
     </tbody></table>
   </div>
 </div></section>
@@ -397,7 +416,7 @@ details.log li b{color:var(--ink)}
     <div class="card"><h3>Relâmpago automático</h3>
       <p>Sorteados de tempos em tempos, quando há gente suficiente online. Duram poucos minutos e pagam pilas aos primeiros colocados.</p>
       <ul class="rules" style="padding-left:1.2em">
-        <li><b>Corrida do chat</b>: aparece uma palavra embaralhada, uma conta ou uma pergunta. O primeiro a acertar no chat ganha.</li>
+        <li><b>Corrida do chat</b>: aparece uma palavra embaralhada, uma conta ou uma pergunta. O primeiro a acertar no chat ganha. Digite a resposta direto, em qualquer canal: com <code>/g</code> ou outro comando ela não conta.</li>
         <li><b>Febre do minério</b>: quem quebrar mais do minério sorteado em 10 minutos ganha.</li>
         <li><b>Drop em dobro</b>: por 10 minutos, os minérios dão um item a mais para todo mundo.</li>
       </ul>
@@ -425,11 +444,149 @@ details.log li b{color:var(--ink)}
   <h2>Novidades</h2>
   <p>O que mudou no servidor, da atualização mais recente para a mais antiga. Clique para abrir. Os avisos saem também no canal de changelog do Discord. O número ao lado de um item (como <a href="https://github.com/mateusrovedaa/minevates/issues/44">#44</a>) leva à issue do GitHub onde ele foi pedido e discutido.</p>
 
-  <details class="log" open><summary>Em breve: spawners temporários <span>entra num próximo reinício</span></summary><div>
-    <h4>Loja (<a href="https://github.com/mateusrovedaa/minevates/issues/47">#47</a>)</h4>
+  <details class="log" open><summary>25/12 <span>atualização com reinício</span></summary><div>
+    <h4>Correções</h4>
     <ul>
-      <li><b>Spawners temporários</b> em <code>/spawners</code> e na <code>/shop</code>: 21 mobs, por 15, 30, 45 ou 60 minutos, a partir de 500 pilas. Para comprar, primeiro mate o mob o bastante; o menu mostra quantos faltam.</li>
-      <li>O tempo corre sempre, e no fim o spawner some. Só o dono coloca e quebra.</li>
+      <li>Os mapas (de tesouro, de exploração e os comuns) continuam com o desenho e o marcador depois que o servidor reinicia. Antes voltavam em branco (<a href="https://github.com/mateusrovedaa/minevates/issues/4">#4</a>, feito pelo Lucas).</li>
+      <li>Trocar de item no meio da comida gastava o item da mão (picareta, machado, espada, barras de ferro...) no lugar da comida. Agora, como no jogo original, trocar de item para de comer e não gasta nada (<a href="https://github.com/mateusrovedaa/minevates/issues/176">#176</a>, relatado pelo Lucas).</li>
+      <li>Mob em cima de fogueira acesa volta a levar dano, como no jogo original: câmaras de fogueira, como as de farm de raid e de comida assada, voltam a matar (<a href="https://github.com/mateusrovedaa/minevates/issues/165">#165</a>).</li>
+      <li>No login, quem ainda não digitou a senha fica parado até entrar, sem chat, comandos ou itens. A liberação vale por visita: cada vez que você entra, digita a senha de novo.</li>
+    </ul>
+    <h4>Mudanças</h4>
+    <ul>
+      <li>A entrada pelo Bedrock (celular e console) está desligada por enquanto. Dá para entrar só pelo Minecraft Java.</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>24/12 <span>atualização com reinício</span></summary><div>
+    <h4>Correções</h4>
+    <ul>
+      <li>No <b>/market</b>, todos os livros encantados apareciam juntos num só livro, sem mostrar o encantamento. Agora cada encantamento tem o seu ícone, com o encantamento à mostra e a sua menor oferta. O mesmo vale para poções e flechas com efeito (<a href="https://github.com/mateusrovedaa/minevates/issues/16">#16</a>).</li>
+      <li>As farms de raid feitas para o jogo original continuavam sem funcionar: a barra da raid enchia, esvaziava e ficava parada no alto da tela, sem nenhum mob. Agora, como no jogo original, os mobs nascem também em bloco liso (como pedra), nos mesmos lugares em volta do centro da vila (a média das camas e bancadas ocupadas, não onde o jogador estava), e uma raid que não acha onde nascer acaba e a barra some (<a href="https://github.com/mateusrovedaa/minevates/issues/165">#165</a>, achado pelo Lucas).</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>24/12 <span>atualização com reinício</span></summary><div>
+    <h4>Desempenho</h4>
+    <ul>
+      <li>Os aldeões e os outros mobs pesam menos no servidor: cada um procurava itens e obstáculos entre todos os bichos em volta, e numa farm de aldeões isso é muita gente. Agora cada busca olha só o que interessa. Numa cópia da farm de ferro do servidor, cada aldeão ficou 17% mais leve, sem mudar nada no jogo (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>23/12 <span>atualização com reinício</span></summary><div>
+    <h4>Correções</h4>
+    <ul>
+      <li>Mapas de tesouro e de exploração encontrados em baús (naufrágios, ruínas oceânicas e acampamentos abandonados) e mapas vendidos por cartógrafos agora mostram a prévia de água e costa, o marcador do destino e o nome traduzido (<a href="https://github.com/mateusrovedaa/minevates/issues/4">#4</a>, corrigido pelo Lucas).</li>
+      <li>A cama que explode no Nether e no End deixava o lado do travesseiro como bloco fantasma: não quebrava, trocava de lugar com o bloco colocado e expulsava por voar quem pisava nela. Agora ela some por inteiro (<a href="https://github.com/mateusrovedaa/minevates/issues/146">#146</a>, achado pelo Arthur).</li>
+      <li>O <b>/claim</b> criava Terreno até dentro do spawn, onde a pá de ouro não deixa, e um Terreno lá travava um presente de Natal e as portas e botões do spawn para todo mundo. Agora nenhum Terreno pode encostar no spawn nem na arena (<a href="https://github.com/mateusrovedaa/minevates/issues/149">#149</a>).</li>
+      <li>Carrinho que caía sobre outro (com o trilho de baixo quebrado, ou fora do trilho) ficava dentro dele. Agora um carrinho fica em cima do outro, como no jogo original (<a href="https://github.com/mateusrovedaa/minevates/issues/153">#153</a>, achado pelo Vitinzada).</li>
+      <li>Os mobs da raid nasciam em qualquer altura: dentro d'água, no ar ou até dentro da pedra, e as farms de raid não funcionavam. Agora eles nascem no chão, em cima de bloco sólido e fora d'água, como no jogo original (<a href="https://github.com/mateusrovedaa/minevates/issues/157">#157</a>).</li>
+    </ul>
+    <h4>Desempenho</h4>
+    <ul>
+      <li>Menos lag com muitos jogadores online: o servidor processava todos os mobs um de cada vez, sem usar os outros núcleos da máquina. Bastava um papagaio no mundo, mesmo selvagem, ou uma fazenda grande de aldeões ou de ferro. Agora papagaios selvagens e fazendas densas não impedem mais que bases distantes rodem em paralelo (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
+    </ul>
+    <h4>Economia</h4>
+    <ul>
+      <li><b>Mercado dos jogadores!</b> Abra o <b>/market</b> e escolha <b>Vender um item</b>, ou segure um item e use <b>/market vender &lt;preço por unidade&gt; [quantidade]</b>. Quem quer comprar abre <b>/market</b> (ou o <b>/shop</b>, categoria Mercado), escolhe o item e vê os anúncios do mais barato ao mais caro. Não tem taxa: quem vende recebe tudo. Todo mundo pode ter 2 anúncios no ar ao mesmo tempo; licenças de 30 dias acrescentam 5, 10 ou 15 vagas, para um total de 7, 12 ou 17 anúncios. Anúncio que não vende em 7 dias volta para <b>/market caixa</b> (<a href="https://github.com/mateusrovedaa/minevates/issues/16">#16</a>).</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>22/12 <span>atualização com reinício</span></summary><div>
+    <h4>Correções</h4>
+    <ul>
+      <li>Quem entrava no servidor durante uma travada era expulso com "You have been kicked from the server". Agora a entrada espera a travada passar e o jogador entra (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
+      <li>Quem ia para o Nether ou o End sumia do TAB de quem ficou em outro mundo, e quem entrava não via no TAB quem estava em outra dimensão. Agora o TAB mostra todos os jogadores do servidor, em qualquer mundo (<a href="https://github.com/mateusrovedaa/minevates/issues/116">#116</a>).</li>
+    </ul>
+    <h4>Desempenho</h4>
+    <ul>
+      <li>De 4 em 4 horas o disco da hospedagem fica lento por alguns minutos, e os plugins esperavam por ele: o chat, os comandos e a entrada no servidor chegavam a parar por segundos. Agora os dados dos plugins ficam na memória e vão para o disco em segundo plano, então essa lentidão não segura mais o jogo (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
+      <li>De 4 em 4 horas o disco da hospedagem fica lento, e o salvamento automático do mundo esperava por ele: o jogo chegava a parar por 5 a 10 segundos. A parte que ainda segurava o jogo, a lista de portais e de camas e postos de trabalho dos aldeões, agora vai para o disco em segundo plano (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
+      <li>O servidor passa a registrar o que faltou à máquina (processador, disco ou memória) a cada travada, para acharmos de onde vêm as que sobraram (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
+    </ul>
+    <h4>Eventos</h4>
+    <ul>
+      <li><b>Natal no Minevates!</b> De 23/12 a 1/1 o spawn ganha pinheiros enfeitados, bonecos de neve turistas e uns cantinhos com neve, e o tempo fica aberto. Tem <b>presentes</b> escondidos pelo spawn: cada um dá um presente para cada jogador (<b>/evento natal</b> mostra quantos são e quantos você achou). À meia-noite do Natal e do Ano Novo tem show de fogos sobre a fonte, e na virada do ano, contagem regressiva.</li>
+      <li>Mais Natal: <b>pisca-pisca</b> no muro do spawn, o <b>Papai Noel</b> na praça (clique nele: um presente por dia para cada jogador), corrida do chat com palavras e perguntas de Natal, e o Baú perdido vira <b>Presente perdido</b>. Na virada do ano, <b>pule 7 ondas</b>: quem entrar na água 7 vezes nos primeiros 10 minutos de 1/1 ganha a sorte do ano.</li>
+      <li>O baú do evento Baú perdido podia ser aberto e quebrado. Agora ele não abre nem quebra: quem achar ganha o prêmio direto.</li>
+    </ul>
+    <h4>Clans</h4>
+    <ul>
+      <li>Quem sai de um clan espera <b>1 hora</b> para entrar em outro, criar um ou voltar ao mesmo. O <b>/clan leave</b> avisa antes e pede confirmação. Quem foi expulso espera só para voltar ao clan de onde saiu, e quando o clan é desfeito só o líder espera (<a href="https://github.com/mateusrovedaa/minevates/issues/76">#76</a>, ideia do Rafael, feito pelo Bernardo).</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>20/12 <span>atualização com reinício</span></summary><div>
+    <h4>Correções</h4>
+    <ul>
+      <li>Ao descer do happy ghast com shift, você fica em pé em cima dele: antes, descendo com o ghast subindo, o jogador atravessava o ghast e caía (<a href="https://github.com/mateusrovedaa/minevates/issues/118">#118</a>, feito pelo Rafael).</li>
+      <li>Trial chambers: os cofres acendem quando você chega perto, aceitam a chave e soltam a recompensa, um item por vez. Cada jogador abre cada cofre uma vez. Os barris das trial chambers agora vêm com loot.</li>
+      <li>Passos Profundos funciona: com a bota encantada você nada mais rápido (<a href="https://github.com/mateusrovedaa/minevates/issues/113">#113</a>). Agilidade (andar agachado mais rápido) também passa a valer.</li>
+      <li>Andaime em andaime monta a estrutura: clicando na lateral vai para o topo da coluna, clicando no topo cresce para a frente (<a href="https://github.com/mateusrovedaa/minevates/issues/114">#114</a>).</li>
+      <li>Quem dorme aparece deitado na cama para os outros e levanta ao lado dela, não mais dentro do chão (<a href="https://github.com/mateusrovedaa/minevates/issues/106">#106</a>).</li>
+      <li>O pistão não empurra mais spawner, baú de cobre, estante, ninho de abelha e outros blocos com conteúdo, que perdiam os itens (<a href="https://github.com/mateusrovedaa/minevates/issues/67">#67</a>).</li>
+      <li>A proteção do spawn e dos Terrenos do mundo normal não vale mais no Nether e no End nas mesmas coordenadas: o End Crystal perto do centro do End volta a explodir, e TNT e pistão funcionam no Nether embaixo de um Terreno do mundo normal (<a href="https://github.com/mateusrovedaa/minevates/issues/89">#89</a>; o Gui achou o problema e mandou a primeira correção).</li>
+      <li>Shulker box não entra mais dentro de outra shulker box (<a href="https://github.com/mateusrovedaa/minevates/issues/128">#128</a>).</li>
+      <li>Trilho colocado ao lado de outro não entorta mais os que já estavam ligados: a curva fica como no jogo original (<a href="https://github.com/mateusrovedaa/minevates/issues/130">#130</a>).</li>
+    </ul>
+    <h4>Desempenho</h4>
+    <ul>
+      <li>Menos travadas: o servidor não fica mais parado esperando um plugin lento, depois de 200 ms ele segue o tick (<a href="https://github.com/mateusrovedaa/minevates/issues/95">#95</a>).</li>
+      <li>Novo gerenciador de memória no servidor. Estamos acompanhando o uso nos próximos dias.</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>16/12 <span>atualização com reinício</span></summary><div>
+    <h4>Correções</h4>
+    <ul>
+      <li>Pular na plantação de outro jogador não estraga mais a terra arada: dentro de terrenos e no território de um clan pacífico, pisar vale como quebrar bloco e é bloqueado (<a href="https://github.com/mateusrovedaa/minevates/issues/103">#103</a>).</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>16/12, tarde: clan pacífico e canais de chat <span>atualização com reinício</span></summary><div>
+    <h4>Clan pacífico (<a href="https://github.com/mateusrovedaa/minevates/issues/103">#103</a>)</h4>
+    <ul>
+      <li>O líder pode tornar o clan pacífico com <b>/clan pacifico</b> (o comando explica tudo; <b>/clan pacifico confirmar</b> liga). É de graça e só dá para desfazer 7 dias depois.</li>
+      <li>O clan abre mão de competir: o PvP de todos fica desligado e o clan não entra na guerra de clans.</li>
+      <li>Em troca, nos terrenos dos membros e até 16 blocos em volta, quem é de fora não quebra, não coloca blocos, não usa balde e não fere animais. Quem chega vê o aviso, e um holograma fica na casa do clan. Tentativas de griefing avisam a staff.</li>
+    </ul>
+    <h4>Chat (<a href="https://github.com/mateusrovedaa/minevates/issues/60">#60</a>, feito pelo Rafael)</h4>
+    <ul>
+      <li>O chat agora tem três canais: <b>[G]</b> Global, <b>[P]</b> Perto (até 100 blocos) e <b>[C]</b> Clan. Você recebe os três.</li>
+      <li><b>Quem entra fala no Perto.</b> Para falar com todo mundo, use <code>/g &lt;mensagem&gt;</code>. O jogo lembra disso nas suas 3 primeiras mensagens.</li>
+      <li><code>/g</code>, <code>/p</code> e <code>/cc</code> sem mensagem trocam o canal em que você fala, até sair do servidor. <code>/chats</code> explica tudo no jogo.</li>
+      <li>Quem está silenciado também não fala no chat do clan.</li>
+    </ul>
+    <h4>Mudanças</h4>
+    <ul>
+      <li><b>/back</b> agora só leva ao lugar da sua última morte e custa 30 pilas. <b>/rtp</b> tem 3 usos grátis por dia; depois, cada um custa 50 pilas.</li>
+    </ul>
+    <h4>Correções</h4>
+    <ul>
+      <li>Dia e chuva iguais para todos: quem voltava do Nether ou do End, ou renascia, podia ver dia enquanto o servidor estava de noite e chovendo.</li>
+      <li>A tag do clan e o símbolo de PvP (⚔ ou ☮) aparecem certos para quem está no Nether ou no End. Antes, um clan que desligava o PvP continuava com a espada para quem estava em outro mundo.</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>16/12 <span>atualização com reinício</span></summary><div>
+    <h4>Correções</h4>
+    <ul>
+      <li>A pesca voltou a funcionar: a boia fica na superfície da água em vez de afundar, o peixe se aproxima e morde, e puxar na hora traz o peixe (<a href="https://github.com/mateusrovedaa/minevates/issues/91">#91</a>, avisado pelo Gustavo).</li>
+    </ul>
+  </div></details>
+
+  <details class="log"><summary>16/12: menos lag, farm de ferro de volta e mobs perto da base <span>atualização com reinício</span></summary><div>
+    <h4>Melhorias</h4>
+    <ul>
+      <li>Bem menos lag perto das farms: o servidor travava por até 11 segundos quando alguém abria um portão em cima da farm de ferro, e os aldeões dela pesavam mais que todo o resto. Com gente na base, cada tick do servidor caiu de 33 ms para cerca de 9 ms (<a href="https://github.com/mateusrovedaa/minevates/issues/81">#81</a>).</li>
+      <li>Monstros voltam a nascer perto de quem está jogando: as cavernas escuras muito abaixo da base enchiam o limite de monstros. Agora monstro a mais de 64 blocos acima ou abaixo do jogador mais perto não nasce nem fica, e a vaga vai para perto de você (<a href="https://github.com/mateusrovedaa/minevates/issues/81">#81</a>).</li>
+      <li>Itens iguais no chão viram um item só, com a quantidade em cima (como "x300"). Pegar continua igual, e as farms que derrubam muito item pesam bem menos (<a href="https://github.com/mateusrovedaa/minevates/issues/83">#83</a>, feito pelo Gui).</li>
+    </ul>
+    <h4>Correções</h4>
+    <ul>
+      <li>A farm de ferro voltou a dar golem: depois de um reinício, a cama do aldeão que estava dormindo ficava "ocupada" para sempre, e nenhum aldeão conseguia dormir nela de novo. As camas da farm foram liberadas e isso não acontece mais (<a href="https://github.com/mateusrovedaa/minevates/pull/92">#92</a>).</li>
+      <li>Iron golem nasce em farm com piso de água corrente, como no jogo oficial (<a href="https://github.com/mateusrovedaa/minevates/issues/88">#88</a>, corrigido pelo Gui).</li>
+      <li>Aldeões voltam a repor as trocas depois que a chunk deles descarrega e volta, e depois de um reinício (<a href="https://github.com/mateusrovedaa/minevates/issues/85">#85</a>, corrigido pelo Gui).</li>
     </ul>
   </div></details>
 
@@ -557,7 +714,10 @@ details.log li b{color:var(--ink)}
 <section class="band alt" id="apoio"><div class="wrap">
   <h2>Quem faz acontecer</h2>
   <div class="card apoio">
+    <div>
     <p>O Minevates é um projeto do <a href="https://dati.dev.br">DATI</a> (Diretório Acadêmico de Tecnologia da Informação), feito por diversão e sem ligação oficial com a universidade. O servidor roda na infraestrutura da <a href="https://endhosting.com.br">End Hosting</a>, empresa de hospedagem de servidores de Minecraft que apoia o projeto. O professor Mateus Roveda ajuda na configuração e manutenção do servidor.</p>
+    <p>O código do servidor é aberto, no <a href="https://github.com/mateusrovedaa/minevates" rel="noopener">GitHub</a>: lá dá para reportar bugs, sugerir ideias nas issues e mandar correções. Várias das novidades vieram de alunos.</p>
+    </div>
     <div class="apoio-logos"><a href="https://dati.dev.br" aria-label="DATI"><img src="/minevates/dati-logo.svg" alt="DATI" width="110" height="110" style="width:110px"></a><a href="https://endhosting.com.br" rel="noopener"><img src="/minevates/end-hosting.png" alt="End Hosting" width="280" height="108"></a></div>
   </div>
 </div></section>
@@ -565,7 +725,7 @@ details.log li b{color:var(--ink)}
 <footer class="band"><div class="wrap">
   <img src="/minevates/icone.png" alt="" width="36" height="36">
   <span>Minevates · Minecraft Java 26.3 · backup diário às 4h</span>
-  <span><a id="foot-whats" href="#">Grupo do WhatsApp</a> · <a id="foot-discord" href="#">Discord</a> · <a href="https://dati.dev.br">dati.dev.br</a></span>
+  <span><a id="foot-whats" href="#">Grupo do WhatsApp</a> · <a id="foot-discord" href="#">Discord</a> · <a href="https://github.com/mateusrovedaa/minevates" rel="noopener">GitHub</a> · <a href="https://dati.dev.br">dati.dev.br</a></span>
 </div></footer>
 
 <script src="/minevates/guia.js?v=2"></script>

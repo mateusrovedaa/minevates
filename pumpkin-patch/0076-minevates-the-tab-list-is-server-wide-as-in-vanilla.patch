@@ -1,0 +1,157 @@
+From 4fbc4591cd671b00f94263f9ed527372b3e9cc19 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Mon, 21 Dec 2026 17:00:52 -0300
+Subject: [PATCH] minevates: the tab list is server-wide, as in vanilla
+
+Changing worlds (portal, /tp to another dimension, respawn in another dimension) sent CRemovePlayerInfo to the players of the world left behind, so the player vanished from their tab list; a joining player only got, and was only sent to, the players of its own world. Vanilla keeps one tab list for the whole server (PlayerList).
+
+World::remove_player sends the removal only when the player leaves the server (fire_event), to the players of every world. spawn_java_player sends the new player's entry to every world and the entries of every world's players to the new player. Tab-list updates (game mode, latency, display name, order, listed) go through Player::broadcast_tab_list, to every world.
+---
+ crates/pumpkin-core/src/entity/player.rs | 29 ++++++++++++------------
+ crates/pumpkin-core/src/world/mod.rs     | 27 ++++++++++++++++++----
+ 2 files changed, 38 insertions(+), 18 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+index 011af12c7..f38c115fc 100644
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -1274,6 +1274,15 @@ impl Player {
+         false
+     }
+ 
++    // MINEVATES PATCH: the tab list is server-wide, as in vanilla (`PlayerList.broadcastAll`):
++    // tab-list updates reach players in every world, not only the one this player is in.
++    pub fn broadcast_tab_list(&self, packet: &CPlayerInfoUpdate<'_>) {
++        match self.world().server.upgrade() {
++            Some(server) => server.broadcast_packet_all(packet),
++            None => self.world().broadcast_packet_all(packet),
++        }
++    }
++
+     pub fn set_display_name(&self, display_name: Option<TextComponent>) {
+         let mut guard = self
+             .display_name
+@@ -1281,8 +1290,7 @@ impl Player {
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
+         *guard = display_name;
+         // Update the tab list for everyone
+-        let world = self.world();
+-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
++        self.broadcast_tab_list(&CPlayerInfoUpdate::new(
+             PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
+             &[pumpkin_protocol::java::client::play::Player {
+                 uuid: self.gameprofile.id,
+@@ -1304,8 +1312,7 @@ impl Player {
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
+         *guard = name;
+-        let world = self.world();
+-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
++        self.broadcast_tab_list(&CPlayerInfoUpdate::new(
+             PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
+             &[pumpkin_protocol::java::client::play::Player {
+                 uuid: self.gameprofile.id,
+@@ -1316,8 +1323,7 @@ impl Player {
+ 
+     pub fn set_tab_list_order(&self, order: i32) {
+         self.tab_list_order.store(order, Ordering::Relaxed);
+-        let world = self.world();
+-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
++        self.broadcast_tab_list(&CPlayerInfoUpdate::new(
+             PlayerInfoFlags::UPDATE_LIST_PRIORITY.bits(),
+             &[pumpkin_protocol::java::client::play::Player {
+                 uuid: self.gameprofile.id,
+@@ -1328,8 +1334,7 @@ impl Player {
+ 
+     pub fn set_tab_list_latency(&self, latency: i32) {
+         self.tab_list_latency.store(latency, Ordering::Relaxed);
+-        let world = self.world();
+-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
++        self.broadcast_tab_list(&CPlayerInfoUpdate::new(
+             PlayerInfoFlags::UPDATE_LATENCY.bits(),
+             &[pumpkin_protocol::java::client::play::Player {
+                 uuid: self.gameprofile.id,
+@@ -1341,7 +1346,7 @@ impl Player {
+     pub fn set_tab_list_listed(&self, listed: bool) {
+         self.tab_list_listed.store(listed, Ordering::Relaxed);
+         let world = self.world();
+-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
++        self.broadcast_tab_list(&CPlayerInfoUpdate::new(
+             PlayerInfoFlags::UPDATE_LISTED.bits(),
+             &[pumpkin_protocol::java::client::play::Player {
+                 uuid: self.gameprofile.id,
+@@ -6385,11 +6390,7 @@ impl Player {
+             .entity
+             .no_physics
+             .store(gamemode == GameMode::Spectator, Ordering::Relaxed);
+-        self.living_entity
+-            .entity
+-            .world
+-            .load()
+-            .broadcast_packet_all(&CPlayerInfoUpdate::new(
++        self.broadcast_tab_list(&CPlayerInfoUpdate::new(
+                 PlayerInfoFlags::UPDATE_GAME_MODE.bits(),
+                 &[pumpkin_protocol::java::client::play::Player {
+                     uuid: self.gameprofile.id,
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 291104cc6..fd3524b00 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -4567,7 +4567,11 @@ impl World {
+         }];
+         let player_info_update = CPlayerInfoUpdate::new(Self::TAB_LIST_ADD_FLAGS, &java_player);
+ 
+-        self.broadcast_editioned(&player_info_update, &bedrock_player_list);
++        // MINEVATES PATCH: the tab list is server-wide, as in vanilla (`PlayerList`): the new
++        // player shows up for players in every world, and sees the players of every world.
++        for world in server.worlds.load().iter() {
++            world.broadcast_editioned(&player_info_update, &bedrock_player_list);
++        }
+ 
+         // If the player has a custom tab_list_name, send an update for it
+         if let Some(tab_list_name) = player.get_tab_list_name() {
+@@ -4576,7 +4580,7 @@ impl World {
+                 uuid: gameprofile.id,
+                 actions: &actions,
+             }];
+-            self.broadcast_packet_all(&CPlayerInfoUpdate::new(
++            server.broadcast_packet_all(&CPlayerInfoUpdate::new(
+                 PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
+                 &java_player,
+             ));
+@@ -4585,7 +4589,8 @@ impl World {
+         // Here, we send all the infos of players who already joined.
+         let mut players_tab_list_names = Vec::new();
+         {
+-            let players = self.players.load();
++            // MINEVATES PATCH: from every world (see above)
++            let players = server.get_all_players();
+             let mut data_to_process = Vec::new();
+             for p in players
+                 .iter()
+@@ -6302,7 +6307,21 @@ impl World {
+                 }],
+             };
+ 
+-            self.broadcast_editioned(&CRemovePlayerInfo::new(&[uuid]), &bedrock_remove_player);
++            // MINEVATES PATCH: the tab list is server-wide, as in vanilla: a player only leaves
++            // it when leaving the server (`fire_event`), for players in every world. Changing
++            // worlds keeps the entry (the new world re-adds it in `add_arriving_player`).
++            if fire_event {
++                let uuids = [uuid];
++                let remove = CRemovePlayerInfo::new(&uuids);
++                match self.server.upgrade() {
++                    Some(server) => {
++                        for world in server.worlds.load().iter() {
++                            world.broadcast_editioned(&remove, &bedrock_remove_player);
++                        }
++                    }
++                    None => self.broadcast_editioned(&remove, &bedrock_remove_player),
++                }
++            }
+ 
+             self.broadcast_editioned(
+                 &CRemoveEntities::new(&[entity_id.into()]),
+-- 
+2.55.0
+

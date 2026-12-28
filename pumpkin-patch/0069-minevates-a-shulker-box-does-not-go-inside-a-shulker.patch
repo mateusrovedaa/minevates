@@ -1,0 +1,331 @@
+From dd3c0c483a282062428e8ad513d1cf7b3499c507 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sat, 19 Dec 2026 23:41:30 -0300
+Subject: [PATCH] minevates: a shulker box does not go inside a shulker box
+
+The shulker box screen was the generic 9x3 chest screen, whose NormalSlot
+accepts any item. ShulkerBoxBlockEntity::is_valid_slot_for refuses
+#minecraft:shulker_boxes, but only hoppers and droppers asked it, so a normal
+click, shift-click, number-key swap or drag put a shulker box inside another.
+
+Give the shulker box its own screen (window type minecraft:shulker_box, like
+vanilla ShulkerBoxMenu) whose ShulkerBoxSlot asks the inventory. The generic
+slot keeps accepting everything: vanilla chest, barrel and hopper slots do not
+consult the container either.
+---
+ .../src/block/blocks/shulker_box.rs           |   4 +-
+ .../src/generic_container_screen_handler.rs   | 210 +++++++++++++++++-
+ crates/pumpkin-inventory/src/slot.rs          |  34 +++
+ 3 files changed, 241 insertions(+), 7 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/shulker_box.rs b/crates/pumpkin-core/src/block/blocks/shulker_box.rs
+index d00d3ee4..264f051c 100644
+--- a/crates/pumpkin-core/src/block/blocks/shulker_box.rs
++++ b/crates/pumpkin-core/src/block/blocks/shulker_box.rs
+@@ -17,7 +17,7 @@ use pumpkin_data::block_properties::ShulkerBoxProperties;
+ use pumpkin_data::translation;
+ use pumpkin_data::{BlockDirection, BlockStateId, FacingExt};
+ use pumpkin_inventory::Inventory;
+-use pumpkin_inventory::generic_container_screen_handler::create_generic_9x3;
++use pumpkin_inventory::generic_container_screen_handler::create_shulker_box;
+ use pumpkin_inventory::player::player_inventory::PlayerInventory;
+ use pumpkin_inventory::screen_handler::{
+     InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
+@@ -36,7 +36,7 @@ impl ScreenHandlerFactory for ShulkerBoxScreenFactory {
+         player_inventory: &Arc<PlayerInventory>,
+         player: &dyn InventoryPlayer,
+     ) -> Option<SharedScreenHandler> {
+-        let handler = create_generic_9x3(sync_id, player_inventory, self.0.clone(), player);
++        let handler = create_shulker_box(sync_id, player_inventory, self.0.clone(), player);
+         let screen_handler_arc = Arc::new(Mutex::new(handler));
+ 
+         Some(screen_handler_arc as SharedScreenHandler)
+diff --git a/crates/pumpkin-inventory/src/generic_container_screen_handler.rs b/crates/pumpkin-inventory/src/generic_container_screen_handler.rs
+index e8ddd0a6..5497fec4 100644
+--- a/crates/pumpkin-inventory/src/generic_container_screen_handler.rs
++++ b/crates/pumpkin-inventory/src/generic_container_screen_handler.rs
+@@ -17,7 +17,7 @@ use pumpkin_data::{item_stack::ItemStack, screen::WindowType};
+ use crate::{
+     player::player_inventory::PlayerInventory,
+     screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour},
+-    slot::NormalSlot,
++    slot::{NormalSlot, ShulkerBoxSlot},
+ };
+ 
+ /// Creates a generic 9x3 container (single chest).
+@@ -80,6 +80,26 @@ pub fn create_generic_3x3(
+     )
+ }
+ 
++// MINEVATES PATCH: the shulker box screen uses `ShulkerBoxSlot`, so no click puts a shulker
++// box inside a shulker box.
++/// Creates a shulker box container (9x3, container slots refuse shulker boxes).
++pub fn create_shulker_box(
++    sync_id: u8,
++    player_inventory: &Arc<PlayerInventory>,
++    inventory: Arc<dyn Inventory>,
++    player: &dyn InventoryPlayer,
++) -> GenericContainerScreenHandler {
++    GenericContainerScreenHandler::new(
++        WindowType::ShulkerBox,
++        sync_id,
++        player_inventory,
++        inventory,
++        3,
++        9,
++        player.is_spectator(),
++    )
++}
++
+ /// Creates a hopper container (5 slots).
+ ///
+ /// Hoppers have a single row of 5 slots.
+@@ -158,12 +178,15 @@ impl GenericContainerScreenHandler {
+ 
+     /// Adds slots for the container's inventory grid.
+     fn add_inventory_slots(&mut self) {
++        let shulker = self.behaviour.window_type == Some(WindowType::ShulkerBox);
+         for i in 0..self.rows {
+             for j in 0..self.columns {
+-                self.add_slot(Arc::new(NormalSlot::new(
+-                    self.inventory.clone(),
+-                    (j + i * self.columns) as usize,
+-                )));
++                let index = (j + i * self.columns) as usize;
++                if shulker {
++                    self.add_slot(Arc::new(ShulkerBoxSlot::new(self.inventory.clone(), index)));
++                } else {
++                    self.add_slot(Arc::new(NormalSlot::new(self.inventory.clone(), index)));
++                }
+             }
+         }
+     }
+@@ -232,3 +255,180 @@ impl ScreenHandler for GenericContainerScreenHandler {
+         stack_left
+     }
+ }
++
++// MINEVATES PATCH: no click path puts a shulker box inside a shulker box.
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::SimpleInventory;
++    use crate::entity_equipment::EntityEquipment;
++    use crate::inventory::Clearable;
++    use pumpkin_data::tag::Taggable;
++    use pumpkin_data::{
++        data_component_impl::EquipmentSlot, item::Item, sound::Sound, statistic::StatisticCategory,
++    };
++    use pumpkin_protocol::java::{
++        client::play::{
++            CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
++            CSetPlayerInventory, CSetSelectedSlot,
++        },
++        server::play::SlotActionType,
++    };
++    use std::sync::Mutex;
++
++    /// Refuses shulker boxes like `ShulkerBoxBlockEntity::is_valid_slot_for`.
++    struct ShulkerInv(SimpleInventory);
++
++    impl Clearable for ShulkerInv {
++        fn clear(&self) {
++            self.0.clear();
++        }
++    }
++
++    impl Inventory for ShulkerInv {
++        fn size(&self) -> usize {
++            self.0.size()
++        }
++        fn is_empty(&self) -> bool {
++            self.0.is_empty()
++        }
++        fn get_stack(&self, slot: usize) -> ItemStack {
++            self.0.get_stack(slot)
++        }
++        fn remove_stack(&self, slot: usize) -> ItemStack {
++            self.0.remove_stack(slot)
++        }
++        fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
++            self.0.remove_stack_specific(slot, amount)
++        }
++        fn set_stack(&self, slot: usize, stack: ItemStack) {
++            self.0.set_stack(slot, stack);
++        }
++        fn is_valid_slot_for(&self, _slot: usize, stack: &ItemStack) -> bool {
++            !stack
++                .item
++                .has_tag(&pumpkin_data::tag::Item::MINECRAFT_SHULKER_BOXES)
++        }
++        fn as_any(&self) -> &dyn Any {
++            self
++        }
++    }
++
++    struct DummyPlayer {
++        inventory: Arc<PlayerInventory>,
++    }
++
++    impl InventoryPlayer for DummyPlayer {
++        fn as_any(&self) -> &dyn Any {
++            self
++        }
++        fn drop_item(&self, _item: ItemStack, _retain_ownership: bool) {}
++        fn get_inventory(&self) -> Arc<PlayerInventory> {
++            self.inventory.clone()
++        }
++        fn has_infinite_materials(&self) -> bool {
++            false
++        }
++        fn is_creative(&self) -> bool {
++            false
++        }
++        fn experience_level(&self) -> i32 {
++            0
++        }
++        fn add_experience_levels(&self, _levels: i32) {}
++        fn enchantment_seed(&self) -> i32 {
++            0
++        }
++        fn set_enchantment_seed(&self, _seed: i32) {}
++        fn enqueue_inventory_packet(
++            &self,
++            _packet: &CSetContainerContent,
++            _window_type: Option<WindowType>,
++        ) {
++        }
++        fn enqueue_slot_packet(
++            &self,
++            _packet: &CSetContainerSlot,
++            _window_type: Option<WindowType>,
++            _total_slots: usize,
++        ) {
++        }
++        fn enqueue_cursor_packet(&self, _packet: &CSetCursorItem) {}
++        fn enqueue_property_packet(
++            &self,
++            _packet: &CSetContainerProperty,
++            _window_type: Option<WindowType>,
++        ) {
++        }
++        fn enqueue_slot_set_packet(&self, _packet: &CSetPlayerInventory) {}
++        fn enqueue_set_held_item_packet(&self, _packet: &CSetSelectedSlot) {}
++        fn enqueue_equipment_change(&self, _slot: &EquipmentSlot, _stack: &ItemStack) {}
++        fn award_experience(&self, _amount: i32) {}
++        fn increment_stat(&self, _category: StatisticCategory, _stat_id: i32, _amount: i32) {}
++        fn play_block_sound(&self, _sound: Sound, _pitch: f32) {}
++    }
++
++    /// Runs every insert path (pickup, shift-click, number key, one-slot drag) with a shulker
++    /// box and a dirt block; returns how many shulker boxes ended in the container.
++    fn shulkers_inside(shulker_screen: bool) -> usize {
++        let player_inventory = Arc::new(PlayerInventory::new(
++            Arc::new(Mutex::new(EntityEquipment::new())),
++            Arc::new(rustc_hash::FxHashMap::default()),
++        ));
++        let player = DummyPlayer {
++            inventory: player_inventory.clone(),
++        };
++        let inv: Arc<dyn Inventory> = Arc::new(ShulkerInv(SimpleInventory::new(27)));
++        let mut handler = if shulker_screen {
++            create_shulker_box(1, &player_inventory, inv.clone(), &player)
++        } else {
++            create_generic_9x3(1, &player_inventory, inv.clone(), &player)
++        };
++        let box_stack = || ItemStack::new(1, &Item::SHULKER_BOX);
++        let hotbar0 = 54; // container 0..27, main 27..54, hotbar 54..63
++
++        // Pickup: shulker box on the cursor, left click on container slot 0.
++        *handler.get_behaviour().cursor_stack.lock().unwrap() = box_stack();
++        handler.on_slot_click(0, 0, SlotActionType::Pickup, &player);
++        *handler.get_behaviour().cursor_stack.lock().unwrap() = ItemStack::EMPTY.clone();
++
++        // One-slot drag ends as a pickup.
++        *handler.get_behaviour().cursor_stack.lock().unwrap() = box_stack();
++        handler.on_slot_click(-999, 0, SlotActionType::QuickCraft, &player);
++        handler.on_slot_click(1, 1, SlotActionType::QuickCraft, &player);
++        handler.on_slot_click(-999, 2, SlotActionType::QuickCraft, &player);
++        *handler.get_behaviour().cursor_stack.lock().unwrap() = ItemStack::EMPTY.clone();
++
++        // Shift-click from the hotbar.
++        handler.get_behaviour().slots[hotbar0].set_stack(box_stack());
++        handler.on_slot_click(hotbar0 as i32, 0, SlotActionType::QuickMove, &player);
++        handler.get_behaviour().slots[hotbar0].set_stack(ItemStack::EMPTY.clone());
++
++        // Number key 1 over empty container slot 5, then over slot 6 holding dirt.
++        player_inventory.set_stack(0, box_stack());
++        handler.on_slot_click(5, 0, SlotActionType::Swap, &player);
++        player_inventory.set_stack(0, box_stack());
++        inv.set_stack(6, ItemStack::new(1, &Item::DIRT));
++        handler.on_slot_click(6, 0, SlotActionType::Swap, &player);
++
++        // Other items still go in.
++        *handler.get_behaviour().cursor_stack.lock().unwrap() = ItemStack::new(1, &Item::STONE);
++        handler.on_slot_click(10, 0, SlotActionType::Pickup, &player);
++        assert_eq!(inv.get_stack(10).item.id, Item::STONE.id);
++
++        (0..27)
++            .filter(|&i| inv.get_stack(i).item.id == Item::SHULKER_BOX.id)
++            .count()
++    }
++
++    #[test]
++    fn shulker_box_screen_refuses_shulker_boxes() {
++        assert_eq!(shulkers_inside(true), 0);
++    }
++
++    #[test]
++    fn chest_screen_still_takes_shulker_boxes() {
++        // Pickup, drag, shift-click and both number-key swaps all land.
++        assert_eq!(shulkers_inside(false), 5);
++    }
++}
+diff --git a/crates/pumpkin-inventory/src/slot.rs b/crates/pumpkin-inventory/src/slot.rs
+index e8cdfaed..fd898652 100644
+--- a/crates/pumpkin-inventory/src/slot.rs
++++ b/crates/pumpkin-inventory/src/slot.rs
+@@ -279,6 +279,40 @@ impl Slot for NormalSlot {
+     }
+ }
+ 
++// MINEVATES PATCH: shulker box screen slot (vanilla `ShulkerBoxSlot`). `NormalSlot::can_insert`
++// is always true, so every click path (pickup, shift-click, number-key swap, drag) let a shulker
++// box into a shulker box. This slot asks the inventory, which refuses `#minecraft:shulker_boxes`.
++/// A container slot that only accepts what [`Inventory::is_valid_slot_for`] allows.
++pub struct ShulkerBoxSlot(pub NormalSlot);
++
++impl ShulkerBoxSlot {
++    pub fn new(inventory: Arc<dyn Inventory>, index: usize) -> Self {
++        Self(NormalSlot::new(inventory, index))
++    }
++}
++
++impl Slot for ShulkerBoxSlot {
++    fn get_inventory(&self) -> Arc<dyn Inventory> {
++        self.0.get_inventory()
++    }
++
++    fn get_index(&self) -> usize {
++        self.0.index
++    }
++
++    fn set_id(&self, id: usize) {
++        self.0.set_id(id);
++    }
++
++    fn can_insert(&self, stack: &ItemStack) -> bool {
++        self.0.inventory.is_valid_slot_for(self.0.index, stack)
++    }
++
++    fn mark_dirty(&self) {
++        self.0.mark_dirty();
++    }
++}
++
+ /// An armor equipment slot.
+ ///
+ /// Restricts which items can be placed based on the equipment slot type:
+-- 
+2.55.0
+

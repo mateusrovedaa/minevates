@@ -162,6 +162,9 @@ pub struct Config {
     pub chat_format: String,
     /// MINEVATES PATCH: `/p` (perto) reaches players in the same world within this many blocks.
     pub local_chat_radius: f64,
+    /// MINEVATES PATCH: channel plain chat goes to when a player joins: "perto" or "global". Empty =
+    /// global without the [G] mark, as the chat was before the channels (see `canal`).
+    pub default_channel: String,
     /// Lines sent to a player on join: {name} {online}.
     pub motd: Vec<String>,
     /// Lines broadcast in turn every `announce-interval` seconds (0 or empty = off).
@@ -239,6 +242,7 @@ impl Default for Config {
             msg_format: "&7[&f{from} &7-> &f{to}&7] &f{message}".into(),
             chat_format: "{prefix}{name}{suffix}&7: &f{message}".into(),
             local_chat_radius: 100.0,
+            default_channel: String::new(),
             motd: Vec::new(),
             announcements: Vec::new(),
             announce_interval: 600,
@@ -729,10 +733,21 @@ pub struct ShopCategory {
     pub title: String,
     /// Item shown in the menu.
     pub icon: String,
+    // MINEVATES PATCH: optional category description and a highlighted menu row.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lore: Vec<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub highlight: bool,
+    /// MINEVATES PATCH: optional console command for a direct category shortcut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     /// Slot in the menu (0..=44); missing = the next free one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<u32>,
 }
+
+// MINEVATES PATCH: omit the default highlight flag from generated shop files.
+fn is_false(value: &bool) -> bool { !*value }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -784,7 +799,7 @@ fn shop_price(p: f64) -> Option<f64> {
 impl Shop {
     /// The file written on first use.
     pub fn sample(th: bool) -> Shop {
-        let cat = |title: &str, icon: &str| ShopCategory { title: title.into(), icon: icon.into(), slot: None };
+        let cat = |title: &str, icon: &str| ShopCategory { title: title.into(), icon: icon.into(), ..Default::default() };
         let mut categories = BTreeMap::new();
         categories.insert("blocks".to_owned(), cat(if th { "&aบล็อก" } else { "&aBlocks" }, "minecraft:stone"));
         categories.insert("food".to_owned(), cat(if th { "&6อาหาร" } else { "&6Food" }, "minecraft:bread"));
@@ -841,7 +856,8 @@ impl Shop {
                 notes.push(format!("item {}: sell {} is above buy {}, lowered", i.item, i.sell, i.buy));
                 i.sell = i.buy;
             }
-            if i.buy <= 0.0 && i.sell <= 0.0 {
+            // MINEVATES PATCH: free command buttons open screens.
+            if i.buy <= 0.0 && i.sell <= 0.0 && i.command.as_ref().is_none_or(|cmd| cmd.trim().is_empty()) {
                 notes.push(format!("item {}: no usable price", i.item));
                 return false;
             }
@@ -872,6 +888,20 @@ impl Shop {
         }
         out.sort();
         out
+    }
+
+    // MINEVATES PATCH: decoration fills only unoccupied cells of highlighted rows.
+    pub fn menu_panes(&self) -> Vec<usize> {
+        let menu = self.menu();
+        let mut occupied = [false; SHOP_MENU];
+        let mut highlighted = [false; SHOP_MENU / 9];
+        for (slot, name) in &menu {
+            occupied[*slot] = true;
+            if self.categories.get(name).is_some_and(|category| category.highlight) {
+                highlighted[*slot / 9] = true;
+            }
+        }
+        (0..SHOP_MENU).filter(|slot| highlighted[*slot / 9] && !occupied[*slot]).collect()
     }
 
     /// Items of a category by place: index in `items` for every slot of every page.
@@ -1169,6 +1199,9 @@ pub struct Holos {
     pub holos: BTreeMap<String, Holo>,
     /// (dimension, entity UUID) of deleted holograms whose entity could not be reached yet.
     pub remove: Vec<(String, String)>,
+    /// MINEVATES PATCH: holograms other plugins asked for (IPC `holo`), made when a player is
+    /// near enough for the chunk to be loaded. `uuid` is empty until then.
+    pub criar: BTreeMap<String, Holo>,
 }
 
 /// Hologram text as typed (`line one|line two` or `\n`) to the text shown.
@@ -1190,9 +1223,41 @@ pub fn read_varint(bytes: &[u8]) -> Option<i32> {
     None
 }
 
+/// MINEVATES PATCH (#74): new balance for a money request from another plugin, or why it is
+/// refused. `saved(new)` puts the new balance in memory and says whether it reached the disk. Only
+/// a withdrawal is refused when it did not: the caller hands out what was paid for on "ok", and a crash must not
+/// undo the payment. A deposit or set stays in memory and is written by the next save that works,
+/// since the plugins that pay (rewards, quests, crates, /clan disband) would otherwise lose it.
+pub fn ipc_money(kind: &str, balance: f64, amount: f64, saved: impl FnOnce(f64) -> bool) -> Result<f64, &'static str> {
+    let new = match kind {
+        "balance" => return Ok(balance),
+        _ if !amount.is_finite() || amount < 0.0 => return Err("bad amount"),
+        "withdraw" if balance < amount => return Err("not enough money"),
+        "withdraw" => credit(balance, -amount),
+        "set" => credit(0.0, amount),
+        _ => credit(balance, amount),
+    };
+    if new != balance && !saved(new) && kind == "withdraw" {
+        return Err("could not save");
+    }
+    Ok(new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsaved_money_only_refuses_withdrawals() {
+        let unsaved = |_| false;
+        assert_eq!(ipc_money("deposit", 100.0, 50.0, unsaved), Ok(150.0));
+        assert_eq!(ipc_money("set", 100.0, 20.0, unsaved), Ok(20.0));
+        assert_eq!(ipc_money("withdraw", 100.0, 30.0, unsaved), Err("could not save"));
+        assert_eq!(ipc_money("withdraw", 100.0, 30.0, |_| true), Ok(70.0));
+        assert_eq!(ipc_money("withdraw", 10.0, 30.0, |_| panic!("no change to save")), Err("not enough money"));
+        assert_eq!(ipc_money("deposit", 10.0, -1.0, unsaved), Err("bad amount"));
+        assert_eq!(ipc_money("balance", 10.0, 0.0, unsaved), Ok(10.0));
+    }
 
     #[test]
     fn amounts() {
@@ -1357,6 +1422,10 @@ mod tests {
         let d = s.items.last().unwrap();
         assert_eq!((d.item.as_str(), d.buy, d.sell), ("minecraft:diamond", 10.0, 10.0));
         assert!(!s.categories.contains_key("a b"));
+        // MINEVATES PATCH: zero-price command buttons remain usable, unlike unpriced trades.
+        s.items.push(ShopItem { item: "minecraft:chest".into(), category: "ores".into(), buy: 0.0, sell: 0.0, slot: None, command: Some("market abrir {player}".into()), name: None, lore: Vec::new() });
+        assert!(s.clean().is_empty());
+        assert!(s.items.iter().any(|item| item.command.is_some()));
         // The sample survives a round trip through TOML
         let text = toml::to_string_pretty(&Shop::sample(false)).unwrap();
         let back: Shop = toml::from_str(&text).unwrap();
@@ -1364,6 +1433,31 @@ mod tests {
         // A hand-written file with only some keys loads
         let hand: Shop = toml::from_str("[categories.x]\nicon = \"stone\"\n[[items]]\nitem = \"stone\"\ncategory = \"x\"\nbuy = 3\n").unwrap();
         assert_eq!((hand.items[0].buy, hand.items[0].sell, hand.items[0].slot), (3.0, 0.0, None));
+    }
+
+    #[test]
+    fn shop_category_command_survives_configuration() {
+        let shop: Shop = toml::from_str("[categories.mercado]\ntitle = 'Mercado'\ncommand = 'market abrir {player}'\n").unwrap();
+        assert_eq!(shop.categories["mercado"].command.as_deref(), Some("market abrir {player}"));
+        let old: Shop = toml::from_str("[categories.blocks]\nicon = 'stone'\n").unwrap();
+        assert_eq!(old.categories["blocks"].command, None);
+        assert!(old.categories["blocks"].lore.is_empty());
+        assert!(!old.categories["blocks"].highlight);
+        let text = toml::to_string(&old).unwrap();
+        assert!(!text.contains("highlight") && !text.contains("lore"));
+    }
+
+    // MINEVATES PATCH: rows may contain multiple real categories; decoration never replaces them.
+    #[test]
+    fn highlighted_category_row_preserves_occupied_slots() {
+        let mut shop = Shop::default();
+        shop.categories.insert("market".into(), ShopCategory { slot: Some(31), highlight: true, ..Default::default() });
+        shop.categories.insert("other".into(), ShopCategory { slot: Some(30), ..Default::default() });
+        shop.categories.insert("ordinary".into(), ShopCategory::default());
+        assert_eq!(shop.menu_panes(), vec![27, 28, 29, 32, 33, 34, 35]);
+        assert!(shop.menu().iter().any(|(slot, name)| *slot == 30 && name == "other"));
+        shop.categories.get_mut("market").unwrap().highlight = false;
+        assert!(shop.menu_panes().is_empty());
     }
 
     #[test]

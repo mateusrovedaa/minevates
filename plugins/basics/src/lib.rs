@@ -1,5 +1,6 @@
 //! Basics: server essentials for Pumpkin (CMI-style feature set, MCSV's own code).
 //! `store` and `lang` are plain Rust; `plugin` is the WASM glue.
+pub mod canal;
 pub mod lang;
 pub mod store;
 

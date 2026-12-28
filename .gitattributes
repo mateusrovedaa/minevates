@@ -1,0 +1,2 @@
+# MINEVATES: scripts de shell sempre com LF, mesmo editados no Windows (senão o bash dá "\r: command not found").
+*.sh text eol=lf

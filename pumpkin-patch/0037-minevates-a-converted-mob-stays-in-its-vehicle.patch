@@ -1,0 +1,101 @@
+From 4f14428bed03d78f4f1ac1ba4705a3647c07e755 Mon Sep 17 00:00:00 2001
+From: guilherme-possebon
+ <47215500+guilherme-possebon@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 19:50:06 +0000
+Subject: [PATCH] minevates: a converted mob stays in its vehicle
+
+Vanilla ConversionType.SINGLE.convert puts the new mob in the old one's
+vehicle (startRiding(vehicle, true, false)). Pumpkin's convert_to never read
+the vehicle, so a villager infected by a zombie inside a minecart came out of
+it as a zombie villager (same for lightning, pig to zombified piglin and the
+other conversions). Mount the converted mob after the old one is removed, which
+frees its seat. Adds a unit test.
+---
+ .../pumpkin-core/src/entity/mob/conversion.rs | 62 +++++++++++++++++++
+ 1 file changed, 62 insertions(+)
+
+diff --git a/crates/pumpkin-core/src/entity/mob/conversion.rs b/crates/pumpkin-core/src/entity/mob/conversion.rs
+index 5b806a346..29d6232a5 100644
+--- a/crates/pumpkin-core/src/entity/mob/conversion.rs
++++ b/crates/pumpkin-core/src/entity/mob/conversion.rs
+@@ -48,11 +48,23 @@ pub fn convert_to(
+     convert_single(from, to, params);
+     after_conversion(to);
+     let leash_holder = from_entity.get_leash_holder();
++    // MINEVATES PATCH: vanilla `ConversionType.SINGLE.convert` puts the new mob in the old
++    // one's vehicle (`startRiding(vehicle, true, false)`); Pumpkin left it on foot, so a
++    // villager infected in a minecart came out of it as a zombie villager.
++    let vehicle = from_entity.get_vehicle();
+     world.spawn_entity(converted.clone());
+     if let Some(holder) = leash_holder {
+         converted.get_entity().attach_leash(&holder);
+     }
+     from_entity.remove();
++    // MINEVATES PATCH: mount only after the old mob is removed, which frees its seat.
++    if let Some(vehicle) = vehicle
++        && !vehicle.get_entity().is_removed()
++    {
++        vehicle
++            .get_entity()
++            .add_passenger_forced(vehicle.clone(), converted.clone());
++    }
+     Some(converted)
+ }
+ 
+@@ -343,3 +355,53 @@ impl ConversionTracker {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::entity::ai::test_support::world;
++    use pumpkin_util::math::vector3::Vector3;
++
++    type TestResult = Result<(), Box<dyn std::error::Error>>;
++
++    // MINEVATES PATCH: vanilla `ConversionType.SINGLE.convert` keeps the converted mob riding.
++    #[tokio::test]
++    async fn converted_mob_stays_in_the_vehicle() -> TestResult {
++        let folder = tempfile::tempdir()?;
++        let world = world(&folder);
++        let pos = Vector3::new(0.5, 64.0, 0.5);
++        let cart = from_type(&EntityType::MINECART, pos, &world, uuid::Uuid::new_v4());
++        world.spawn_entity(cart.clone());
++        let villager = from_type(&EntityType::VILLAGER, pos, &world, uuid::Uuid::new_v4());
++        world.spawn_entity(villager.clone());
++        assert!(
++            cart.get_entity()
++                .add_passenger_forced(cart.clone(), villager.clone())
++        );
++
++        let mob = villager.get_mob().ok_or("villager is a mob")?;
++        let converted = convert_to(
++            mob,
++            &EntityType::ZOMBIE_VILLAGER,
++            ConversionParams::single(true, true),
++            |_| {},
++        )
++        .ok_or("conversion failed")?;
++
++        let passengers = cart
++            .get_entity()
++            .passengers
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .clone();
++        assert_eq!(passengers.len(), 1);
++        assert_eq!(
++            passengers[0].get_entity().entity_id,
++            converted.get_entity().entity_id
++        );
++        assert!(converted.get_entity().has_vehicle());
++
++        world.level.shutdown().await;
++        Ok(())
++    }
++}
+-- 
+2.56.0.windows.2
+

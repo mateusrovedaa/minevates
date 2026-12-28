@@ -1,0 +1,153 @@
+From d3230fdd7bac12222ddcb4e09f64798a454ac18a Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sat, 19 Dec 2026 21:31:43 -0300
+Subject: [PATCH] minevates: structure barrels keep their loot table
+
+The barrel block entity dropped LootTable on load, so every barrel placed by a
+structure with loot (trial chamber corridors and intersections) came out
+empty. Keep the pending loot table and seed like chests (vanilla
+RandomizableContainerBlockEntity) and fill the barrel on the first open by a
+non-spectator.
+---
+ .../pumpkin-core/src/block/blocks/barrel.rs   |  9 +++
+ .../pumpkin-core/src/block/blocks/chests.rs   |  6 +-
+ .../pumpkin-core/src/block/entities/barrel.rs | 62 ++++++++++++++++---
+ 3 files changed, 68 insertions(+), 9 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/barrel.rs b/crates/pumpkin-core/src/block/blocks/barrel.rs
+index 18e13e97..261d76e3 100644
+--- a/crates/pumpkin-core/src/block/blocks/barrel.rs
++++ b/crates/pumpkin-core/src/block/blocks/barrel.rs
+@@ -79,6 +79,15 @@ impl BlockBehaviour for BarrelBlock {
+         args: GetScreenHandlerFactoryArgs<'_>,
+     ) -> Option<Box<dyn ScreenHandlerFactory>> {
+         let block_entity = args.world.get_block_entity(args.position)?;
++        // MINEVATES PATCH: fill a structure barrel from its loot table on first open, like
++        // chests (spectators only look).
++        if args.player.gamemode.load() != pumpkin_util::GameMode::Spectator {
++            crate::block::blocks::chests::unpack_loot_table(
++                args.world,
++                &block_entity,
++                Some(args.player.as_ref()),
++            );
++        }
+         let inventory = block_entity.get_inventory()?;
+         Some(Box::new(BarrelScreenFactory(inventory)))
+     }
+diff --git a/crates/pumpkin-core/src/block/blocks/chests.rs b/crates/pumpkin-core/src/block/blocks/chests.rs
+index 4fb55850..54ae2b46 100644
+--- a/crates/pumpkin-core/src/block/blocks/chests.rs
++++ b/crates/pumpkin-core/src/block/blocks/chests.rs
+@@ -205,7 +205,11 @@ impl Drop for LootEventDispatch {
+ }
+ 
+ /// Vanilla `RandomizableContainer.unpackLootTable`: fills the chest from its pending loot table once.
+-fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Option<&Player>) {
++pub(crate) fn unpack_loot_table(
++    world: &World,
++    entity: &Arc<dyn BlockEntity>,
++    player: Option<&Player>,
++) {
+     // Fired before the loot lock -> a handler reading this chest would unpack it again.
+     // A cancel still clears the key, the chest just stays empty.
+     // TODO let `LootGenerateEvent` carry the container, context and generated items so a plugin can edit the loot.
+diff --git a/crates/pumpkin-core/src/block/entities/barrel.rs b/crates/pumpkin-core/src/block/entities/barrel.rs
+index 6ff81a9d..e009ce60 100644
+--- a/crates/pumpkin-core/src/block/entities/barrel.rs
++++ b/crates/pumpkin-core/src/block/entities/barrel.rs
+@@ -31,6 +31,11 @@ pub struct BarrelBlockEntity {
+     // Viewer
+     viewers: ViewerCountTracker,
+     pub metadata: super::ContainerMetadata,
++    // MINEVATES PATCH: barrels keep a pending `LootTable` like chests (vanilla
++    // `RandomizableContainerBlockEntity`). It was dropped on load, so every structure barrel
++    // with loot (trial chamber corridors and intersections) came out empty.
++    pub loot_table: std::sync::Mutex<Option<String>>,
++    pub loot_table_seed: i64,
+ }
+ 
+ impl BlockEntity for BarrelBlockEntity {
+@@ -53,24 +58,63 @@ impl BlockEntity for BarrelBlockEntity {
+             comparator_dirty: AtomicBool::new(false),
+             viewers: ViewerCountTracker::new(),
+             metadata: super::ContainerMetadata::from_nbt(nbt),
++            loot_table: std::sync::Mutex::new(nbt.get_string("LootTable").map(str::to_owned)),
++            loot_table_seed: nbt.get_long("LootTableSeed").unwrap_or(0),
+         };
+ 
+-        pumpkin_inventory::sync_read_items_from_nbt(
+-            nbt,
+-            barrel
+-                .items
+-                .get_mut()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+-        );
++        // Like chests: saved items only count when no loot table is pending.
++        if !barrel.has_loot_table() {
++            pumpkin_inventory::sync_read_items_from_nbt(
++                nbt,
++                barrel
++                    .items
++                    .get_mut()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner),
++            );
++        }
+ 
+         barrel
+     }
+ 
+     fn write_nbt(&self, nbt: &mut NbtCompound) {
+-        self.write_inventory_nbt(nbt, true);
++        if let Some(key) = self.loot_table_key() {
++            nbt.put_string("LootTable", key);
++            if self.loot_table_seed != 0 {
++                nbt.put_long("LootTableSeed", self.loot_table_seed);
++            }
++        } else {
++            self.write_inventory_nbt(nbt, true);
++        }
+         self.metadata.write_nbt(nbt);
+     }
+ 
++    fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
++        if crate::world::loot::unpack_loot_into_slots(
++            &self.loot_table,
++            self.loot_table_seed,
++            &self.items,
++            |key, seed| generate(key, seed),
++        )
++        .is_some()
++        {
++            self.mark_dirty();
++        }
++    }
++
++    fn loot_table_key(&self) -> Option<String> {
++        self.loot_table
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .clone()
++    }
++
++    fn has_loot_table(&self) -> bool {
++        self.loot_table
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .is_some()
++    }
++
+     fn apply_item_components(&self, stack: &ItemStack) {
+         self.metadata.apply_item_components(stack);
+         let mut items = self
+@@ -175,6 +219,8 @@ impl BarrelBlockEntity {
+             comparator_dirty: AtomicBool::new(false),
+             viewers: ViewerCountTracker::new(),
+             metadata: super::ContainerMetadata::default(),
++            loot_table: std::sync::Mutex::new(None),
++            loot_table_seed: 0,
+         }
+     }
+ 
+-- 
+2.55.0
+

@@ -116,6 +116,16 @@ impl Map {
         found
     }
 
+    /// A flag denied at a block, for events with no player. MINEVATES PATCH: only in `world` when
+    /// the event says which (Pumpkin patch 0066); without it, a region at these coordinates in any
+    /// world counts, as before (one in the overworld spawn also stopped explosions in the End).
+    pub fn denied_in(&self, flag: &str, world: Option<&str>, x: i32, y: i32, z: i32) -> bool {
+        match world {
+            Some(w) => self.say(flag, w, x, y, z, None) == Say::Deny,
+            None => self.regions.iter().any(|r| self.say(flag, &r.world, x, y, z, None) == Say::Deny),
+        }
+    }
+
     /// A yes-or-no flag at a block for a player (`None` = not a player). Members of the region
     /// that decides pass the flags of their own region for `build`, `interact` and `entry`.
     pub fn say(&self, flag: &str, world: &str, x: i32, y: i32, z: i32, player: Option<&str>) -> Say {
@@ -139,6 +149,19 @@ impl Map {
 
     pub fn get_mut(&mut self, world: &str, id: &str) -> Option<&mut Region> {
         self.regions.iter_mut().find(|r| r.id == id && (r.world == world || !r.global()))
+    }
+
+    /// MINEVATES PATCH: the non-global regions of `world` that touch the columns from (x1, z1) to (x2, z2) and refuse
+    /// `flag` to `player` (claims asks before making or growing a claim: a /claim had made one inside the spawn).
+    /// ponytail: a region with `allow` inside a `deny` one does not open a hole here; add when a region needs it.
+    pub fn denied_area(&self, flag: &str, world: &str, (x1, z1): (i32, i32), (x2, z2): (i32, i32), player: Option<&str>) -> Vec<String> {
+        let (ax, bx, az, bz) = (x1.min(x2), x1.max(x2), z1.min(z2), z1.max(z2));
+        self.regions
+            .iter()
+            .filter(|r| !r.global() && r.world == world && r.min[0] <= bx && r.max[0] >= ax && r.min[2] <= bz && r.max[2] >= az)
+            .filter(|r| r.flags.get(flag).is_some_and(|v| v == "deny") && !player.is_some_and(|p| r.knows(p)))
+            .map(|r| r.id.clone())
+            .collect()
     }
 
     /// The non-global regions a block is in, as their ids (to see when a player walks in).
@@ -206,6 +229,19 @@ mod tests {
     }
 
     #[test]
+    fn a_region_only_counts_in_the_event_world() {
+        let mut m = map();
+        let mut ow_spawn = Region::new("spawn-ow", "minecraft:overworld", [-36, -64, -36], [36, 320, 36]);
+        ow_spawn.flags.insert("explosions".into(), "deny".into());
+        m.regions.push(ow_spawn);
+        assert!(m.denied_in("explosions", Some("minecraft:overworld"), 0, 70, 0));
+        assert!(!m.denied_in("explosions", Some("minecraft:the_end"), 0, 70, 0));
+        assert!(!m.denied_in("explosions", Some("minecraft:overworld"), 100, 70, 100));
+        // Old Pumpkin, no world: a region at these coordinates in any world counts
+        assert!(m.denied_in("explosions", None, 0, 70, 0));
+    }
+
+    #[test]
     fn members_build_where_others_cannot() {
         let m = map();
         assert_eq!(m.say("build", "w", -5, 50, -5, Some("x")), Say::Deny);
@@ -213,6 +249,17 @@ mod tests {
         // Members do not pass pvp
         assert_eq!(m.say("pvp", "w", -5, 50, -5, Some("m")), Say::Deny);
         assert_eq!(m.ids_at("w", 2, 50, 2), vec!["spawn".to_owned(), "arena".to_owned()]);
+    }
+
+    #[test]
+    fn area_touching_a_region_that_refuses_building() {
+        let m = map();
+        assert_eq!(m.denied_area("build", "w", (-20, -20), (-10, -10), Some("x")), vec!["spawn".to_owned()]);
+        assert_eq!(m.denied_area("build", "w", (-10, -10), (-20, -20), Some("x")), vec!["spawn".to_owned()]);
+        // Members, another world, or outside it
+        assert!(m.denied_area("build", "w", (-20, -20), (-10, -10), Some("m")).is_empty());
+        assert!(m.denied_area("build", "other", (-20, -20), (-10, -10), Some("x")).is_empty());
+        assert!(m.denied_area("build", "w", (-200, -200), (-150, -150), Some("x")).is_empty());
     }
 
     #[test]

@@ -8,22 +8,28 @@
 //! mcbot <host:port> <name> "<script>"
 //! script steps separated by `;`:
 //!   wait <seconds>     cmd <command without />     chat <message>
-//!   move <dx> <dy> <dz> (relative walk, one packet)  quit
+//!   move <dx> <dy> <dz> [0] (relative walk, one packet; 0 = in the air)  quit
+//!   look <yaw> [pitch]  (turn; 0 = south, 90 = west, 180 = north, -90 = east)
 //!   dig <x> <y> <z> [seconds]   place <x> <y> <z> [face]   drop   slot <0-8>
 //!   (block coordinates accept `~` and `~N`, relative to the block the bot stands in)
 //!   click <slot> [button] [mode]  (in the window the server opened)   closewin
 //!   button <id>  (press a button of the open window, e.g. an enchanting table offer 0-2)
+//!   trade <i>  (pick villager offer i in the open merchant window; then `click 2 0 1` buys)
 //!   beacon <effect id> [effect id]  (choose the effects in an open beacon; speed is 0)
 //!   useitem [yaw] [pitch]  (right click into the air with the held item; pitch 90 = down)
+//!   shoot [yaw] [pitch] [seconds]  (aim, draw a held bow/trident, hold, and release)
+//!   fish <n> [seconds] [yaw] [pitch]  (cast a held fishing rod, reel in when it bites: FISHED or NOBITE)
 //!   dialog <id>  (press a dialog button that sends that custom click)   input <flags>  (keys held)
-//!   respawn  (after a death)
+//!   respawn  (after a death)   vehicle <x> <y> <z>  (move the vehicle the bot drives, as a driving client does)
+//!   stats  (ask for the statistics; prints `STATS <id>=<value> ...` of the custom ones, 1 = play_time)
+//!   leavebed  (get out of the bed)
 //!   interact <entity id | type=N>   (right click an entity; ids come from the `ENTITY <id>
 //!   type=<n>` lines, `type=N` means the newest entity of that type)   attack <same>
 //! `MCBOT_FIND=a,b` prints `FOUND <text> in <packet>` for every play packet that carries one of
 //! these strings: enough to see an item model or a font reach the client without reading items.
 //! `MCBOT_META=1` prints what entities are told: `META <entity id> <index>:<value> ...` for
 //! entity data (the value types of display entities are read; another type ends the line as
-//! `<index>:type<n>..`), `PASSENGERS <vehicle> [ids]`, `LINK <leashed> <holder>`, `REMOVED [ids]`. It also counts every
+//! `<index>:type<n>..`), `SYNC <id> x y z` (absolute position of another entity), `PASSENGERS <vehicle> [ids]`, `LINK <leashed> <holder>`, `REMOVED [ids]`. It also counts every
 //! play packet: the step `counts` prints `COUNTS <packet>=<n> ...` and `MOVES type<n>=<count>
 //! ...` (movement packets by the type of the entity that moved) since the last `counts`.
 //! Also printed: `BLOCK x y z <state id>` for single block updates, `WINDOW id type title`,
@@ -233,13 +239,25 @@ struct Pos {
 }
 
 fn play_move(conn: &Arc<Mutex<Conn>>, p: Pos) {
+    play_move_ground(conn, p, true);
+}
+
+fn play_move_ground(conn: &Arc<Mutex<Conn>>, p: Pos, ground: bool) {
+    let (yaw, pitch) = *LOOK.lock().unwrap();
+    play_move_rot(conn, p, yaw, pitch, ground);
+}
+
+/// Where the bot looks (`look` step); every movement packet carries it.
+static LOOK: Mutex<(f32, f32)> = Mutex::new((0.0, 0.0));
+
+fn play_move_rot(conn: &Arc<Mutex<Conn>>, p: Pos, yaw: f32, pitch: f32, ground: bool) {
     let mut b = Vec::new();
     for v in [p.x, p.y, p.z] {
         b.extend_from_slice(&v.to_be_bytes());
     }
-    b.extend_from_slice(&0f32.to_be_bytes());
-    b.extend_from_slice(&0f32.to_be_bytes());
-    b.push(0x01); // on ground
+    b.extend_from_slice(&yaw.to_be_bytes());
+    b.extend_from_slice(&pitch.to_be_bytes());
+    b.push(u8::from(ground)); // 0x01 = on ground
     let _ = conn.lock().unwrap().send(sb::play::MOVE_PLAYER_POS_ROT.0, &b);
 }
 
@@ -272,6 +290,17 @@ fn action(status: i32, at: (i32, i32, i32), seq: i32) -> Vec<u8> {
     b.push(1);
     put_varint(&mut b, seq);
     b
+}
+
+/// Use-item packet: main hand, next sequence, aim direction.
+fn send_use_item(conn: &Arc<Mutex<Conn>>, seq: &mut i32, yaw: f32, pitch: f32) {
+    *seq += 1;
+    let mut b = Vec::new();
+    put_varint(&mut b, 0);
+    put_varint(&mut b, *seq);
+    b.extend_from_slice(&yaw.to_be_bytes());
+    b.extend_from_slice(&pitch.to_be_bytes());
+    let _ = conn.lock().unwrap().send(sb::play::USE_ITEM.0, &b);
 }
 
 /// The play packets a test looks for by name; the rest are shown by number.
@@ -436,7 +465,9 @@ fn main() {
     let counts = Arc::new(Mutex::new(std::collections::BTreeMap::<i32, u64>::new()));
     let moves = Arc::new(Mutex::new(std::collections::BTreeMap::<i32, u64>::new()));
     let (done_tx, done_rx) = mpsc::channel::<()>();
+    let bite = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
+        let bite = bite.clone();
         let conn = conn.clone();
         let pos = pos.clone();
         let window = window.clone();
@@ -487,20 +518,50 @@ fn main() {
                     let _rot = r.take(3);
                     let data = r.varint().unwrap_or(-1);
                     println!("ENTITY {eid} type={kind} data={data}");
+                } else if meta && id == cb::play::ENTITY_POSITION_SYNC.0 {
+                    // MINEVATES PATCH: where the server says another entity is, for tests/bots/cama-posicao.sh
+                    let eid = r.varint().unwrap_or(-1);
+                    let _path = r.varint(); // 26.3: 0 = straight to the position
+                    let xyz: Vec<f64> = (0..3)
+                        .filter_map(|_| r.take(8).map(|b| f64::from_be_bytes(b.try_into().unwrap())))
+                        .collect();
+                    if let [x, y, z] = xyz[..] {
+                        println!("SYNC {eid} {x:.3} {y:.3} {z:.3}");
+                    }
+                    *moves.lock().unwrap().entry(kinds.get(&eid).copied().unwrap_or(-1)).or_insert(0) += 1;
                 } else if meta
                     && [cb::play::MOVE_ENTITY_POS.0, cb::play::MOVE_ENTITY_POS_ROT.0, cb::play::MOVE_ENTITY_ROT.0, cb::play::ROTATE_HEAD.0, cb::play::ENTITY_POSITION_SYNC.0, cb::play::TELEPORT_ENTITY.0].contains(&id)
                 {
                     // Movement by entity type: how much the server says about entities that only ride
                     let kind = r.varint().and_then(|eid| kinds.get(&eid).copied()).unwrap_or(-1);
                     *moves.lock().unwrap().entry(kind).or_insert(0) += 1;
-                } else if meta && id == cb::play::SET_ENTITY_DATA.0 {
+                } else if id == cb::play::SET_ENTITY_DATA.0 {
                     let eid = r.varint().unwrap_or(-1);
-                    println!("META {eid} {}", entity_data(&mut r));
+                    let data = entity_data(&mut r);
+                    // A fishing bobber (type 160) whose "biting" flag (index 9) turned on: the `fish` step reels in
+                    if kinds.get(&eid) == Some(&160) && data.split(' ').any(|d| d == "9:true") {
+                        bite.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    if meta {
+                        println!("META {eid} {data}");
+                    }
                 } else if meta && id == cb::play::SET_PASSENGERS.0 {
                     let vehicle = r.varint().unwrap_or(-1);
                     let n = r.varint().unwrap_or(0);
                     let ids: Vec<String> = (0..n).filter_map(|_| r.varint()).map(|v| v.to_string()).collect();
                     println!("PASSENGERS {vehicle} [{}]", ids.join(","));
+                } else if id == cb::play::AWARD_STATS.0 {
+                    // The `stats` step's answer: category, statistic and value of each one; only
+                    // the custom ones (category 8, e.g. 1 = play_time) are printed, as `id=value`
+                    let n = r.varint().unwrap_or(0);
+                    let mut custom = Vec::new();
+                    for _ in 0..n {
+                        let (Some(cat), Some(stat), Some(value)) = (r.varint(), r.varint(), r.varint()) else { break };
+                        if cat == 8 {
+                            custom.push(format!("{stat}={value}"));
+                        }
+                    }
+                    println!("STATS {}", custom.join(" "));
                 } else if meta && id == cb::play::SET_ENTITY_LINK.0 {
                     let (attached, holder) = (r.i32().unwrap_or(-1), r.i32().unwrap_or(-1));
                     println!("LINK {attached} {holder}");
@@ -561,6 +622,24 @@ fn main() {
                     if let Some(raw) = r.take(8) {
                         let (x, y, z) = unpack_pos(i64::from_be_bytes(raw.try_into().unwrap_or([0; 8])));
                         println!("BLOCK {x} {y} {z} {}", r.varint().unwrap_or(-1));
+                    }
+                } else if id == cb::play::SECTION_BLOCKS_UPDATE.0 {
+                    // Several blocks of one section in a tick: printed one by one, like BLOCK_UPDATE
+                    if let Some(raw) = r.take(8) {
+                        let s = i64::from_be_bytes(raw.try_into().unwrap_or([0; 8]));
+                        let (sx, sy, sz) = ((s >> 42) as i32, (s << 44 >> 44) as i32, (s << 22 >> 42) as i32);
+                        for _ in 0..r.varint().unwrap_or(0) {
+                            let mut v = 0i64;
+                            for i in 0..10 {
+                                let Some(b) = r.take(1).map(|b| b[0]) else { break };
+                                v |= i64::from(b & 0x7f) << (7 * i);
+                                if b & 0x80 == 0 {
+                                    break;
+                                }
+                            }
+                            let (x, z, y) = (sx * 16 + (v >> 8 & 15) as i32, sz * 16 + (v >> 4 & 15) as i32, sy * 16 + (v & 15) as i32);
+                            println!("BLOCK {x} {y} {z} {}", v >> 12);
+                        }
                     }
                 } else if id == cb::play::OPEN_SCREEN.0 {
                     let (wid, kind) = (r.varint().unwrap_or(0), r.varint().unwrap_or(0));
@@ -681,12 +760,38 @@ fn main() {
                     println!("INFOREMOVE {}", r.varint().unwrap_or(0));
                 } else if id == cb::play::RESPAWN.0 {
                     println!("RESPAWN");
+                } else if id == cb::play::GAME_EVENT.0 {
+                    // 1 rain starts, 2 rain stops, 7 rain level, 8 thunder level
+                    let ev = r.take(1).map_or(-1, |b| i32::from(b[0]));
+                    let v = r.take(4).map_or(0.0, |b| f32::from_be_bytes(b.try_into().unwrap_or([0; 4])));
+                    println!("GAMEEVENT {ev} {v}");
+                } else if id == cb::play::SET_TIME.0 {
+                    // game time, then the clock updates (a day clock only comes at a join or a set)
+                    let _ = r.take(8);
+                    println!("TIME clocks={}", r.varint().unwrap_or(-1));
                 } else if id == cb::play::MAP_ITEM_DATA.0 {
                     // map id, scale, locked, optional icons, then the patch: columns, rows, x, z, data
                     let map = r.varint().unwrap_or(-1);
                     let _scale_locked = r.take(2);
                     let icons = if r.take(1).is_some_and(|b| b[0] != 0) { r.varint().unwrap_or(0) } else { 0 };
-                    if icons > 0 {
+                    let mut parsed_icons = true;
+                    let mut icon_coords = Vec::new();
+                    for _ in 0..icons.max(0) {
+                        let Some(kind) = r.varint() else {
+                            parsed_icons = false;
+                            break;
+                        };
+                        let Some(bytes) = r.take(4) else {
+                            parsed_icons = false;
+                            break;
+                        };
+                        if bytes[3] != 0 {
+                            parsed_icons = false;
+                            break;
+                        }
+                        icon_coords.push(format!("{kind}:{},{}", bytes[0] as i8, bytes[1] as i8));
+                    }
+                    if !parsed_icons {
                         println!("MAP {map} icons={icons} (patch not read)");
                     } else {
                         let cols = r.take(1).map_or(0, |b| b[0]);
@@ -696,7 +801,11 @@ fn main() {
                         // A cheap fingerprint of the picture: the sum of its colour bytes and how many are not empty
                         let sum: u64 = data.iter().map(|b| u64::from(*b)).sum();
                         let filled = data.iter().filter(|b| **b >= 4).count();
-                        println!("MAP {map} {cols}x{rows}+{x}+{z} bytes={len} filled={filled} sum={sum}");
+                        if icons > 0 {
+                            println!("MAP {map} icons={icons} {cols}x{rows}+{x}+{z} bytes={len} filled={filled} sum={sum} list=[{}]", icon_coords.join(";"));
+                        } else {
+                            println!("MAP {map} {cols}x{rows}+{x}+{z} bytes={len} filled={filled} sum={sum}");
+                        }
                     }
                 }
             }
@@ -732,12 +841,21 @@ fn main() {
                 let _ = conn.lock().unwrap().send(sb::play::CHAT.0, &b);
                 println!("SENT {rest}");
             }
+            "look" => {
+                // look <yaw> [pitch]: turn the bot (yaw 0 = south, 90 = west, 180 = north, -90 = east)
+                let v: Vec<f32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                *LOOK.lock().unwrap() = (v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0));
+                if let Some(p) = *pos.lock().unwrap() {
+                    play_move(&conn, p);
+                }
+            }
             "move" => {
                 let d: Vec<f64> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
                 let cur = *pos.lock().unwrap();
-                if let (Some(p), [dx, dy, dz]) = (cur, d.as_slice()) {
+                // move <dx> <dy> <dz> [0]: a trailing 0 moves in the air (the server counts the fall)
+                if let (Some(p), [dx, dy, dz, rest @ ..]) = (cur, d.as_slice()) {
                     let np = Pos { x: p.x + dx, y: p.y + dy, z: p.z + dz };
-                    play_move(&conn, np);
+                    play_move_ground(&conn, np, rest.first() != Some(&0.0));
                     *pos.lock().unwrap() = Some(np);
                 }
             }
@@ -790,14 +908,46 @@ fn main() {
                 // useitem [yaw] [pitch]: right click with the held item into the air (buckets, food);
                 // pitch 90 looks straight down
                 let v: Vec<f32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
-                seq += 1;
-                let mut b = Vec::new();
-                put_varint(&mut b, 0);
-                put_varint(&mut b, seq);
-                b.extend_from_slice(&v.first().copied().unwrap_or(0.0).to_be_bytes());
-                b.extend_from_slice(&v.get(1).copied().unwrap_or(90.0).to_be_bytes());
-                let _ = conn.lock().unwrap().send(sb::play::USE_ITEM.0, &b);
+                send_use_item(&conn, &mut seq, v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(90.0));
                 println!("USEDITEM");
+            }
+            "shoot" => {
+                // shoot [yaw] [pitch] [seconds]: aim, draw a held bow/trident, hold, and release
+                let v: Vec<f64> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                let yaw = v.first().copied().unwrap_or(0.0) as f32;
+                let pitch = v.get(1).copied().unwrap_or(0.0) as f32;
+                let hold = v.get(2).copied().unwrap_or(1.1);
+                if let Some(p) = *pos.lock().unwrap() {
+                    play_move_rot(&conn, p, yaw, pitch, true);
+                }
+                send_use_item(&conn, &mut seq, yaw, pitch);
+                std::thread::sleep(Duration::from_secs_f64(hold));
+                seq += 1;
+                // 26.3 numbering: 6 = release item in use
+                let _ = conn.lock().unwrap().send(sb::play::PLAYER_ACTION.0, &action(6, (0, 0, 0), seq));
+                println!("SHOT {yaw} {pitch}");
+            }
+            "fish" => {
+                // fish <n> [seconds] [yaw] [pitch]: cast, reel in when the bobber bites, n times;
+                // prints FISHED for each bite caught in time, NOBITE when none came in `seconds`
+                let v: Vec<f32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                let (n, limite) = (v.first().copied().unwrap_or(1.0) as u32, v.get(1).copied().unwrap_or(60.0));
+                let (yaw, pitch) = (v.get(2).copied().unwrap_or(0.0), v.get(3).copied().unwrap_or(30.0));
+                for _ in 0..n {
+                    bite.store(false, std::sync::atomic::Ordering::Relaxed);
+                    send_use_item(&conn, &mut seq, yaw, pitch);
+                    let inicio = Instant::now();
+                    while !bite.load(std::sync::atomic::Ordering::Relaxed) && inicio.elapsed().as_secs_f32() < limite {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    let mordeu = bite.load(std::sync::atomic::Ordering::Relaxed);
+                    send_use_item(&conn, &mut seq, yaw, pitch);
+                    println!("{}", if mordeu { "FISHED" } else { "NOBITE" });
+                    std::thread::sleep(Duration::from_millis(1500));
+                    if !mordeu {
+                        break;
+                    }
+                }
             }
             "click" => {
                 // click <slot> [button 0=left 1=right] [mode 0=pickup 1=shift]: in the open window
@@ -814,6 +964,15 @@ fn main() {
                     b.push(0); // nothing predicted on the cursor
                     let _ = conn.lock().unwrap().send(sb::play::CONTAINER_CLICK.0, &b);
                     println!("CLICKED {wid} {slot}");
+                }
+            }
+            "trade" => {
+                // trade <offer index>: pick a villager offer in the open merchant window
+                if let Ok(i) = rest.trim().parse::<i32>() {
+                    let mut b = Vec::new();
+                    put_varint(&mut b, i);
+                    let _ = conn.lock().unwrap().send(sb::play::SELECT_TRADE.0, &b);
+                    println!("TRADE {i}");
                 }
             }
             "button" => {
@@ -878,6 +1037,33 @@ fn main() {
                 put_varint(&mut b, 0);
                 let _ = conn.lock().unwrap().send(sb::play::CLIENT_COMMAND.0, &b);
                 println!("RESPAWNING");
+            }
+            "stats" => {
+                // stats: ask for the statistics screen (client command 1); the answer prints `STATS`
+                let mut b = Vec::new();
+                put_varint(&mut b, 1);
+                let _ = conn.lock().unwrap().send(sb::play::CLIENT_COMMAND.0, &b);
+            }
+            "vehicle" => {
+                // vehicle <x> <y> <z>: where the driven vehicle is now (ServerboundMoveVehicle),
+                // sent every tick by a client that drives a horse, boat or happy ghast
+                let v: Vec<f64> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                if let [x, y, z] = v[..] {
+                    let mut b = Vec::new();
+                    for c in [x, y, z] {
+                        b.extend_from_slice(&c.to_be_bytes());
+                    }
+                    b.extend_from_slice(&0f32.to_be_bytes());
+                    b.extend_from_slice(&0f32.to_be_bytes());
+                    b.push(0); // not on the ground
+                    let _ = conn.lock().unwrap().send(sb::play::MOVE_VEHICLE.0, &b);
+                    println!("VEHICLE {x:.2} {y:.2} {z:.2}");
+                }
+            }
+            "leavebed" => {
+                // MINEVATES PATCH: press "Leave bed" (player command 0 since 1.21.6)
+                let _ = conn.lock().unwrap().send(sb::play::PLAYER_COMMAND.0, &[0, 0, 0]);
+                println!("LEAVEBED");
             }
             "input" => {
                 // input <flags>: the keys held (1 forward, 2 back, 4 left, 8 right, 16 jump,

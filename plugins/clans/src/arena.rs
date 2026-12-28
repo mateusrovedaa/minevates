@@ -68,7 +68,8 @@ impl Default for ArenaCfg {
             chamada_min: 5,
             limite_min: 30,
             saque_seg: 60,
-            livres: ["cc", "guerra", "msg", "tell", "w", "r", "m"].map(String::from).to_vec(),
+            // MINEVATES PATCH: the chat channels of Basics too
+            livres: ["cc", "g", "global", "p", "perto", "chats", "guerra", "msg", "tell", "w", "r", "m"].map(String::from).to_vec(),
         }
     }
 }
@@ -213,6 +214,9 @@ mod tests {
         assert!(!a.dentro("minecraft:overworld", (300.0, 228.0, -300.0)), "stands are out");
         assert!(!a.dentro("minecraft:the_nether", (300.0, 210.0, -300.0)));
         assert!(a.livre("/cc vamo"));
+        for canal in ["/g oi", "/p oi", "/global", "/perto", "/chats"] {
+            assert!(a.livre(canal), "{canal}");
+        }
         assert!(a.livre("minecraft:msg x oi"));
         assert!(!a.livre("spawn"));
         assert!(!a.livre("clan home"));

@@ -1,0 +1,146 @@
+From 591de45e95c50859a561ba5155b55e3fe688dc35 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sat, 19 Dec 2026 22:40:13 -0300
+Subject: [PATCH] minevates: no damage event for a hit the cooldown discards;
+ timestamps in latest.log
+
+damage_with_context fired EntityDamageEvent (a call into every listening plugin) before the damage cooldown check, so a mob standing in lava fired one each tick of its invulnerability. A hit the cooldown throws away now returns before the event, as in Bukkit, whose event comes after that check (freezing, which can still grow 5x, keeps the old order). The log file also gets the console's logging.timestamp, which only reached the console. Issue #95.
+---
+ crates/pumpkin-core/src/entity/living.rs | 12 ++++++++
+ crates/pumpkin-core/src/lib.rs           | 37 +++++++++++++++---------
+ crates/pumpkin-core/src/logging.rs       | 20 ++++++++++++-
+ 3 files changed, 55 insertions(+), 14 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+index 44ab28ce..a1d46b40 100644
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -4259,6 +4259,18 @@ impl LivingEntity {
+         // Like vanilla, negative damage is still a hit, just of zero.
+         amount = amount.max(0.0);
+ 
++        // MINEVATES PATCH: a hit that the damage cooldown throws away fires no plugin event, like
++        // Bukkit (its EntityDamageEvent comes after this check). A golem standing in lava used to
++        // fire one every tick of its invulnerability (issue #95). The same check runs again below,
++        // with the amount the plugins and the helmet left. Freezing is left out: it can still grow 5x.
++        if self.hurt_cooldown.load(Relaxed) > 10
++            && damage_type != DamageType::FREEZE
++            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_COOLDOWN)
++            && amount <= self.last_damage_taken.load()
++        {
++            return false;
++        }
++
+         let mut damage_event =
+             crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+                 self.entity.entity_id,
+diff --git a/crates/pumpkin-core/src/lib.rs b/crates/pumpkin-core/src/lib.rs
+index 97c78cfd..fc0c5536 100644
+--- a/crates/pumpkin-core/src/lib.rs
++++ b/crates/pumpkin-core/src/lib.rs
+@@ -80,6 +80,21 @@ pub type LoggerOption = Option<(ReadlineLogWrapper, LevelFilter, LoggingConfig)>
+ pub static LOGGER_IMPL: LazyLock<Arc<OnceLock<LoggerOption>>> =
+     LazyLock::new(|| Arc::new(OnceLock::new()));
+ 
++/// MINEVATES PATCH: the local offset and the parsed `logging.timestamp_format`, shared by the
++/// console and the log file.
++fn log_timer(
++    format: &str,
++) -> (
++    time::UtcOffset,
++    Vec<time::format_description::BorrowedFormatItem<'static>>,
++) {
++    let local_offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
++    let format_str: &'static str = Box::leak(format.to_owned().into_boxed_str());
++    let timer_format = time::format_description::parse(format_str)
++        .unwrap_or_else(|_| time::macros::format_description!("[hour]:[minute]:[second]").to_vec());
++    (local_offset, timer_format)
++}
++
+ #[expect(clippy::print_stderr, clippy::too_many_lines)]
+ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
+     use tracing_subscriber::EnvFilter;
+@@ -110,7 +125,14 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
+             None
+         } else {
+             match GzipRollingLogger::new(level, advanced_config.logging.file.clone()) {
+-                Ok(logger) => Some(logger),
++                Ok(mut logger) => {
++                    // MINEVATES PATCH: the file gets the console's timestamps
++                    logger.timestamp = advanced_config
++                        .logging
++                        .timestamp
++                        .then(|| log_timer(&advanced_config.logging.timestamp_format));
++                    Some(logger)
++                }
+                 Err(err) => {
+                     error!("Failed to initialize file logger: {err}");
+                     None
+@@ -158,18 +180,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
+             .with_thread_ids(advanced_config.logging.thread_ids);
+ 
+         if advanced_config.logging.timestamp {
+-            let local_offset =
+-                time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+-            let format_str: &'static str = Box::leak(
+-                advanced_config
+-                    .logging
+-                    .timestamp_format
+-                    .clone()
+-                    .into_boxed_str(),
+-            );
+-            let timer_format = time::format_description::parse(format_str).unwrap_or_else(|_| {
+-                time::macros::format_description!("[hour]:[minute]:[second]").to_vec()
+-            });
++            let (local_offset, timer_format) = log_timer(&advanced_config.logging.timestamp_format);
+             let fmt_layer =
+                 fmt_layer.with_timer(fmt::time::OffsetTime::new(local_offset, timer_format));
+             let registry = tracing_subscriber::registry()
+diff --git a/crates/pumpkin-core/src/logging.rs b/crates/pumpkin-core/src/logging.rs
+index 85b51a45..d0c94419 100644
+--- a/crates/pumpkin-core/src/logging.rs
++++ b/crates/pumpkin-core/src/logging.rs
+@@ -150,6 +150,11 @@ struct GzipRollingLoggerData {
+ pub struct GzipRollingLogger {
+     log_level: LevelFilter,
+     data: std::sync::Mutex<GzipRollingLoggerData>,
++    /// MINEVATES PATCH: `logging.timestamp` for the file too (it only reached the console)
++    pub timestamp: Option<(
++        time::UtcOffset,
++        Vec<time::format_description::BorrowedFormatItem<'static>>,
++    )>,
+ }
+ 
+ impl GzipRollingLogger {
+@@ -188,6 +193,7 @@ impl GzipRollingLogger {
+ 
+         Ok(Self {
+             log_level,
++            timestamp: None,
+             data: std::sync::Mutex::new(GzipRollingLoggerData {
+                 current_day_of_month: now.day(),
+                 last_rotate_time: now,
+@@ -332,7 +338,19 @@ where
+             let clean_message = remove_ansi_color_code(&message);
+ 
+             // Write to file
+-            let _ = writeln!(data.file, "[{level}] {clean_message}");
++            // MINEVATES PATCH: the time in front, as on the console
++            match self
++                .timestamp
++                .as_ref()
++                .and_then(|(offset, format)| now.to_offset(*offset).format(format).ok())
++            {
++                Some(time) => {
++                    let _ = writeln!(data.file, "[{time}] [{level}] {clean_message}");
++                }
++                None => {
++                    let _ = writeln!(data.file, "[{level}] {clean_message}");
++                }
++            }
+             let _ = data.file.flush();
+ 
+             // Check if we need to rotate
+-- 
+2.55.0
+

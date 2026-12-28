@@ -1,0 +1,74 @@
+From 05ab0a742b07eb7d3e713fe763d054cae8ae6503 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sat, 19 Dec 2026 21:31:43 -0300
+Subject: [PATCH] minevates: scaffolding used on scaffolding extends it
+
+Follow vanilla ScaffoldingBlockItem.updatePlacementContext: on the top face it
+grows the way the player faces, on another face it goes on top of the column,
+sneaking places it against the clicked face; it walks over existing
+scaffolding (at most 7 horizontal steps) to the first replaceable block.
+---
+ crates/pumpkin-core/src/block/registry.rs | 47 +++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src/block/registry.rs
+index 74f89bb1..f4a5e8b3 100644
+--- a/crates/pumpkin-core/src/block/registry.rs
++++ b/crates/pumpkin-core/src/block/registry.rs
+@@ -644,6 +644,53 @@ impl BlockRegistry {
+         let clicked_block_pos = BlockPos(location.0);
+         let (clicked_block, clicked_block_state) = world.get_block_and_state(&clicked_block_pos);
+ 
++        // MINEVATES PATCH: scaffolding used on scaffolding extends it, like vanilla
++        // `ScaffoldingBlockItem.updatePlacementContext`: on the top face it grows horizontally
++        // the way the player faces, on any other face it goes on top of the column; sneaking
++        // places it against the clicked face (the opposite one when the eyes are inside). It
++        // walks over the existing scaffolding (at most 7 horizontal steps) to the first free
++        // block. Before, it was placed beside the clicked block like any block, so a tower or
++        // a bridge could not be built from inside it.
++        if placed_block == &Block::SCAFFOLDING && clicked_block == &Block::SCAFFOLDING {
++            use pumpkin_data::HorizontalFacingExt;
++            let dir = if player.get_entity().is_sneaking() {
++                if use_item_on.inside_block {
++                    face.opposite()
++                } else {
++                    face
++                }
++            } else if face == BlockDirection::Up {
++                player.get_entity().get_horizontal_facing().to_block_direction()
++            } else {
++                BlockDirection::Up
++            };
++            let mut pos = clicked_block_pos.offset(dir.to_offset());
++            let mut horizontal_steps = 0;
++            while horizontal_steps < 7 {
++                if pos.0.y < world.get_bottom_y() || pos.0.y > world.get_top_y() {
++                    return None;
++                }
++                let (block, state) = world.get_block_and_state(&pos);
++                if block != &Block::SCAFFOLDING {
++                    if !can_replace_with_other_block(block, state) {
++                        return None;
++                    }
++                    let replacing = if block == &Block::WATER {
++                        use pumpkin_data::block_properties::WaterLikeProperties;
++                        BlockIsReplacing::Water(WaterLikeProperties::from_state_id(state.id).level)
++                    } else {
++                        BlockIsReplacing::None
++                    };
++                    return Some((pos, dir.opposite(), replacing));
++                }
++                pos = pos.offset(dir.to_offset());
++                if dir.is_horizontal() {
++                    horizontal_steps += 1;
++                }
++            }
++            return None;
++        }
++
+         let replace_clicked_block = if clicked_block == placed_block {
+             self.can_update_at(
+                 world,
+-- 
+2.55.0
+

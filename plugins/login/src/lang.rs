@@ -43,6 +43,7 @@ pub fn t(thai: bool, key: &'static str) -> &'static str {
         "retry" => ("&7ลองพิมพ์คำสั่งอีกครั้ง", "&7Tente o comando de novo"),
         "inactive" => ("&7Login ไม่ทำงาน เพราะเซิร์ฟนี้เปิด online mode (Mojang ยืนยันตัวผู้เล่นให้แล้ว)", "&7Login inativo: este servidor esta em modo online (a Mojang ja verifica os jogadores)"),
         // Kick screens: plain text
+        "busy-join" => ("เซิร์ฟเวอร์กำลังยุ่ง กรุณาเข้าใหม่อีกครั้ง", "Servidor ocupado, entre de novo"),
         "kick-timeout" => ("เข้าสู่ระบบไม่ทันเวลา เข้ามาใหม่แล้วลองอีกครั้ง", "Tempo de login esgotado. Entre de novo"),
         "kick-tries" => ("ใส่รหัสผ่านผิดหลายครั้งเกินไป", "Senhas erradas demais"),
         "kick-locked" => ("ใส่รหัสผ่านของชื่อนี้ผิดหลายครั้งเกินไป ลองใหม่ในอีก {mins} นาที", "Senhas erradas demais para este nome. Tente de novo em {mins} minutos"),
@@ -105,7 +106,7 @@ mod tests {
             "usage-login", "usage-register", "usage-register-1", "usage-change", "usage-unregister", "mismatch", "pw-short",
             "pw-long", "pw-chars", "pw-name", "pw-weak", "ip-limit", "slow", "busy", "failed", "changed", "logged-out",
             "unregistered", "ingame-only", "retry", "inactive", "kick-timeout", "kick-tries", "kick-locked", "kick-name",
-            "kick-case", "kick-online", "kick-removed", "a-help", "a-reloaded", "a-none", "a-exists", "a-info", "a-set",
+            "kick-case", "kick-online", "kick-removed", "busy-join", "a-help", "a-reloaded", "a-none", "a-exists", "a-info", "a-set",
             "a-created", "a-removed", "a-forced", "a-not-waiting", "a-unlocked", "a-purged", "a-purge-usage", "a-status",
 "a-bad-name", "a-import-usage", "a-import-missing", "a-imported", "s-waiting", "s-in", "s-off", "never", "ago",
         ] {

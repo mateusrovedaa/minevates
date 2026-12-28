@@ -8,5 +8,6 @@ command /economia:
 		send "&f5. &7O servidor compra carvao &a1&7, diamante &a30 &7e ouro &a10 pilas &7(por dia: ate 8 diamantes e 16 ouros)"
 		send "&f6. &7Compre blocos, comida e minerios: &b/shop"
 		send "&f7. &7Pague alguem: &b/pay <nick> <valor> &7- recusar: &b/paytoggle"
+		send "&f8. &7Mercado dos jogadores, sem taxa: &b/market &7- vender: &b/market vender <preco> [qtd]"
 		send "&7Itens renomeados ou encantados nao sao vendidos."
 		send "&7Mais ajuda: &bdati.dev.br/minevates"

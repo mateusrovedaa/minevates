@@ -23,7 +23,7 @@ use pumpkin_plugin_api::scheduler::SchedulerExt;
 use pumpkin_plugin_api::wit::pumpkin::plugin::server::CommandSender as ServerSender;
 use pumpkin_plugin_api::{Context, Plugin, PluginMetadata, Server, register_plugin};
 
-use crate::auth::{self, Account, Accounts, Budget, Config, Guard, Session};
+use crate::auth::{self, Account, Accounts, Budget, Config, Guard, Session, Waiting};
 use crate::lang::{PREFIX, span, t};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -31,23 +31,16 @@ const NS: &str = "login";
 const ACCOUNTS: &str = "accounts.json";
 const PLAYER_VERBS: &[&str] = &["login", "l", "register", "reg", "changepassword", "changepw", "logout", "unregister"];
 
-/// A player who joined and has not given the password yet.
-struct Waiting {
-    name: String,
-    ip: String,
-    since: u64,
-    tries: u32,
-    last_remind: u64,
-}
-
 struct State {
     cfg: Config,
     accounts: Accounts,
     /// Last-login details changed since the file was written.
     dirty: bool,
     waiting: HashMap<String, Waiting>,
-    /// Online players who are through.
-    passed: HashSet<String>,
+    /// Players who are through, with the visit (entity id) that got through.
+    passed: HashMap<String, u32>,
+    /// Online visits with no decision yet, and since when (see `on_tick`).
+    unknown: HashMap<u32, u64>,
     sessions: HashMap<String, Session>,
     guard: Guard,
     budget: Budget,
@@ -76,6 +69,11 @@ fn try_lock() -> Option<std::sync::MutexGuard<'static, Option<State>>> {
 fn key(p: &Player) -> String {
     let id = p.get_id();
     format!("{:016x}{:016x}", id.high, id.low)
+}
+
+/// MINEVATES PATCH: the visit. Unlike the UUID, the entity id is new on every join.
+fn session(p: &Player) -> u32 {
+    p.as_entity().get_id()
 }
 
 fn now_ms() -> u64 {
@@ -127,7 +125,7 @@ fn hold(st: &mut State, p: &Player) {
     let registered = st.accounts.contains_key(&auth::key_of(&name));
     let k = key(p);
     st.passed.remove(&k);
-    st.waiting.insert(k, Waiting { ip: auth::ip_of(&p.get_ip()), name, since: now, tries: 0, last_remind: now });
+    st.waiting.insert(k, Waiting { session: session(p), ip: auth::ip_of(&p.get_ip()), name, since: now, tries: 0, last_remind: now });
     prompt(st, p, registered);
 }
 
@@ -155,11 +153,42 @@ fn pass(st: &mut State, p: &Player) {
             st.sessions.insert(lower, Session { ip: w.ip, until: now + st.cfg.session_minutes * 60 });
         }
     }
-    st.passed.insert(k);
+    st.passed.insert(k, session(p));
 }
 
-fn is_waiting(p: &Player) -> bool {
-    try_lock().as_ref().and_then(|g| g.as_ref()).is_some_and(|st| st.waiting.contains_key(&key(p)))
+fn is_held(p: &Player) -> bool {
+    let guard = try_lock();
+    let state = guard.as_ref().and_then(|g| g.as_ref()).map(|st| (&st.waiting, &st.passed));
+    auth::held(state, &key(p), session(p))
+}
+
+/// MINEVATES PATCH: decides once per visit whether it has to give the password. The join event does it; a command,
+/// a chat line or `on_tick` do it for a visit the join event did not reach.
+fn admit(st: &mut State, p: &Player) {
+    let (k, visit) = (key(p), session(p));
+    if auth::known(&st.waiting, &st.passed, &k, visit) {
+        return;
+    }
+    let th = st.cfg.thai();
+    let lower = auth::key_of(&p.get_name());
+    let ip = auth::ip_of(&p.get_ip());
+    let registered = st.accounts.contains_key(&lower);
+    let line = if st.cfg.bedrock_auto_login && p.as_bedrock().is_some() {
+        None
+    } else if registered && auth::session_ok(st.sessions.get(&lower), &ip, c::now_secs()) {
+        Some("session")
+    } else if !registered && !st.cfg.force_register {
+        Some("optional")
+    } else {
+        return hold(st, p);
+    };
+    st.waiting.remove(&k);
+    st.passed.insert(k, visit);
+    // A mark left by a server that stopped while this player was held
+    p.remove_custom_data(c::LOGIN_NS, c::LOGIN_KEY);
+    if let Some(line) = line {
+        say(p, th, line);
+    }
 }
 
 /// One password command per second per player, and a server-wide cap on hashing.
@@ -188,7 +217,8 @@ fn on_command(st: &mut State, server: &Server, p: &Player, raw: &str) -> (bool, 
     let k = key(p);
     let name = p.get_name();
     let lower = auth::key_of(&name);
-    let waiting = st.waiting.contains_key(&k);
+    admit(st, p);
+    let waiting = auth::held(Some((&st.waiting, &st.passed)), &k, session(p));
     let confirm = st.cfg.confirm_password;
     match first.as_str() {
         "login" | "l" => {
@@ -483,8 +513,16 @@ fn on_tick(server: Server) {
         let players = server.get_all_players();
         let online: HashSet<String> = players.iter().map(key).collect();
         st.waiting.retain(|k, _| online.contains(k));
-        st.passed.retain(|k| online.contains(k));
+        // `passed` is not pruned here: a player changing worlds is off the list for a moment
         st.last_try.retain(|k, _| online.contains(k));
+        let visits: HashSet<u32> = players.iter().map(session).collect();
+        st.unknown.retain(|v, _| visits.contains(v));
+        for p in &players {
+            let visit = session(p);
+            if !auth::known(&st.waiting, &st.passed, &key(p), visit) && auth::overdue(&mut st.unknown, visit, st.secs) {
+                admit(st, p);
+            }
+        }
         if !st.waiting.is_empty() {
             for p in &players {
                 let k = key(p);
@@ -520,8 +558,12 @@ type Data<E> = <E as FromIntoEvent>::Data;
 struct OnLogin;
 impl EventHandler<PlayerLoginEvent> for OnLogin {
     fn handle(&self, server: Server, mut e: Data<PlayerLoginEvent>) -> Data<PlayerLoginEvent> {
-        let Some(guard) = try_lock() else { return e };
-        let Some(st) = guard.as_ref() else { return e };
+        let guard = try_lock();
+        let Some(st) = guard.as_ref().and_then(|g| g.as_ref()) else {
+            e.kick_message = c::color(t(false, "busy-join"));
+            e.cancelled = true;
+            return e;
+        };
         let th = st.cfg.thai();
         let name = e.player.get_name();
         let lower = auth::key_of(&name);
@@ -549,23 +591,8 @@ impl EventHandler<PlayerLoginEvent> for OnLogin {
 struct OnJoin;
 impl EventHandler<PlayerJoinEvent> for OnJoin {
     fn handle(&self, _server: Server, e: Data<PlayerJoinEvent>) -> Data<PlayerJoinEvent> {
-        let Some(mut guard) = try_lock() else { return e };
-        let Some(st) = guard.as_mut() else { return e };
-        let p = &e.player;
-        let th = st.cfg.thai();
-        let lower = auth::key_of(&p.get_name());
-        let ip = auth::ip_of(&p.get_ip());
-        let registered = st.accounts.contains_key(&lower);
-        if st.cfg.bedrock_auto_login && p.as_bedrock().is_some() {
-            st.passed.insert(key(p));
-        } else if registered && auth::session_ok(st.sessions.get(&lower), &ip, c::now_secs()) {
-            st.passed.insert(key(p));
-            say(p, th, "session");
-        } else if !registered && !st.cfg.force_register {
-            st.passed.insert(key(p));
-            say(p, th, "optional");
-        } else {
-            hold(st, p);
+        if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
+            admit(st, &e.player);
         }
         e
     }
@@ -574,14 +601,13 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
 struct OnLeave;
 impl EventHandler<PlayerLeaveEvent> for OnLeave {
     fn handle(&self, _server: Server, e: Data<PlayerLeaveEvent>) -> Data<PlayerLeaveEvent> {
+        // Do not let "invulnerable" be saved with a held player
+        // The mark itself, not `awaiting_login`: an expired one still means the player is locked
+        if e.player.get_long(c::LOGIN_NS, c::LOGIN_KEY).is_some() {
+            release(&e.player);
+        }
         if let Some(st) = try_lock().as_mut().and_then(|g| g.as_mut()) {
-            let k = key(&e.player);
-            if st.waiting.remove(&k).is_some() {
-                // Do not let "invulnerable" be saved with the player
-                release(&e.player);
-            }
-            st.passed.remove(&k);
-            st.last_try.remove(&k);
+            auth::leave(&mut st.waiting, &mut st.passed, &key(&e.player), session(&e.player));
         }
         e
     }
@@ -590,10 +616,18 @@ impl EventHandler<PlayerLeaveEvent> for OnLeave {
 struct OnChat;
 impl EventHandler<PlayerChatEvent> for OnChat {
     fn handle(&self, _server: Server, mut e: Data<PlayerChatEvent>) -> Data<PlayerChatEvent> {
-        if let Some(st) = try_lock().as_ref().and_then(|g| g.as_ref()) {
-            if st.waiting.contains_key(&key(&e.player)) {
-                e.cancelled = true;
+        let mut guard = try_lock();
+        let Some(st) = guard.as_mut().and_then(|g| g.as_mut()) else {
+            e.cancelled = true;
+            return e;
+        };
+        let (k, visit) = (key(&e.player), session(&e.player));
+        if auth::held(Some((&st.waiting, &st.passed)), &k, visit) {
+            e.cancelled = true;
+            if auth::known(&st.waiting, &st.passed, &k, visit) {
                 prompt(st, &e.player, st.accounts.contains_key(&auth::key_of(&e.player.get_name())));
+            } else {
+                admit(st, &e.player);
             }
         }
         e
@@ -604,8 +638,12 @@ struct OnCommand;
 impl EventHandler<PlayerCommandSendEvent> for OnCommand {
     fn handle(&self, server: Server, mut e: Data<PlayerCommandSendEvent>) -> Data<PlayerCommandSendEvent> {
         let after = {
-            let Some(mut guard) = try_lock() else { return e };
-            let Some(st) = guard.as_mut() else { return e };
+            let mut guard = try_lock();
+            // Cannot tell who this is: swallow it, so a password never runs as a plain command
+            let Some(st) = guard.as_mut().and_then(|g| g.as_mut()) else {
+                e.cancelled = true;
+                return e;
+            };
             let (swallow, after) = on_command(st, &server, &e.player, &e.command);
             if swallow {
                 e.cancelled = true;
@@ -623,7 +661,7 @@ macro_rules! block_while_waiting {
         impl EventHandler<$event> for $handler {
             fn handle(&self, _server: Server, mut e: Data<$event>) -> Data<$event> {
                 let get: fn(&Data<$event>) -> Option<&Player> = $player;
-                if get(&e).is_some_and(is_waiting) {
+                if get(&e).is_some_and(is_held) {
                     e.cancelled = true;
                 }
                 e
@@ -731,19 +769,25 @@ impl Plugin for Login {
         let cfg = load();
         let accounts: Accounts = c::load_json(ACCOUNTS).unwrap_or_default();
         c::log_info(&format!("{} accounts", accounts.len()));
-        *STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(State {
+        let mut state = State {
             cfg,
             accounts,
             dirty: false,
             waiting: HashMap::new(),
-            passed: HashSet::new(),
+            passed: HashMap::new(),
+            unknown: HashMap::new(),
             sessions: HashMap::new(),
             guard: Guard::default(),
             // One password check costs tens of milliseconds: four a second with a burst of eight
             budget: Budget::new(4.0, 8.0),
             last_try: HashMap::new(),
             secs: 0,
-        });
+        };
+        // A reload with players online: nobody is through yet, the same rules as a join apply
+        for p in context.get_server().get_all_players() {
+            admit(&mut state, &p);
+        }
+        *STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state);
         // Blocking handlers: only those may cancel (Pumpkin ignores the priority)
         context.register_event_handler(OnLogin, EventPriority::Highest, true)?;
         context.register_event_handler(OnJoin, EventPriority::Highest, true)?;

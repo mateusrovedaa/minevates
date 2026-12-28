@@ -6,7 +6,7 @@ command /clantutorial:
 		send "&7   Exemplo: &b/clan create DATI Diretorio"
 		send "&f2. &7Cor da tag (lider): &b/clan color <cor> &7(sem cor, mostra as opcoes)"
 		send "&f3. &7Convide: &b/clan invite <nick> &7(vale 5 min). Aceitar: &b/clan join <tag>"
-		send "&f4. &7Chat do clan: &b/cc <mensagem>"
+		send "&f4. &7Chat do clan: &b/cc <mensagem> &7(so &b/cc &7troca o seu canal; veja &b/chats&7)"
 		send "&f5. &7Base do clan: &b/clan sethome &7e &b/clan home"
 		send "&f6. &7Membros e ranking: &b/clan info &7e &b/clan list"
 		send "&f7. &7Lider: &b/clan promote <nick> &7cria oficiais, que convidam e expulsam"

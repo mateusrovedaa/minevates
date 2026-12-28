@@ -1,0 +1,128 @@
+From 32854223b639b076854f5ba3eddc81282e2f5a09 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Wed, 16 Dec 2026 08:21:23 -0300
+Subject: [PATCH 51/51] minevates: vertical despawn range for monsters
+ (monster_despawn_vertical)
+
+Dark caves under a lit base took the whole monster cap and nothing spawned near the players.
+Like Paper's despawn-ranges.monster.hard.vertical, a monster more than this many blocks above or
+below the nearest player neither spawns nor stays. 0 (default) keeps vanilla.
+---
+ crates/pumpkin-config/src/world.rs            |  8 ++++
+ crates/pumpkin-core/src/entity/mob/mod.rs     | 11 +++++
+ .../pumpkin-core/src/world/natural_spawner.rs | 44 +++++++++++++++++++
+ 3 files changed, 63 insertions(+)
+
+diff --git a/crates/pumpkin-config/src/world.rs b/crates/pumpkin-config/src/world.rs
+index d7f79c17..4db7fa0b 100644
+--- a/crates/pumpkin-config/src/world.rs
++++ b/crates/pumpkin-config/src/world.rs
+@@ -50,6 +50,13 @@ pub struct LevelConfig {
+     #[serde(default = "default_true")]
+     #[toml(default = Self::default().unload_entities_outside_view)]
+     pub unload_entities_outside_view: bool,
++    /// MINEVATES PATCH: a monster more than this many blocks above or below the nearest player
++    /// neither spawns nor stays, like Paper's `despawn-ranges.monster.hard.vertical`. Dark caves
++    /// under a lit base otherwise take the whole monster cap and nothing spawns near the
++    /// players. 0 keeps vanilla (only the 128-block sphere).
++    #[serde(default)]
++    #[toml(default = Self::default().monster_despawn_vertical)]
++    pub monster_despawn_vertical: u32,
+     // TODO: More options
+ }
+ 
+@@ -125,6 +132,7 @@ impl Default for LevelConfig {
+             chunk_io_threads: 0,
+             spawn_cap_only_near_players: true,
+             unload_entities_outside_view: true,
++            monster_despawn_vertical: 0,
+         }
+     }
+ }
+diff --git a/crates/pumpkin-core/src/entity/mob/mod.rs b/crates/pumpkin-core/src/entity/mob/mod.rs
+index 667e4020..fe1c005e 100644
+--- a/crates/pumpkin-core/src/entity/mob/mod.rs
++++ b/crates/pumpkin-core/src/entity/mob/mod.rs
+@@ -1442,6 +1442,17 @@ impl MobEntity {
+             mob.get_entity().remove();
+             return;
+         }
++        // MINEVATES PATCH: a monster too far above or below the nearest player goes away at once
++        if crate::world::natural_spawner::monster_out_of_vertical_range(
++            &world,
++            entity.entity_type,
++            pos.x,
++            pos.y,
++            pos.z,
++        ) {
++            mob.get_entity().remove();
++            return;
++        }
+ 
+         if self.living_entity.no_action_time.load(Relaxed) > RANDOM_DESPAWN_IDLE_TICKS
+             && mob.get_random().random_range(0..RANDOM_DESPAWN_CHANCE) == 0
+diff --git a/crates/pumpkin-core/src/world/natural_spawner.rs b/crates/pumpkin-core/src/world/natural_spawner.rs
+index 792c4041..4f3add81 100644
+--- a/crates/pumpkin-core/src/world/natural_spawner.rs
++++ b/crates/pumpkin-core/src/world/natural_spawner.rs
+@@ -1129,6 +1129,40 @@ fn choose_spawner<'a, R: rand::Rng + ?Sized>(
+ }
+ 
+ #[must_use]
++/// MINEVATES PATCH: whether a monster at this spot is farther above or below the nearest
++/// player than `monster_despawn_vertical` (0 = off), like Paper's vertical despawn range.
++pub(crate) fn monster_out_of_vertical_range(
++    world: &World,
++    entity_type: &EntityType,
++    x: f64,
++    y: f64,
++    z: f64,
++) -> bool {
++    if entity_type.category != &MobCategory::MONSTER {
++        return false;
++    }
++    let Some(limit) = world
++        .server
++        .upgrade()
++        .map(|s| s.advanced_config.world.monster_despawn_vertical)
++        .filter(|&limit| limit > 0)
++    else {
++        return false;
++    };
++    world
++        .players
++        .load()
++        .iter()
++        .filter(|p| p.gamemode.load() != GameMode::Spectator)
++        .map(|p| {
++            let pp = p.get_entity().pos.load();
++            let (dx, dy, dz) = (pp.x - x, pp.y - y, pp.z - z);
++            (dx * dx + dy * dy + dz * dz, dy.abs())
++        })
++        .min_by(|a, b| a.0.total_cmp(&b.0))
++        .is_some_and(|(_, dy)| dy > f64::from(limit))
++}
++
+ pub fn is_valid_spawn_position_for_type(
+     world: &Arc<World>,
+     block_pos: &BlockPos,
+@@ -1148,6 +1182,16 @@ pub fn is_valid_spawn_position_for_type(
+     {
+         return false;
+     }
++    // MINEVATES PATCH: no monster spawns out of the vertical range (see the function)
++    if monster_out_of_vertical_range(
++        world,
++        entity_type,
++        f64::from(block_pos.0.x) + 0.5,
++        f64::from(block_pos.0.y),
++        f64::from(block_pos.0.z) + 0.5,
++    ) {
++        return false;
++    }
+     if !entity_type.summonable || !can_spawn_mob_at(world, category, spawner_type, block_pos) {
+         return false;
+     }
+-- 
+2.55.0
+

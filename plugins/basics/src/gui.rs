@@ -7,6 +7,8 @@ use std::time::Instant;
 
 use mcsv_common as c;
 use pumpkin_plugin_api::common::ClickType;
+// MINEVATES PATCH: highlighted categories use the vanilla enchantment glint.
+use pumpkin_plugin_api::data_components::DataComponent;
 use pumpkin_plugin_api::gui::Gui;
 use pumpkin_plugin_api::inventory::Inventory;
 use pumpkin_plugin_api::player::Player;
@@ -348,13 +350,21 @@ fn draw_shop(st: &mut State, p: &Player) {
     let line = |key: &str, vars: &[(&str, String)]| store::fill(text(&l, key), vars);
     match cat {
         None => {
+            // MINEVATES PATCH: panes are decorative and menu_panes excludes every category slot.
+            for slot in st.shop.menu_panes() {
+                inv.set_item(slot as u32, Some(named("minecraft:lime_stained_glass_pane", " ", &[])));
+            }
             for (slot, name) in st.shop.menu() {
                 let Some(cdef) = st.shop.categories.get(&name) else { continue };
                 let count = st.shop.items.iter().filter(|i| i.category == name).count();
                 let title = if cdef.title.trim().is_empty() { format!("&e{name}") } else { cdef.title.clone() };
                 let icon = if cdef.icon.trim().is_empty() { "minecraft:chest" } else { cdef.icon.as_str() };
                 let icon = store::parse_item(icon).map_or_else(|| "minecraft:chest".to_owned(), |(id, _)| id);
-                inv.set_item(slot as u32, Some(named(&icon, &title, &[line("shop_cat_lore", &[("count", count.to_string())])])));
+                // MINEVATES PATCH: direct category shortcuts have no item count.
+                let lore = if !cdef.lore.is_empty() { cdef.lore.clone() } else if cdef.command.as_ref().is_some_and(|cmd| !cmd.trim().is_empty()) { vec!["&eClique para abrir".to_owned()] } else { vec![line("shop_cat_lore", &[("count", count.to_string())])] };
+                let stack = named(&icon, &title, &lore);
+                if cdef.highlight { stack.set_component(DataComponent::EnchantmentGlintOverride, &[1]); }
+                inv.set_item(slot as u32, Some(stack));
             }
         }
         Some(cat) => {
@@ -404,7 +414,7 @@ fn draw_shop(st: &mut State, p: &Player) {
 /// Open the shop: the category menu, or one category when the shop has only one or `cat` names it.
 pub(crate) fn open_shop(st: &mut State, server: &Server, p: &Player, cat: Option<&str>) -> Vec<String> {
     let l = st.cfg.language.clone();
-    if st.shop.items.is_empty() || st.shop.categories.is_empty() {
+    if st.shop.categories.is_empty() {
         return vec![fmt(&l, "shop_empty", &[])];
     }
     let cat = match cat.map(str::to_lowercase) {
@@ -413,6 +423,12 @@ pub(crate) fn open_shop(st: &mut State, server: &Server, p: &Player, cat: Option
         None if st.shop.categories.len() == 1 => st.shop.categories.keys().next().cloned(),
         None => None,
     };
+    // MINEVATES PATCH: named and single-category shop openings honor direct shortcuts too.
+    if let Some(cmd) = cat.as_ref().and_then(|name| st.shop.categories.get(name)).and_then(|category| category.command.as_ref()).filter(|cmd| !cmd.trim().is_empty()) {
+        crate::plus::after(crate::plus::After::Console(cmd.replace("{player}", &p.get_name())));
+        return Vec::new();
+    }
+    if st.shop.items.is_empty() { return vec![fmt(&l, "shop_empty", &[])]; }
     finish(st, server, p);
     let title = if st.shop.title.trim().is_empty() { text(&l, "shop_title").to_owned() } else { st.shop.title.clone() };
     let (gui, inv) = new_gui(Screen::Generic9x6, &title, true);
@@ -576,6 +592,13 @@ fn shop_click(st: &mut State, p: &Player, slot: u32, click: &ClickType) {
     match cat {
         None => {
             if let Some((_, name)) = st.shop.menu().into_iter().find(|(s, _)| *s as u32 == slot) {
+                // MINEVATES PATCH: category shortcuts run after the shop click completes.
+                if let Some(cmd) = st.shop.categories.get(&name).and_then(|cat| cat.command.as_ref()).filter(|cmd| !cmd.trim().is_empty()) {
+                    if matches!(click, ClickType::Left) {
+                        crate::plus::after(crate::plus::After::Console(cmd.replace("{player}", &p.get_name())));
+                    }
+                    return;
+                }
                 goto(st, Some(name), 0);
             } else {
                 return;

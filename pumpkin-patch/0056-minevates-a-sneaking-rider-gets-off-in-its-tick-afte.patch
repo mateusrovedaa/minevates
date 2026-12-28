@@ -1,0 +1,99 @@
+From 9f2328ed1beda1566ceeedf84f6a326c01f45175 Mon Sep 17 00:00:00 2001
+From: Rafael Lammel Miotti <rafaelmiotti24@gmail.com>
+Date: Sat, 19 Dec 2026 13:38:46 -0300
+Subject: [PATCH] minevates: a sneaking rider gets off in its tick, after the
+ vehicle moved
+
+Vanilla Player.rideTick dismounts a rider who wants to stop riding during its tick. Pumpkin
+dismounted as soon as the sneak input packet was read, so the dismount spot came from the
+vehicle's previous position and the vehicle move the client sent in the same tick was dropped
+(the player no longer drove it). Getting off a rising happy ghast put the player below the top
+the client sees, inside the ghast, and the player fell through it. Sneaking now only sets the
+sneak flag and records the press with the vehicle ridden then; the player's tick, which runs
+after every inbound packet of the tick, dismounts. The recorded press keeps a quick tap (pressed
+and let go before the player's tick, two inputs in one slow tick) from being lost; it is cleared
+every tick, and a press on foot never dismounts from a vehicle mounted later in the tick.
+---
+ crates/pumpkin-core/src/entity/player.rs       |  9 +++++++++
+ .../src/entity/player/client_move.rs           | 18 ++++++++++++++----
+ 2 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+index add40ea8..847b5c44 100644
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -677,6 +677,10 @@ pub struct Player {
+     /// Start tick of the delayed destroy.
+     pub delayed_tick_start: AtomicI32,
+     pub last_input: AtomicI8,
++    /// MINEVATES PATCH: the vehicle the player rode when sneak was pressed this tick, for the
++    /// player's tick to get off it even if the key was let go again before it (two inputs in one
++    /// slow tick). A press on foot is not kept: it must not dismount from a vehicle mounted later.
++    pub sneak_pressed_on: AtomicCell<Option<i32>>,
+     /// A counter for teleport IDs used to track pending teleports.
+     pub teleport_id_count: AtomicI32,
+     /// The pending teleport information, including the teleport ID and target location.
+@@ -1008,6 +1012,7 @@ impl Player {
+             tick_counter: AtomicI32::new(0),
+             start_mining_time: AtomicI32::new(0),
+             last_input: AtomicI8::new(0),
++            sneak_pressed_on: AtomicCell::new(None),
+             carried_item: Mutex::new(None),
+             experience_pick_up_delay: Mutex::new(0),
+             teleport_id_count: AtomicI32::new(0),
+@@ -3762,6 +3767,10 @@ impl Player {
+         }
+         self.last_attacked_ticks.fetch_add(1, Ordering::Relaxed);
+ 
++        // MINEVATES PATCH: vanilla `Player.rideTick` gets a sneaking rider off before its tick.
++        let pressed = self.sneak_pressed_on.take();
++        client_move::dismount_if_sneaking(&self.living_entity.entity, pressed);
++
+         self.living_entity.tick(self, server);
+ 
+         self.breath_manager.tick(self);
+diff --git a/crates/pumpkin-core/src/entity/player/client_move.rs b/crates/pumpkin-core/src/entity/player/client_move.rs
+index 10751c54..b9e161aa 100644
+--- a/crates/pumpkin-core/src/entity/player/client_move.rs
++++ b/crates/pumpkin-core/src/entity/player/client_move.rs
+@@ -84,14 +84,19 @@ impl Player {
+                 server;
+                 PlayerToggleSneakEvent::new(player, sneak);
+                 'after: {
++                    // MINEVATES PATCH: sneaking only marks the wish to get off; the player's
++                    // tick dismounts, after this tick's vehicle move (vanilla `Player.rideTick`).
++                    // Dismounting here used the vehicle's previous position, below the top the
++                    // client sees, and the player fell through a rising happy ghast.
+                     entity.set_sneaking(event.is_sneaking);
+                     if event.is_sneaking {
+-                        dismount_if_riding(entity);
++                        self.sneak_pressed_on.store(entity.get_vehicle().map(|v| v.get_entity().entity_id));
+                     }
+                 }
+             }}
+         } else if sneak {
+-            dismount_if_riding(entity);
++            self.sneak_pressed_on
++                .store(entity.get_vehicle().map(|v| v.get_entity().entity_id));
+         }
+     }
+ 
+@@ -497,8 +502,13 @@ fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Vector3<i16> {
+     )
+ }
+ 
+-fn dismount_if_riding(entity: &crate::entity::Entity) {
+-    if let Some(vehicle) = entity.get_vehicle() {
++/// MINEVATES PATCH: vanilla `Player.rideTick`, a rider who `wantsToStopRiding` (sneaks) gets off
++/// in its tick, once the inbound packets of the tick have moved the vehicle. `pressed_on`: the
++/// vehicle ridden when sneak was pressed this tick, though the key may be let go again already.
++pub(crate) fn dismount_if_sneaking(entity: &crate::entity::Entity, pressed_on: Option<i32>) {
++    if let Some(vehicle) = entity.get_vehicle()
++        && (entity.is_sneaking() || pressed_on == Some(vehicle.get_entity().entity_id))
++    {
+         vehicle.get_entity().remove_passenger(entity.entity_id);
+     }
+ }
+-- 
+2.53.0
+

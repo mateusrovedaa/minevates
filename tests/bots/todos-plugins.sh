@@ -27,7 +27,7 @@ confere "clans: cria o clan" grep -q "Clan \[MVT\] criado" "$A"
 confere "clans: convite chega" grep -q "te convidou para o clan \[MVT\]" "$B"
 confere "clans: entra no clan" grep -q "Bob entrou no clan" "$A"
 confere "clans: chat com a tag do clan" grep -q "\[MVT\] Bob: bob fala" "$E"
-confere "basics: chat de perto" grep -q "\[Perto\].*perto de voce" "$B"
+confere "basics: chat de perto" grep -q "\[P\].*perto de voce" "$B"
 confere "basics: /tpa" grep -q "Pedido enviado para Alice" "$B"
 confere "basics: /balance responde" grep -qi "saldo\|pilas" "$A"
 confere "scripts: /clantutorial" grep -q "trust clan" <(grep -A40 "cmd clantutorial\|Clans" "$A")

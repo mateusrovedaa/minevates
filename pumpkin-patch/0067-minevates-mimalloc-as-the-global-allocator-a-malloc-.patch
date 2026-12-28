@@ -1,0 +1,239 @@
+From 29147663761a655bb006eb127e4ab2d134c9bc23 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sun, 20 Dec 2026 00:37:32 -0300
+Subject: [PATCH] minevates: mimalloc as the global allocator, a malloc-system
+ file turns it off
+
+---
+ Cargo.lock                             |  19 ++++
+ crates/pumpkin/Cargo.toml              |   2 +
+ crates/pumpkin/src/allocator.rs        | 125 +++++++++++++++++++++++++
+ crates/pumpkin/src/dedicated_server.rs |   3 +
+ crates/pumpkin/src/main.rs             |   5 +
+ 5 files changed, 154 insertions(+)
+ create mode 100644 crates/pumpkin/src/allocator.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 35b6eecc..4e48383f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2185,6 +2185,15 @@ version = "0.2.16"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+ 
++[[package]]
++name = "libmimalloc-sys"
++version = "0.1.49"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
++dependencies = [
++ "cc",
++]
++
+ [[package]]
+ name = "libredox"
+ version = "0.1.25"
+@@ -2298,6 +2307,15 @@ dependencies = [
+  "autocfg",
+ ]
+ 
++[[package]]
++name = "mimalloc"
++version = "0.1.52"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
++dependencies = [
++ "libmimalloc-sys",
++]
++
+ [[package]]
+ name = "mime"
+ version = "0.3.18"
+@@ -2959,6 +2977,7 @@ dependencies = [
+  "clap",
+  "console-subscriber",
+  "libc",
++ "mimalloc",
+  "pumpkin-config",
+  "pumpkin-core",
+  "pumpkin-data",
+diff --git a/crates/pumpkin/Cargo.toml b/crates/pumpkin/Cargo.toml
+index aa10ba6b..1e57e1ce 100644
+--- a/crates/pumpkin/Cargo.toml
++++ b/crates/pumpkin/Cargo.toml
+@@ -22,6 +22,8 @@ pumpkin-util.workspace = true
+ pumpkin-world.workspace = true
+ 
+ rayon.workspace = true
++# MINEVATES PATCH: global allocator (src/allocator.rs).
++mimalloc = { version = "0.1", default-features = false }
+ clap.workspace = true
+ zip.workspace = true
+ rustls.workspace = true
+diff --git a/crates/pumpkin/src/allocator.rs b/crates/pumpkin/src/allocator.rs
+new file mode 100644
+index 00000000..6c67012b
+--- /dev/null
++++ b/crates/pumpkin/src/allocator.rs
+@@ -0,0 +1,125 @@
++// MINEVATES PATCH: mimalloc is the global allocator; a file named `malloc-system` in the server
++// folder (or `MINEVATES_MALLOC=system`) at startup falls back to the system one (glibc malloc on
++// Linux, capped at 2 arenas) without rebuilding (issue #95: RSS grows from
++// ~3 to ~7 GB in two days with glibc and ~47 threads).
++//
++// The choice is made on the first allocation and never changes, so memory is always freed by the
++// allocator that gave it. The variable is read with the C `getenv`, which does not allocate
++// (`std::env::var_os` would recurse into this allocator), and the file with the C `access`, for
++// the same reason. The file is there because the panel does not let us edit the startup line.
++
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::ffi::{CStr, c_char};
++use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
++
++use mimalloc::MiMalloc;
++
++const UNDECIDED: u8 = 0;
++const MIMALLOC: u8 = 1;
++const SYSTEM: u8 = 2;
++
++static CHOICE: AtomicU8 = AtomicU8::new(UNDECIDED);
++
++unsafe extern "C" {
++    fn getenv(name: *const c_char) -> *const c_char;
++    fn access(path: *const c_char, mode: i32) -> i32;
++}
++
++fn read_env() -> u8 {
++    // SAFETY: NUL-terminated literal; the result is null or a NUL-terminated string owned by libc.
++    let value = unsafe { getenv(c"MINEVATES_MALLOC".as_ptr()) };
++    // SAFETY: NUL-terminated literal; mode 0 (F_OK) only asks whether the file exists.
++    let file = unsafe { access(c"malloc-system".as_ptr(), 0) } == 0;
++    if file || !value.is_null() && unsafe { CStr::from_ptr(value) }.to_bytes() == b"system" {
++        SYSTEM
++    } else {
++        MIMALLOC
++    }
++}
++
++#[inline]
++fn choice() -> u8 {
++    match CHOICE.load(Relaxed) {
++        UNDECIDED => {
++            // Two threads racing here read the same variable; whichever stores first wins and
++            // the other takes its value, so nobody ever uses a different allocator.
++            let mine = read_env();
++            match CHOICE.compare_exchange(UNDECIDED, mine, Relaxed, Relaxed) {
++                Ok(_) => mine,
++                Err(winner) => winner,
++            }
++        }
++        decided => decided,
++    }
++}
++
++/// Name of the allocator in use, for the startup log.
++pub fn active() -> &'static str {
++    if choice() == SYSTEM {
++        "system (malloc-system or MINEVATES_MALLOC=system)"
++    } else {
++        "mimalloc"
++    }
++}
++
++pub struct Switchable;
++
++unsafe impl GlobalAlloc for Switchable {
++    #[inline]
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        unsafe {
++            if choice() == SYSTEM {
++                System.alloc(layout)
++            } else {
++                MiMalloc.alloc(layout)
++            }
++        }
++    }
++
++    #[inline]
++    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
++        unsafe {
++            if choice() == SYSTEM {
++                System.alloc_zeroed(layout)
++            } else {
++                MiMalloc.alloc_zeroed(layout)
++            }
++        }
++    }
++
++    #[inline]
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        unsafe {
++            if choice() == SYSTEM {
++                System.dealloc(ptr, layout);
++            } else {
++                MiMalloc.dealloc(ptr, layout);
++            }
++        }
++    }
++
++    #[inline]
++    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
++        unsafe {
++            if choice() == SYSTEM {
++                System.realloc(ptr, layout, new_size)
++            } else {
++                MiMalloc.realloc(ptr, layout, new_size)
++            }
++        }
++    }
++}
++
++/// With the system allocator on glibc, cap its per-thread arenas at 2 (what `MALLOC_ARENA_MAX=2`
++/// does), which kept RSS lowest in the tests of issue #95.
++pub fn tune() {
++    #[cfg(all(target_os = "linux", target_env = "gnu"))]
++    if choice() == SYSTEM {
++        unsafe extern "C" {
++            fn mallopt(param: i32, value: i32) -> i32;
++        }
++        const M_ARENA_MAX: i32 = -8;
++        // SAFETY: plain glibc call, made once at startup.
++        unsafe { mallopt(M_ARENA_MAX, 2) };
++    }
++}
+diff --git a/crates/pumpkin/src/dedicated_server.rs b/crates/pumpkin/src/dedicated_server.rs
+index 8a5fd4d9..3d2d5be7 100644
+--- a/crates/pumpkin/src/dedicated_server.rs
++++ b/crates/pumpkin/src/dedicated_server.rs
+@@ -32,6 +32,9 @@ pub async fn run(options: DedicatedServerOptions) {
+     let vanilla_data = VanillaData::load();
+ 
+     pumpkin_core::init_logger(&config.advanced);
++    // MINEVATES PATCH: say which allocator is running (allocator.rs).
++    crate::allocator::tune();
++    info!("Memory allocator: {}", crate::allocator::active());
+ 
+     if let Some(target_arg) = options.convert_world {
+         let anvil_default = match &config.advanced.world.chunk {
+diff --git a/crates/pumpkin/src/main.rs b/crates/pumpkin/src/main.rs
+index 4245483d..65952386 100644
+--- a/crates/pumpkin/src/main.rs
++++ b/crates/pumpkin/src/main.rs
+@@ -34,9 +34,14 @@ use pumpkin_util::text::{
+ };
+ use tracing::warn;
+ 
++mod allocator;
+ mod dedicated_server;
+ mod game_test_server;
+ 
++// MINEVATES PATCH: mimalloc, or the system allocator with MINEVATES_MALLOC=system (allocator.rs).
++#[global_allocator]
++static GLOBAL: allocator::Switchable = allocator::Switchable;
++
+ static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
+ 
+ #[expect(
+-- 
+2.55.0
+

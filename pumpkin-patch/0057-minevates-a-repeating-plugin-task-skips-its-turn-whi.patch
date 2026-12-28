@@ -1,0 +1,141 @@
+From be257cc32e538b137de6b0c3bef0f28d3d856bff Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sat, 19 Dec 2026 22:40:13 -0300
+Subject: [PATCH] minevates: a repeating plugin task skips its turn while its
+ last run is still queued or running
+
+Every legacy WASM plugin call (events, commands, scheduled tasks) goes through one shared admission (a semaphore of 1, FIFO). The scheduler spawned a new run of each repeating task every period without looking at the last one, so when plugin calls fell behind the runs piled up without limit, and an event fired from the tick waited behind all of them. A task now has a running flag; a due run is skipped while the last one has not ended, like a Bukkit sync task. Issue #95.
+---
+ .../pumpkin-wasm-host-common/src/scheduler.rs | 53 ++++++++++++++++++-
+ crates/pumpkin-wasm-host/src/scheduler.rs     | 10 ++--
+ 2 files changed, 59 insertions(+), 4 deletions(-)
+
+diff --git a/crates/pumpkin-wasm-host-common/src/scheduler.rs b/crates/pumpkin-wasm-host-common/src/scheduler.rs
+index e2c83e8c..ee5a9fbe 100644
+--- a/crates/pumpkin-wasm-host-common/src/scheduler.rs
++++ b/crates/pumpkin-wasm-host-common/src/scheduler.rs
+@@ -1,7 +1,7 @@
+ use crate::plugin::WasmPlugin;
+ use std::cmp::Ordering;
+ use std::collections::{BinaryHeap, HashSet};
+-use std::sync::atomic::Ordering as AtomicOrdering;
++use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+ use std::sync::{Arc, Mutex, Weak};
+ 
+ pub type TaskId = u32;
+@@ -12,6 +12,34 @@ pub struct ScheduledTask {
+     pub handler_id: u32,
+     pub next_tick: u64,
+     pub period: Option<u64>,
++    /// MINEVATES PATCH: set while a run of this task is queued or running. A repeating task
++    /// whose last run has not finished skips its turn instead of queueing another run: the runs
++    /// used to pile up behind the plugins' shared lock and the tick then waited behind all of them.
++    pub running: Arc<AtomicBool>,
++}
++
++impl ScheduledTask {
++    /// MINEVATES PATCH: marks a run as started, or `None` while the last one has not ended.
++    #[must_use]
++    pub fn try_start(&self) -> Option<TaskRun> {
++        TaskRun::try_start(&self.running)
++    }
++}
++
++/// MINEVATES PATCH: one run of a task; dropping it (run ended, failed or never polled) lets the
++/// next one start.
++pub struct TaskRun(Arc<AtomicBool>);
++
++impl TaskRun {
++    fn try_start(running: &Arc<AtomicBool>) -> Option<Self> {
++        (!running.swap(true, AtomicOrdering::AcqRel)).then(|| Self(Arc::clone(running)))
++    }
++}
++
++impl Drop for TaskRun {
++    fn drop(&mut self) {
++        self.0.store(false, AtomicOrdering::Release);
++    }
+ }
+ 
+ impl PartialEq for ScheduledTask {
+@@ -80,6 +108,7 @@ impl TaskScheduler {
+             handler_id,
+             next_tick: current_tick + delay,
+             period: None,
++            running: Arc::default(),
+         };
+         self.tasks
+             .lock()
+@@ -110,6 +139,7 @@ impl TaskScheduler {
+             handler_id,
+             next_tick: current_tick + delay,
+             period: Some(period),
++            running: Arc::default(),
+         };
+         self.tasks
+             .lock()
+@@ -207,3 +237,24 @@ impl TaskScheduler {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    // MINEVATES PATCH: a repeating task never has two runs queued at once (issue #95)
++    #[test]
++    fn a_task_run_blocks_the_next_until_it_ends() {
++        let running = Arc::new(AtomicBool::new(false));
++        let first = TaskRun::try_start(&running).expect("nothing is running yet");
++        assert!(
++            TaskRun::try_start(&running).is_none(),
++            "the first run is still going"
++        );
++        drop(first);
++        assert!(
++            TaskRun::try_start(&running).is_some(),
++            "the first run ended"
++        );
++    }
++}
+diff --git a/crates/pumpkin-wasm-host/src/scheduler.rs b/crates/pumpkin-wasm-host/src/scheduler.rs
+index ac410cb9..24aba858 100644
+--- a/crates/pumpkin-wasm-host/src/scheduler.rs
++++ b/crates/pumpkin-wasm-host/src/scheduler.rs
+@@ -3,7 +3,7 @@ use std::sync::{Arc, atomic::Ordering};
+ use pumpkin_core::server::Server;
+ use pumpkin_wasm_host_common::{
+     plugin::PluginApiVersion,
+-    scheduler::{ScheduledTask, TaskScheduler},
++    scheduler::{ScheduledTask, TaskRun, TaskScheduler},
+ };
+ 
+ use crate::runtime::guest_exports;
+@@ -14,17 +14,21 @@ use crate::runtime::v0_2_disabled;
+ pub fn tick(scheduler: &TaskScheduler, server: &Arc<Server>) {
+     let current_tick = server.tick_count.load(Ordering::Relaxed) as u64;
+     for task in scheduler.take_due_tasks(current_tick) {
+-        run_task(server, &task);
++        // MINEVATES PATCH: a run still queued or running makes this one skip its turn (issue #95)
++        if let Some(running) = task.try_start() {
++            run_task(server, &task, running);
++        }
+         scheduler.reschedule(task, current_tick);
+     }
+ }
+ 
+-fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
++fn run_task(server: &Arc<Server>, task: &ScheduledTask, running: TaskRun) {
+     let plugin = task.plugin.clone();
+     let handler_id = task.handler_id;
+     let server_clone = server.clone();
+ 
+     server.spawn_task(async move {
++        let _running = running;
+         let plugin_instance = plugin.plugin_instance.clone();
+         let api_version = plugin.api_version;
+         if let Err(error) = plugin
+-- 
+2.55.0
+

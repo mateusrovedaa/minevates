@@ -24,7 +24,7 @@ Co-authored-by: Kyle Davis <kyled@kyledavis.dev>
  crates/pumpkin-core/src/entity/ai/mod.rs      |   6 +-
  crates/pumpkin-core/src/entity/player.rs      |   8 +-
  crates/pumpkin-core/src/server/mod.rs         |   2 +
- crates/pumpkin-core/src/world/mod.rs          | 769 ++++++++++++++++--
+ crates/pumpkin-core/src/world/mod.rs          | 774 ++++++++++++++++--
  .../src/events/world.rs                       |   3 +
  .../src/events/world.rs                       |   3 +
  crates/pumpkin-world/src/chunk/format/mod.rs  |   2 +
@@ -33,7 +33,7 @@ Co-authored-by: Kyle Davis <kyled@kyledavis.dev>
  .../src/chunk_system/chunk_state.rs           |   2 +
  .../src/chunk_system/schedule.rs              |  33 +-
  crates/pumpkin-world/src/level.rs             |  16 +
- 19 files changed, 864 insertions(+), 105 deletions(-)
+ 19 files changed, 869 insertions(+), 105 deletions(-)
 
 diff --git a/crates/pumpkin-core/src/block/entities/beacon.rs b/crates/pumpkin-core/src/block/entities/beacon.rs
 index b97f1260..281d2f9d 100644
@@ -382,7 +382,7 @@ index 3433bc4e..664f4099 100644
              let mut new_worlds = (**worlds).clone();
              new_worlds.push(world.clone());
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
-index 37e450fb..21cb2e5b 100644
+index 37e450fb..6b2bf3e8 100644
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
 @@ -1,4 +1,4 @@
@@ -758,7 +758,7 @@ index 37e450fb..21cb2e5b 100644
      use uuid::Uuid;
  
      use super::{
-@@ -9865,4 +9999,495 @@ mod tests {
+@@ -9865,4 +9999,500 @@ mod tests {
          world.level.shutdown().await;
          Ok(())
      }
@@ -800,23 +800,26 @@ index 37e450fb..21cb2e5b 100644
 +        use pumpkin_world::chunk::ChunkData;
 +        use std::{
 +            any::Any,
-+            sync::{Arc, Mutex, atomic::AtomicI32, atomic::Ordering::Relaxed, mpsc},
-+            time::Duration,
++            sync::{Arc, Mutex, atomic::AtomicI32, atomic::Ordering::Relaxed},
 +        };
++
++        // MINEVATES PATCH: the other writer runs inside `write_nbt`, after the stale value was
++        // read, instead of on a second thread paused with 5 second channel timeouts. Same
++        // interleaving, but nothing depends on the scheduler: the thread version failed now and
++        // then when the whole crate ran in parallel (seen on Windows).
++        type Interleave = Box<dyn FnOnce(&PausedSnapshot) + Send>;
 +
 +        struct PausedSnapshot {
 +            value: AtomicI32,
-+            captured: mpsc::Sender<()>,
-+            resume: Mutex<Option<mpsc::Receiver<()>>>,
++            interleave: Mutex<Option<Interleave>>,
 +        }
 +
 +        impl BlockEntity for PausedSnapshot {
 +            fn write_nbt(&self, nbt: &mut NbtCompound) {
 +                let value = self.value.load(Relaxed);
-+                let resume = self.resume.lock().unwrap().take();
-+                if let Some(resume) = resume {
-+                    self.captured.send(()).unwrap();
-+                    resume.recv_timeout(Duration::from_secs(5)).unwrap();
++                let interleave = self.interleave.lock().unwrap().take();
++                if let Some(interleave) = interleave {
++                    interleave(self);
 +                }
 +                nbt.put_int("value", value);
 +            }
@@ -845,22 +848,25 @@ index 37e450fb..21cb2e5b 100644
 +            .level
 +            .loaded_chunks
 +            .insert(Vector2::new(0, 0), chunk.clone());
-+        let (captured_tx, captured_rx) = mpsc::channel();
-+        let (resume_tx, resume_rx) = mpsc::channel();
 +        let entity = Arc::new(PausedSnapshot {
 +            value: AtomicI32::new(1),
-+            captured: captured_tx,
-+            resume: Mutex::new(Some(resume_rx)),
++            interleave: Mutex::new(None),
 +        });
 +        let entities: [Arc<dyn BlockEntity>; 1] = [entity.clone()];
 +        world.add_block_entity(entity.clone());
-+        std::thread::scope(|scope| {
-+            scope.spawn(|| world.write_block_entities_to_chunk(&chunk, &entities));
-+            captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-+            entity.value.store(2, Relaxed);
-+            world.write_block_entities_to_chunk(&chunk, &entities);
-+            resume_tx.send(()).unwrap();
-+        });
++
++        // A newer save lands while the first one still holds the stale value 1.
++        *entity.interleave.lock().unwrap() = Some(Box::new({
++            let world = world.clone();
++            let chunk = chunk.clone();
++            let entities = entities.clone();
++            move |entity: &PausedSnapshot| {
++                entity.value.store(2, Relaxed);
++                world.write_block_entities_to_chunk(&chunk, &entities);
++            }
++        }));
++        world.write_block_entities_to_chunk(&chunk, &entities);
++        assert!(entity.interleave.lock().unwrap().is_none());
 +        assert_eq!(
 +            chunk
 +                .pending_block_entities
@@ -871,15 +877,14 @@ index 37e450fb..21cb2e5b 100644
 +            Some(2)
 +        );
 +
-+        let (resume_tx, resume_rx) = mpsc::channel();
-+        *entity.resume.lock().unwrap() = Some(resume_rx);
++        // The block entity is removed while a save still holds its snapshot.
 +        let pos = entity.get_position();
-+        std::thread::scope(|scope| {
-+            scope.spawn(|| world.write_block_entities_to_chunk(&chunk, &entities));
-+            captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-+            world.remove_block_entity(&pos);
-+            resume_tx.send(()).unwrap();
-+        });
++        *entity.interleave.lock().unwrap() = Some(Box::new({
++            let world = world.clone();
++            move |_: &PausedSnapshot| world.remove_block_entity(&pos)
++        }));
++        world.write_block_entities_to_chunk(&chunk, &entities);
++        assert!(entity.interleave.lock().unwrap().is_none());
 +        assert!(
 +            !chunk
 +                .pending_block_entities

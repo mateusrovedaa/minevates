@@ -1,0 +1,869 @@
+From 047eb9cb751f5d68b124c825d9ed173183fb0539 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sat, 19 Dec 2026 23:23:59 -0300
+Subject: [PATCH] minevates: explosion, piston and ignite events say their
+ world
+
+BlockExplodeEvent, EntityExplodeEvent, ExplosionPrimeEvent, BlockPistonExtendEvent,
+BlockPistonRetractEvent and BlockIgniteEvent only carried a position, so protection
+plugins could not tell an explosion in the End at 0,0 from one at the overworld spawn.
+They now carry `world`, filled where they are fired.
+
+The v0.1 WIT records cannot grow a field without breaking every built plugin, so wasm
+handlers get the world through an existing import: `server.get_world_by_name(
+"minevates:event")` on the server handle the handler was given returns the event's
+world (also for BlockBurnEvent and BlockSpreadEvent). Old plugins never ask; new
+plugins on a host without this get None. The hosts apply the guest's changes to these
+events in place, so the world (and BlockIgniteEvent's player) survive the round trip.
+---
+ .../src/block/blocks/piston/piston.rs         |   2 +
+ crates/pumpkin-core/src/block/blocks/tnt.rs   |   1 +
+ .../src/item/items/ignite/fire_charge.rs      |   1 +
+ .../src/item/items/ignite/flint_and_steel.rs  |   1 +
+ .../plugin/api/events/block/block_explode.rs  |   9 +-
+ .../plugin/api/events/block/block_ignite.rs   |   8 +-
+ .../plugin/api/events/block/block_piston.rs   |  14 ++-
+ .../api/events/entity/entity_explode.rs       |   9 +-
+ .../api/events/entity/explosion_prime.rs      |   9 +-
+ crates/pumpkin-core/src/world/explosion.rs    |   4 +-
+ crates/pumpkin-core/src/world/mod.rs          |   1 +
+ crates/pumpkin-wasm-host-common/src/state.rs  |   8 ++
+ .../src/events/block.rs                       | 104 ++++++++++++------
+ .../src/events/entity.rs                      |  52 +++++----
+ .../pumpkin-wasm-host-v0_1/src/events/mod.rs  |  35 +++++-
+ crates/pumpkin-wasm-host-v0_1/src/server.rs   |   7 +-
+ .../src/events/block.rs                       |  68 +++++++-----
+ .../src/events/entity.rs                      |  38 ++++---
+ 18 files changed, 261 insertions(+), 110 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/piston/piston.rs b/crates/pumpkin-core/src/block/blocks/piston/piston.rs
+index 8b81ea96..ed3a4ee5 100644
+--- a/crates/pumpkin-core/src/block/blocks/piston/piston.rs
++++ b/crates/pumpkin-core/src/block/blocks/piston/piston.rs
+@@ -142,6 +142,7 @@ impl PistonBlock {
+         if r#type == 0 {
+             let mut event =
+                 crate::plugin::api::events::block::block_piston::BlockPistonExtendEvent::new(
++                    world.clone(), // MINEVATES PATCH: the event says which world
+                     *pos,
+                     format!("{dir:?}"),
+                 );
+@@ -180,6 +181,7 @@ impl PistonBlock {
+ 
+         let mut event =
+             crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
++                world.clone(), // MINEVATES PATCH: the event says which world
+                 *pos,
+                 format!("{dir:?}"),
+             );
+diff --git a/crates/pumpkin-core/src/block/blocks/tnt.rs b/crates/pumpkin-core/src/block/blocks/tnt.rs
+index e24b00c8..9d2d89e6 100644
+--- a/crates/pumpkin-core/src/block/blocks/tnt.rs
++++ b/crates/pumpkin-core/src/block/blocks/tnt.rs
+@@ -96,6 +96,7 @@ impl TNTBlock {
+         let tnt = TNTEntity::primed(world, location, TNTEntity::DEFAULT_FUSE, source);
+         let mut prime_event =
+             crate::plugin::api::events::entity::explosion_prime::ExplosionPrimeEvent::new(
++                world.clone(), // MINEVATES PATCH: the event says which world
+                 tnt.get_entity().entity_id,
+                 TNTEntity::DEFAULT_POWER,
+                 false,
+diff --git a/crates/pumpkin-core/src/item/items/ignite/fire_charge.rs b/crates/pumpkin-core/src/item/items/ignite/fire_charge.rs
+index 899fab3c..228f10bf 100644
+--- a/crates/pumpkin-core/src/item/items/ignite/fire_charge.rs
++++ b/crates/pumpkin-core/src/item/items/ignite/fire_charge.rs
+@@ -43,6 +43,7 @@ impl ItemBehaviour for FireChargeItem {
+         if let Some(server_ref) = server_ref {
+             let player_arc = world.get_player_by_uuid(player.gameprofile.id);
+             let mut event = crate::plugin::api::events::block::block_ignite::BlockIgniteEvent::new(
++                world.clone(), // MINEVATES PATCH: the event says which world
+                 location,
+                 &pumpkin_data::Block::FIRE,
+                 player_arc,
+diff --git a/crates/pumpkin-core/src/item/items/ignite/flint_and_steel.rs b/crates/pumpkin-core/src/item/items/ignite/flint_and_steel.rs
+index 11fed666..b6761d18 100644
+--- a/crates/pumpkin-core/src/item/items/ignite/flint_and_steel.rs
++++ b/crates/pumpkin-core/src/item/items/ignite/flint_and_steel.rs
+@@ -42,6 +42,7 @@ impl ItemBehaviour for FlintAndSteelItem {
+         if let Some(server_ref) = server_ref {
+             let player_arc = world.get_player_by_uuid(player.gameprofile.id);
+             let mut event = crate::plugin::api::events::block::block_ignite::BlockIgniteEvent::new(
++                world.clone(), // MINEVATES PATCH: the event says which world
+                 location,
+                 &pumpkin_data::Block::FIRE,
+                 player_arc,
+diff --git a/crates/pumpkin-core/src/plugin/api/events/block/block_explode.rs b/crates/pumpkin-core/src/plugin/api/events/block/block_explode.rs
+index c002c016..c103a29c 100644
+--- a/crates/pumpkin-core/src/plugin/api/events/block/block_explode.rs
++++ b/crates/pumpkin-core/src/plugin/api/events/block/block_explode.rs
+@@ -1,18 +1,25 @@
++use std::sync::Arc;
++
+ use pumpkin_macros::{Event, cancellable};
++
++use crate::world::World;
+ use pumpkin_util::math::position::BlockPos;
+ 
+ /// An event that occurs when a block explodes.
+ #[cancellable]
+ #[derive(Event, Clone)]
+ pub struct BlockExplodeEvent {
++    /// MINEVATES PATCH: the world it happened in; the position alone is the same spot in every dimension.
++    pub world: Arc<World>,
+     pub block_pos: BlockPos,
+     pub yield_rate: f32,
+ }
+ 
+ impl BlockExplodeEvent {
+     #[must_use]
+-    pub const fn new(block_pos: BlockPos, yield_rate: f32) -> Self {
++    pub fn new(world: Arc<World>, block_pos: BlockPos, yield_rate: f32) -> Self {
+         Self {
++            world,
+             block_pos,
+             yield_rate,
+             cancelled: false,
+diff --git a/crates/pumpkin-core/src/plugin/api/events/block/block_ignite.rs b/crates/pumpkin-core/src/plugin/api/events/block/block_ignite.rs
+index 4d22f295..c67966f0 100644
+--- a/crates/pumpkin-core/src/plugin/api/events/block/block_ignite.rs
++++ b/crates/pumpkin-core/src/plugin/api/events/block/block_ignite.rs
+@@ -1,6 +1,8 @@
+ use crate::entity::player::Player;
+ use pumpkin_data::Block;
+ use pumpkin_macros::{Event, cancellable};
++
++use crate::world::World;
+ use pumpkin_util::math::position::BlockPos;
+ use std::sync::Arc;
+ 
+@@ -8,6 +10,8 @@ use std::sync::Arc;
+ #[cancellable]
+ #[derive(Event, Clone)]
+ pub struct BlockIgniteEvent {
++    /// MINEVATES PATCH: the world it happened in; the position alone is the same spot in every dimension.
++    pub world: Arc<World>,
+     /// The position of the ignited block.
+     pub block_pos: BlockPos,
+ 
+@@ -20,12 +24,14 @@ pub struct BlockIgniteEvent {
+ 
+ impl BlockIgniteEvent {
+     #[must_use]
+-    pub const fn new(
++    pub fn new(
++        world: Arc<World>,
+         block_pos: BlockPos,
+         igniting_block: &'static Block,
+         player: Option<Arc<Player>>,
+     ) -> Self {
+         Self {
++            world,
+             block_pos,
+             igniting_block,
+             player,
+diff --git a/crates/pumpkin-core/src/plugin/api/events/block/block_piston.rs b/crates/pumpkin-core/src/plugin/api/events/block/block_piston.rs
+index 5d00cb95..ee3fa96f 100644
+--- a/crates/pumpkin-core/src/plugin/api/events/block/block_piston.rs
++++ b/crates/pumpkin-core/src/plugin/api/events/block/block_piston.rs
+@@ -1,18 +1,25 @@
++use std::sync::Arc;
++
+ use pumpkin_macros::{Event, cancellable};
++
++use crate::world::World;
+ use pumpkin_util::math::position::BlockPos;
+ 
+ /// An event that occurs when a piston extends.
+ #[cancellable]
+ #[derive(Event, Clone)]
+ pub struct BlockPistonExtendEvent {
++    /// MINEVATES PATCH: the world it happened in; the position alone is the same spot in every dimension.
++    pub world: Arc<World>,
+     pub block_pos: BlockPos,
+     pub direction: String,
+ }
+ 
+ impl BlockPistonExtendEvent {
+     #[must_use]
+-    pub const fn new(block_pos: BlockPos, direction: String) -> Self {
++    pub fn new(world: Arc<World>, block_pos: BlockPos, direction: String) -> Self {
+         Self {
++            world,
+             block_pos,
+             direction,
+             cancelled: false,
+@@ -24,14 +31,17 @@ impl BlockPistonExtendEvent {
+ #[cancellable]
+ #[derive(Event, Clone)]
+ pub struct BlockPistonRetractEvent {
++    /// MINEVATES PATCH: the world it happened in; the position alone is the same spot in every dimension.
++    pub world: Arc<World>,
+     pub block_pos: BlockPos,
+     pub direction: String,
+ }
+ 
+ impl BlockPistonRetractEvent {
+     #[must_use]
+-    pub const fn new(block_pos: BlockPos, direction: String) -> Self {
++    pub fn new(world: Arc<World>, block_pos: BlockPos, direction: String) -> Self {
+         Self {
++            world,
+             block_pos,
+             direction,
+             cancelled: false,
+diff --git a/crates/pumpkin-core/src/plugin/api/events/entity/entity_explode.rs b/crates/pumpkin-core/src/plugin/api/events/entity/entity_explode.rs
+index e4703019..2680da08 100644
+--- a/crates/pumpkin-core/src/plugin/api/events/entity/entity_explode.rs
++++ b/crates/pumpkin-core/src/plugin/api/events/entity/entity_explode.rs
+@@ -1,10 +1,16 @@
++use std::sync::Arc;
++
+ use pumpkin_macros::{Event, cancellable};
++
++use crate::world::World;
+ use pumpkin_util::math::vector3::Vector3;
+ 
+ /// An event that occurs when an entity explodes.
+ #[cancellable]
+ #[derive(Event, Clone)]
+ pub struct EntityExplodeEvent {
++    /// MINEVATES PATCH: the world it happened in; the position alone is the same spot in every dimension.
++    pub world: Arc<World>,
+     /// The ID of the exploding entity.
+     pub entity_id: i32,
+ 
+@@ -17,8 +23,9 @@ pub struct EntityExplodeEvent {
+ 
+ impl EntityExplodeEvent {
+     #[must_use]
+-    pub const fn new(entity_id: i32, position: Vector3<f64>, yield_rate: f32) -> Self {
++    pub fn new(world: Arc<World>, entity_id: i32, position: Vector3<f64>, yield_rate: f32) -> Self {
+         Self {
++            world,
+             entity_id,
+             position,
+             yield_rate,
+diff --git a/crates/pumpkin-core/src/plugin/api/events/entity/explosion_prime.rs b/crates/pumpkin-core/src/plugin/api/events/entity/explosion_prime.rs
+index a3102260..fe5c0011 100644
+--- a/crates/pumpkin-core/src/plugin/api/events/entity/explosion_prime.rs
++++ b/crates/pumpkin-core/src/plugin/api/events/entity/explosion_prime.rs
+@@ -1,9 +1,15 @@
++use std::sync::Arc;
++
+ use pumpkin_macros::{Event, cancellable};
+ 
++use crate::world::World;
++
+ /// An event that occurs when an entity is primed to explode.
+ #[cancellable]
+ #[derive(Event, Clone)]
+ pub struct ExplosionPrimeEvent {
++    /// MINEVATES PATCH: the world it happened in; the position alone is the same spot in every dimension.
++    pub world: Arc<World>,
+     /// The ID of the entity.
+     pub entity_id: i32,
+     /// The explosion radius.
+@@ -14,8 +20,9 @@ pub struct ExplosionPrimeEvent {
+ 
+ impl ExplosionPrimeEvent {
+     #[must_use]
+-    pub const fn new(entity_id: i32, radius: f32, fire: bool) -> Self {
++    pub fn new(world: Arc<World>, entity_id: i32, radius: f32, fire: bool) -> Self {
+         Self {
++            world,
+             entity_id,
+             radius,
+             fire,
+diff --git a/crates/pumpkin-core/src/world/explosion.rs b/crates/pumpkin-core/src/world/explosion.rs
+index 9e2c5fd1..80f5152e 100644
+--- a/crates/pumpkin-core/src/world/explosion.rs
++++ b/crates/pumpkin-core/src/world/explosion.rs
+@@ -928,7 +928,9 @@ impl<'a> Explosion<'a> {
+                 };
+                 if world.cancelled_by_plugin(|| {
+                     crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
+-                        center_pos, yield_rate,
++                        world.clone(), // MINEVATES PATCH: the event says which world
++                        center_pos,
++                        yield_rate,
+                     )
+                 }) {
+                     return 0;
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 6fcd1c82..291104cc 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -5153,6 +5153,7 @@ impl World {
+         let position = explosion.center();
+         let power = explosion.power();
+         let mut event = crate::plugin::api::events::entity::entity_explode::EntityExplodeEvent::new(
++            self.clone(), // MINEVATES PATCH: the event says which world
+             explosion
+                 .source()
+                 .map_or(0, |source| source.get_entity().entity_id),
+diff --git a/crates/pumpkin-wasm-host-common/src/state.rs b/crates/pumpkin-wasm-host-common/src/state.rs
+index 719eeeee..25ef29eb 100644
+--- a/crates/pumpkin-wasm-host-common/src/state.rs
++++ b/crates/pumpkin-wasm-host-common/src/state.rs
+@@ -136,8 +136,15 @@ pub struct PluginHostState {
+     pub marketplace_metadata: Option<crate::signature::PumpkinMetadata>,
+     /// Host filesystem data folder path for native WIT plugins (which do not run inside a WASI preopen).
+     pub native_data_folder: Option<String>,
++    /// MINEVATES PATCH: the world of the event each `server` handle was handed with, by handle.
++    /// `server.get_world_by_name(EVENT_WORLD)` answers it while the handler runs.
++    pub event_worlds: std::collections::HashMap<u32, Arc<World>>,
+ }
+ 
++/// MINEVATES PATCH: the name a handler passes to `server.get_world_by_name` for the world its
++/// event happened in. Hosts without the patch find no world by this name.
++pub const EVENT_WORLD: &str = "minevates:event";
++
+ impl Default for PluginHostState {
+     fn default() -> Self {
+         Self::new()
+@@ -163,6 +170,7 @@ impl PluginHostState {
+             name: None,
+             marketplace_metadata: None,
+             native_data_folder: None,
++            event_worlds: std::collections::HashMap::new(),
+         }
+     }
+ 
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/events/block.rs b/crates/pumpkin-wasm-host-v0_1/src/events/block.rs
+index 556ffa4b..e8ad4436 100644
+--- a/crates/pumpkin-wasm-host-v0_1/src/events/block.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/events/block.rs
+@@ -136,6 +136,10 @@ impl ToFromWasmEvent for BlockBreakEvent {
+ }
+ 
+ impl ToFromWasmEvent for BlockBurnEvent {
++    fn event_world(&self) -> Option<std::sync::Arc<pumpkin_core::world::World>> {
++        Some(self.world.clone()) // MINEVATES PATCH
++    }
++
+     fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
+         let target_world = state
+             .add(self.world.clone())
+@@ -285,6 +289,10 @@ impl ToFromWasmEvent for BlockDamageEvent {
+ }
+ 
+ impl ToFromWasmEvent for BlockIgniteEvent {
++    fn event_world(&self) -> Option<std::sync::Arc<pumpkin_core::world::World>> {
++        Some(self.world.clone()) // MINEVATES PATCH
++    }
++
+     fn to_wasm_event(&self, _state: &mut PluginHostState) -> Event {
+         Event::BlockIgniteEvent(BlockIgniteEventData {
+             block_pos: to_wasm_block_position(self.block_pos),
+@@ -292,17 +300,19 @@ impl ToFromWasmEvent for BlockIgniteEvent {
+         })
+     }
+ 
+-    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
+-        match event {
+-            Event::BlockIgniteEvent(data) => Self {
+-                block_pos: from_wasm_block_position(data.block_pos),
+-                igniting_block: &pumpkin_data::Block::FIRE,
+-                player: None,
+-                cancelled: data.cancelled,
+-            },
+-            _ => panic!("unexpected event type"),
++    // MINEVATES PATCH: in place, so the event keeps its world
++    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
++        if let Event::BlockIgniteEvent(data) = event {
++            self.block_pos = from_wasm_block_position(data.block_pos);
++            self.cancelled = data.cancelled;
+         }
+     }
++
++    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
++    }
+ }
+ 
+ impl ToFromWasmEvent for BlockFromToEvent {
+@@ -389,6 +399,10 @@ impl ToFromWasmEvent for BlockDispenseEvent {
+ }
+ 
+ impl ToFromWasmEvent for BlockExplodeEvent {
++    fn event_world(&self) -> Option<std::sync::Arc<pumpkin_core::world::World>> {
++        Some(self.world.clone()) // MINEVATES PATCH
++    }
++
+     fn to_wasm_event(&self, _state: &mut PluginHostState) -> Event {
+         Event::BlockExplodeEvent(BlockExplodeEventData {
+             block_pos: to_wasm_block_position(self.block_pos),
+@@ -397,16 +411,20 @@ impl ToFromWasmEvent for BlockExplodeEvent {
+         })
+     }
+ 
+-    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
+-        match event {
+-            Event::BlockExplodeEvent(data) => Self {
+-                block_pos: from_wasm_block_position(data.block_pos),
+-                yield_rate: data.yield_rate,
+-                cancelled: data.cancelled,
+-            },
+-            _ => panic!("unexpected event type"),
++    // MINEVATES PATCH: in place, so the event keeps its world
++    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
++        if let Event::BlockExplodeEvent(data) = event {
++            self.block_pos = from_wasm_block_position(data.block_pos);
++            self.yield_rate = data.yield_rate;
++            self.cancelled = data.cancelled;
+         }
+     }
++
++    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
++    }
+ }
+ 
+ impl ToFromWasmEvent for BlockPhysicsEvent {
+@@ -431,6 +449,10 @@ impl ToFromWasmEvent for BlockPhysicsEvent {
+ }
+ 
+ impl ToFromWasmEvent for BlockPistonExtendEvent {
++    fn event_world(&self) -> Option<std::sync::Arc<pumpkin_core::world::World>> {
++        Some(self.world.clone()) // MINEVATES PATCH
++    }
++
+     fn to_wasm_event(&self, _state: &mut PluginHostState) -> Event {
+         Event::BlockPistonExtendEvent(BlockPistonExtendEventData {
+             block_pos: to_wasm_block_position(self.block_pos),
+@@ -439,19 +461,27 @@ impl ToFromWasmEvent for BlockPistonExtendEvent {
+         })
+     }
+ 
+-    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
+-        match event {
+-            Event::BlockPistonExtendEvent(data) => Self {
+-                block_pos: from_wasm_block_position(data.block_pos),
+-                direction: data.direction,
+-                cancelled: data.cancelled,
+-            },
+-            _ => panic!("unexpected event type"),
++    // MINEVATES PATCH: in place, so the event keeps its world
++    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
++        if let Event::BlockPistonExtendEvent(data) = event {
++            self.block_pos = from_wasm_block_position(data.block_pos);
++            self.direction = data.direction;
++            self.cancelled = data.cancelled;
+         }
+     }
++
++    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
++    }
+ }
+ 
+ impl ToFromWasmEvent for BlockPistonRetractEvent {
++    fn event_world(&self) -> Option<std::sync::Arc<pumpkin_core::world::World>> {
++        Some(self.world.clone()) // MINEVATES PATCH
++    }
++
+     fn to_wasm_event(&self, _state: &mut PluginHostState) -> Event {
+         Event::BlockPistonRetractEvent(BlockPistonRetractEventData {
+             block_pos: to_wasm_block_position(self.block_pos),
+@@ -460,16 +490,20 @@ impl ToFromWasmEvent for BlockPistonRetractEvent {
+         })
+     }
+ 
+-    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
+-        match event {
+-            Event::BlockPistonRetractEvent(data) => Self {
+-                block_pos: from_wasm_block_position(data.block_pos),
+-                direction: data.direction,
+-                cancelled: data.cancelled,
+-            },
+-            _ => panic!("unexpected event type"),
++    // MINEVATES PATCH: in place, so the event keeps its world
++    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
++        if let Event::BlockPistonRetractEvent(data) = event {
++            self.block_pos = from_wasm_block_position(data.block_pos);
++            self.direction = data.direction;
++            self.cancelled = data.cancelled;
+         }
+     }
++
++    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
++    }
+ }
+ 
+ impl ToFromWasmEvent for NotePlayEvent {
+@@ -1017,6 +1051,10 @@ impl ToFromWasmEvent for BlockShearEntityEvent {
+ }
+ 
+ impl ToFromWasmEvent for BlockSpreadEvent {
++    fn event_world(&self) -> Option<std::sync::Arc<pumpkin_core::world::World>> {
++        Some(self.world.clone()) // MINEVATES PATCH
++    }
++
+     fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
+         let target_world = state
+             .add(self.world.clone())
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/events/entity.rs b/crates/pumpkin-wasm-host-v0_1/src/events/entity.rs
+index 7f6f2b0b..3e1b00dd 100644
+--- a/crates/pumpkin-wasm-host-v0_1/src/events/entity.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/events/entity.rs
+@@ -380,6 +380,10 @@ impl ToFromWasmEvent
+ impl ToFromWasmEvent
+     for pumpkin_core::plugin::api::events::entity::entity_explode::EntityExplodeEvent
+ {
++    fn event_world(&self) -> Option<std::sync::Arc<pumpkin_core::world::World>> {
++        Some(self.world.clone()) // MINEVATES PATCH
++    }
++
+     fn to_wasm_event(&self, _state: &mut PluginHostState) -> Event {
+         Event::EntityExplodeEvent(EntityExplodeEventData {
+             entity_id: self.entity_id,
+@@ -389,21 +393,25 @@ impl ToFromWasmEvent
+         })
+     }
+ 
+-    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
+-        match event {
+-            Event::EntityExplodeEvent(data) => Self {
+-                entity_id: data.entity_id,
+-                position: pumpkin_util::math::vector3::Vector3::new(
+-                    data.position.0,
+-                    data.position.1,
+-                    data.position.2,
+-                ),
+-                yield_rate: data.yield_rate,
+-                cancelled: data.cancelled,
+-            },
+-            _ => panic!("unexpected event type"),
++    // MINEVATES PATCH: in place, so the event keeps its world
++    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
++        if let Event::EntityExplodeEvent(data) = event {
++            self.entity_id = data.entity_id;
++            self.position = pumpkin_util::math::vector3::Vector3::new(
++                data.position.0,
++                data.position.1,
++                data.position.2,
++            );
++            self.yield_rate = data.yield_rate;
++            self.cancelled = data.cancelled;
+         }
+     }
++
++    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
++    }
+ }
+ 
+ impl ToFromWasmEvent for pumpkin_core::plugin::api::events::entity::entity_mount::EntityMountEvent {
+@@ -1187,6 +1195,10 @@ impl ToFromWasmEvent for EntityToggleSwimEvent {
+ }
+ 
+ impl ToFromWasmEvent for ExplosionPrimeEvent {
++    fn event_world(&self) -> Option<std::sync::Arc<pumpkin_core::world::World>> {
++        Some(self.world.clone()) // MINEVATES PATCH
++    }
++
+     fn to_wasm_event(&self, _state: &mut PluginHostState) -> Event {
+         Event::ExplosionPrimeEvent(ExplosionPrimeEventData {
+             entity_id: self.entity_id,
+@@ -1205,16 +1217,10 @@ impl ToFromWasmEvent for ExplosionPrimeEvent {
+         }
+     }
+ 
+-    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
+-        match event {
+-            Event::ExplosionPrimeEvent(data) => Self {
+-                entity_id: data.entity_id,
+-                radius: data.radius,
+-                fire: data.fire,
+-                cancelled: data.cancelled,
+-            },
+-            _ => panic!("unexpected event type"),
+-        }
++    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
+     }
+ }
+ 
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/events/mod.rs b/crates/pumpkin-wasm-host-v0_1/src/events/mod.rs
+index 972dc00d..a1af953e 100644
+--- a/crates/pumpkin-wasm-host-v0_1/src/events/mod.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/events/mod.rs
+@@ -57,6 +57,13 @@ pub trait ToFromWasmEvent {
+     {
+         *self = Self::from_wasm_event(event, state);
+     }
++
++    /// MINEVATES PATCH: the world the event happened in, for events that know it. The v0.1 records
++    /// cannot grow a field without breaking every built plugin, so a handler asks for it with
++    /// `server.get_world_by_name(EVENT_WORLD)` on the server it was handed (see `dispatch`).
++    fn event_world(&self) -> Option<Arc<World>> {
++        None
++    }
+ }
+ 
+ pub(super) const fn to_wasm_position(position: Vector3<f64>) -> pumpkin::plugin::common::Position {
+@@ -230,6 +237,9 @@ pub(crate) trait PendingWasmEvent: Send {
+         returned_event: WasmEvent,
+         state: &mut PluginHostState,
+     ) -> Box<dyn Any + Send>;
++
++    /// MINEVATES PATCH: see `ToFromWasmEvent::event_world`.
++    fn world(&self) -> Option<Arc<World>>;
+ }
+ 
+ pub(crate) struct NotifiedEvent<E>(pub(crate) E);
+@@ -239,6 +249,10 @@ impl<E: ToFromWasmEvent + Send> PendingWasmEvent for NotifiedEvent<E> {
+         self.0.to_wasm_event(state)
+     }
+ 
++    fn world(&self) -> Option<Arc<World>> {
++        self.0.event_world()
++    }
++
+     fn from_wasm(
+         self: Box<Self>,
+         returned_event: WasmEvent,
+@@ -256,6 +270,10 @@ impl<E: ToFromWasmEvent + Send + 'static> PendingWasmEvent for BlockingEvent<E>
+         self.0.to_wasm_event(state)
+     }
+ 
++    fn world(&self) -> Option<Arc<World>> {
++        self.0.event_world()
++    }
++
+     fn from_wasm(
+         self: Box<Self>,
+         returned_event: WasmEvent,
+@@ -285,10 +303,17 @@ impl WasmPluginEventHandler {
+             .store
+             .call_guest(move |mut guest| {
+                 Box::pin(async move {
++                    let world = event.world();
+                     let (wasm_event, server_res) = guest.with(|mut store| {
+                         let wasm_event = event.to_wasm(store.data_mut());
+                         match store.data_mut().add(server) {
+-                            Ok(resource) => Ok((wasm_event, resource)),
++                            Ok(resource) => {
++                                // MINEVATES PATCH: this call's server answers EVENT_WORLD
++                                if let Some(world) = world {
++                                    store.data_mut().event_worlds.insert(resource.rep(), world);
++                                }
++                                Ok((wasm_event, resource))
++                            }
+                             Err(error) => {
+                                 cleanup_event(&wasm_event, store.data_mut());
+                                 Err(error)
+@@ -297,7 +322,8 @@ impl WasmPluginEventHandler {
+                     })?;
+                     // Lowering transfers these resources to the guest. Only a
+                     // successfully returned event is owned by the host again.
+-                    let (returned_event,) = guest
++                    let server_rep = server_res.rep();
++                    let returned = guest
+                         .call_func::<(
+                             u32,
+                             Resource<crate::pumpkin::plugin::server::Server>,
+@@ -305,7 +331,10 @@ impl WasmPluginEventHandler {
+                         ), (WasmEvent,)>(
+                             function, (handler_id, server_res, wasm_event)
+                         )
+-                        .await?;
++                        .await;
++                    // MINEVATES PATCH: the handle may be reused once the call is over
++                    guest.with(|mut store| store.data_mut().event_worlds.remove(&server_rep));
++                    let (returned_event,) = returned?;
+                     Ok(guest.with(|mut store| event.from_wasm(returned_event, store.data_mut())))
+                 })
+             })
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/server.rs b/crates/pumpkin-wasm-host-v0_1/src/server.rs
+index 09cda309..294731dc 100644
+--- a/crates/pumpkin-wasm-host-v0_1/src/server.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/server.rs
+@@ -183,9 +183,14 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
+ 
+     fn get_world_by_name(
+         &mut self,
+-        _rep: Resource<Server>,
++        rep: Resource<Server>,
+         name: String,
+     ) -> wasmtime::Result<Option<Resource<pumpkin::plugin::world::World>>> {
++        // MINEVATES PATCH: the world of the event this server handle came with
++        if name == pumpkin_wasm_host_common::state::EVENT_WORLD {
++            let world = self.event_worlds.get(&rep.rep()).cloned();
++            return Ok(world.map(|world| self.add(world).expect("failed to add world resource")));
++        }
+         let server = self
+             .server
+             .as_ref()
+diff --git a/crates/pumpkin-wasm-host-v0_2/src/events/block.rs b/crates/pumpkin-wasm-host-v0_2/src/events/block.rs
+index c2fb89e5..fa421580 100644
+--- a/crates/pumpkin-wasm-host-v0_2/src/events/block.rs
++++ b/crates/pumpkin-wasm-host-v0_2/src/events/block.rs
+@@ -304,13 +304,16 @@ impl ToFromWasmEvent for BlockIgniteEvent {
+         }
+     }
+ 
+-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+-        Self {
+-            block_pos: from_wasm_block_position(data.block_pos),
+-            igniting_block: &pumpkin_data::Block::FIRE,
+-            player: None,
+-            cancelled: data.cancelled,
+-        }
++    // MINEVATES PATCH: in place, so the event keeps its world
++    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
++        self.block_pos = from_wasm_block_position(data.block_pos);
++        self.cancelled = data.cancelled;
++    }
++
++    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
+     }
+ }
+ 
+@@ -404,12 +407,17 @@ impl ToFromWasmEvent for BlockExplodeEvent {
+         }
+     }
+ 
+-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+-        Self {
+-            block_pos: from_wasm_block_position(data.block_pos),
+-            yield_rate: data.yield_rate,
+-            cancelled: data.cancelled,
+-        }
++    // MINEVATES PATCH: in place, so the event keeps its world
++    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
++        self.block_pos = from_wasm_block_position(data.block_pos);
++        self.yield_rate = data.yield_rate;
++        self.cancelled = data.cancelled;
++    }
++
++    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
+     }
+ }
+ 
+@@ -444,12 +452,17 @@ impl ToFromWasmEvent for BlockPistonExtendEvent {
+         }
+     }
+ 
+-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+-        Self {
+-            block_pos: from_wasm_block_position(data.block_pos),
+-            direction: data.direction,
+-            cancelled: data.cancelled,
+-        }
++    // MINEVATES PATCH: in place, so the event keeps its world
++    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
++        self.block_pos = from_wasm_block_position(data.block_pos);
++        self.direction = data.direction;
++        self.cancelled = data.cancelled;
++    }
++
++    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
+     }
+ }
+ 
+@@ -464,12 +477,17 @@ impl ToFromWasmEvent for BlockPistonRetractEvent {
+         }
+     }
+ 
+-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+-        Self {
+-            block_pos: from_wasm_block_position(data.block_pos),
+-            direction: data.direction,
+-            cancelled: data.cancelled,
+-        }
++    // MINEVATES PATCH: in place, so the event keeps its world
++    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
++        self.block_pos = from_wasm_block_position(data.block_pos);
++        self.direction = data.direction;
++        self.cancelled = data.cancelled;
++    }
++
++    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
+     }
+ }
+ 
+diff --git a/crates/pumpkin-wasm-host-v0_2/src/events/entity.rs b/crates/pumpkin-wasm-host-v0_2/src/events/entity.rs
+index 02357925..231ab9c4 100644
+--- a/crates/pumpkin-wasm-host-v0_2/src/events/entity.rs
++++ b/crates/pumpkin-wasm-host-v0_2/src/events/entity.rs
+@@ -413,17 +413,22 @@ impl ToFromWasmEvent
+         }
+     }
+ 
+-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+-        Self {
+-            entity_id: data.entity_id,
+-            position: pumpkin_util::math::vector3::Vector3::new(
+-                data.position.0,
+-                data.position.1,
+-                data.position.2,
+-            ),
+-            yield_rate: data.yield_rate,
+-            cancelled: data.cancelled,
+-        }
++    // MINEVATES PATCH: in place, so the event keeps its world
++    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
++        self.entity_id = data.entity_id;
++        self.position = pumpkin_util::math::vector3::Vector3::new(
++            data.position.0,
++            data.position.1,
++            data.position.2,
++        );
++        self.yield_rate = data.yield_rate;
++        self.cancelled = data.cancelled;
++    }
++
++    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
+     }
+ }
+ 
+@@ -1212,13 +1217,10 @@ impl ToFromWasmEvent for ExplosionPrimeEvent {
+         self.fire = data.fire;
+     }
+ 
+-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+-        Self {
+-            entity_id: data.entity_id,
+-            radius: data.radius,
+-            fire: data.fire,
+-            cancelled: data.cancelled,
+-        }
++    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
++        unreachable!(
++            "MINEVATES PATCH: apply_wasm_event updates the event in place, keeping its world"
++        )
+     }
+ }
+ 
+-- 
+2.55.0
+

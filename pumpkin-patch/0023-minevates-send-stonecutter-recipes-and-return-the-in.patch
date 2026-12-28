@@ -11,7 +11,7 @@ try_send_packet.
 ---
  crates/pumpkin-config/src/recipe.rs           |   2 +-
  .../src/block/blocks/stonecutter.rs           |  64 ++++++
- crates/pumpkin-core/src/entity/player.rs      | 106 +++++++---
+ crates/pumpkin-core/src/entity/player.rs      | 112 ++++++++---
  crates/pumpkin-core/src/net/java/mod.rs       |  15 +-
  crates/pumpkin-core/src/server/mod.rs         |  28 ++-
  crates/pumpkin-core/src/server/recipe.rs      |  12 ++
@@ -20,7 +20,7 @@ try_send_packet.
  .../src/stonecutter_screen_handler.rs         |   4 +
  crates/pumpkin-protocol/src/codec/recipe.rs   |  27 ++-
  .../src/java/client/play/recipe_book_add.rs   | 184 ++++++++++++++++--
- 11 files changed, 403 insertions(+), 75 deletions(-)
+ 11 files changed, 409 insertions(+), 75 deletions(-)
 
 diff --git a/crates/pumpkin-config/src/recipe.rs b/crates/pumpkin-config/src/recipe.rs
 index 8deb6afc..79007c49 100644
@@ -108,7 +108,7 @@ index 0349392e..435885b4 100644
 +    }
 +}
 diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
-index 44024d4e..d51d7768 100644
+index 44024d4e..9b381b5d 100644
 --- a/crates/pumpkin-core/src/entity/player.rs
 +++ b/crates/pumpkin-core/src/entity/player.rs
 @@ -12,7 +12,9 @@ use std::collections::{HashMap, VecDeque};
@@ -244,7 +244,20 @@ index 44024d4e..d51d7768 100644
          }
  
          let server = self.world().server.upgrade();
-@@ -7370,7 +7420,7 @@ impl Player {
+@@ -7335,6 +7385,12 @@ impl Player {
+             }
+         }
+ 
++        // MINEVATES PATCH: an `InventoryOpenEvent` handler may have opened another screen. Close
++        // it, so it gives its items back (a stonecutter returns its input), before this one
++        // replaces it, as Pumpkin PR #4525 does and `open_mount_screen` already did.
++        if !self.close_open_screen_handler() {
++            return None;
++        }
+         self.increment_screen_handler_sync_id();
+ 
+         if let Some(screen_handler) = screen_handler_factory.create_screen_handler(
+@@ -7370,7 +7426,7 @@ impl Player {
                  .lock()
                  .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
              self.open_container_pos.store(block_pos);
@@ -253,7 +266,7 @@ index 44024d4e..d51d7768 100644
          } else {
              if self.is_spectator() {
                  self.send_system_message_raw(
-@@ -7440,16 +7490,8 @@ impl Player {
+@@ -7440,16 +7496,8 @@ impl Player {
          bedrock_slots: NbtCompound,
          create_handler: impl FnOnce(u8, &Arc<PlayerInventory>) -> SharedScreenHandler,
      ) -> bool {
@@ -272,7 +285,7 @@ index 44024d4e..d51d7768 100644
          }
  
          let world = self.world();
-@@ -7466,6 +7508,10 @@ impl Player {
+@@ -7466,6 +7514,10 @@ impl Player {
              }
          }
  
@@ -283,7 +296,7 @@ index 44024d4e..d51d7768 100644
          self.increment_screen_handler_sync_id();
          let sync_id = self.screen_handler_sync_id.load(Ordering::Relaxed);
          let screen_handler = create_handler(sync_id, &self.inventory);
-@@ -7503,16 +7549,12 @@ impl Player {
+@@ -7503,16 +7555,12 @@ impl Player {
          screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>,
          title: &TextComponent,
      ) {
@@ -452,7 +465,7 @@ index a8a09a64..02cf23ca 100644
  
      pub fn get_dynamic_recipes_internal(&self) -> Vec<DynamicRecipe> {
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
-index aa9ef59a..03b93550 100644
+index ec1df893..c5b44bcf 100644
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
 @@ -207,6 +207,7 @@ use weather::Weather;
@@ -582,7 +595,7 @@ index 221b0853..7ae31eec 100644
 +    }
 +}
 diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
-index bdc78a8f..4a3bdb94 100644
+index bdc78a8f..449b7137 100644
 --- a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
 +++ b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
 @@ -2,8 +2,8 @@ use pumpkin_data::item::Item;
@@ -754,10 +767,10 @@ index bdc78a8f..4a3bdb94 100644
 +            count: 2,
 +            components: &[],
 +        };
-+        // item_stack is 3 for 1.21.2 and 5 for 26.4
++        // item_stack is 3 for 1.21.2 and 5 for 26.3
 +        for (version, id) in [
 +            (JavaMinecraftVersion::V_1_21_2, 3),
-+            (JavaMinecraftVersion::V_26_4, 5),
++            (JavaMinecraftVersion::V_26_3, 5),
 +        ] {
 +            let mut bytes = Vec::new();
 +            write_result_slot_display(&mut bytes, &result, version).unwrap();
@@ -819,7 +832,7 @@ index bdc78a8f..4a3bdb94 100644
 +        ]
 +        .concat();
 +
-+        let version = JavaMinecraftVersion::V_26_4;
++        let version = JavaMinecraftVersion::V_26_3;
 +        let data = stonecutter_update_recipes_data(&recipes, version).unwrap();
 +        let vanilla = stonecutter_update_recipes_data(&[], version).unwrap();
 +        let mut count_prefix = vec![0u8];
@@ -848,7 +861,7 @@ index bdc78a8f..4a3bdb94 100644
 +                count: 1,
 +            },
 +        });
-+        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_4] {
++        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_3] {
 +            assert_eq!(
 +                stonecutter_update_recipes_data(std::slice::from_ref(&unknown_tag), version)
 +                    .unwrap(),

@@ -8,6 +8,7 @@ use pumpkin_plugin_api::player::Player;
 use pumpkin_plugin_api::text::TextComponent;
 use pumpkin_plugin_api::{ItemStack, Server};
 
+use crate::canal::{self, Canal};
 use crate::lang::{fmt, text};
 use crate::plugin::{
     Afk, Rtp, State, TP_GAP, dyn_perm, find_player, key, loc_of, now_secs, on_off, perm, player_perm, teleport_now, uuid_of,
@@ -143,13 +144,62 @@ pub(crate) fn social_spy(st: &State, server: &Server, from: &str, to: &Player, m
 
 /// Public chat. Returns true when Basics handled the line (the server must not send its own).
 pub(crate) fn on_chat(st: &mut State, server: &Server, p: &Player, message: &str) -> bool {
-    chat_to(st, server, p, message, false)
+    let canal = canal_de(st, p);
+    chat_to(st, server, p, message, canal, true)
 }
 
-/// MINEVATES PATCH: `/p` — the same line, only to players in the same world within
-/// `local-chat-radius` blocks, marked [Perto]; not sent to Discord.
-pub(crate) fn local_chat(st: &mut State, server: &Server, p: &Player, message: &str) {
-    chat_to(st, server, p, message, true);
+/// MINEVATES PATCH: the channel this player's plain chat goes to.
+pub(crate) fn canal_de(st: &State, p: &Player) -> Canal {
+    st.canais.get(&key(&p.get_id())).copied().or_else(|| Canal::padrao(&st.cfg.default_channel)).unwrap_or(Canal::Global)
+}
+
+pub(crate) const SEM_CLAN: &str = "&cVocê não está em nenhum clan. Veja como criar ou entrar em um: &b/clantutorial";
+
+/// MINEVATES PATCH: whether Clans says this player has a clan (no answer = no).
+pub(crate) fn tem_clan(p: &Player) -> bool {
+    c::ipc("clans", &serde_json::json!({ "kind": "clan", "player": key(&p.get_id()) })).is_some_and(|v| v.get("tag").is_some_and(serde_json::Value::is_string))
+}
+
+/// MINEVATES PATCH: `/cc` came from Clans, and still asks for the permission it had there.
+pub(crate) fn pode_clan(p: &Player) -> bool {
+    p.has_permission("clans:use")
+}
+
+/// MINEVATES PATCH: one line of clan chat. Clans knows the members and how the line looks; this
+/// side delivers it, so mute, filter and log are the same in every channel.
+fn clan_chat(st: &mut State, server: &Server, p: &Player, message: &str) {
+    let k = key(&p.get_id());
+    let name = p.get_name();
+    if !pode_clan(p) {
+        c::tell(p, &fmt(&st.cfg.language, "no_perm", &[]));
+        return;
+    }
+    let Some(v) = c::ipc("clans", &serde_json::json!({ "kind": "chat", "player": k, "name": name, "message": message })) else {
+        c::tell(p, "&cO chat do clan não respondeu: tente de novo.");
+        return;
+    };
+    let (Some(line), Some(members)) = (v.get("line").and_then(serde_json::Value::as_str), v.get("members").and_then(serde_json::Value::as_array)) else {
+        c::tell(p, SEM_CLAN);
+        // Left the clan with the channel still on: the line is not sent anywhere else
+        if st.canais.get(&k) == Some(&Canal::Clan) {
+            st.canais.remove(&k);
+            c::tell(p, &canal_de(st, p).trocou(st.cfg.local_chat_radius));
+        }
+        return;
+    };
+    let line = format!("{}{line}", Canal::Clan.prefixo(None));
+    for r in server.get_all_players() {
+        let rk = key(&r.get_id());
+        if rk != k && st.players.get(&rk).is_some_and(|rd| rd.ignored.contains(&k)) {
+            continue;
+        }
+        if members.iter().any(|m| m.as_str() == Some(rk.as_str())) && !c::awaiting_login(&r) {
+            c::tell(&r, &line);
+        }
+    }
+    let tag = v.get("tag").and_then(serde_json::Value::as_str).unwrap_or_default();
+    c::log_info(&format!("<clan {tag}> {name}: {message}"));
+    let _ = c::ipc("blocklog", &serde_json::json!({ "kind": "chat", "name": name, "message": format!("[clan {tag}] {message}") }));
 }
 
 /// Squared distance between two players in the same world, `None` in different worlds.
@@ -161,7 +211,11 @@ fn dist2(a: &Player, b: &Player) -> Option<f64> {
     })
 }
 
-fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str, local: bool) -> bool {
+/// MINEVATES PATCH: `canal` says who hears the line: everyone, players in the same world within
+/// `local-chat-radius` blocks, or the clan. Only the global channel goes to Discord. `evento`: the
+/// line came from the game's chat event, which the server can still send by itself.
+pub(crate) fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str, canal: Canal, evento: bool) -> bool {
+    let local = canal == Canal::Perto;
     // Not logged in yet (Login): the line may be a password. Leave it to Login to cancel.
     if c::awaiting_login(p) {
         return false;
@@ -179,9 +233,15 @@ fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str, local: bo
     }
     active(st, server, p);
     let format = st.cfg.chat_format.clone();
-    if format.trim().is_empty() {
+    // No format of ours: the server sends its own plain chat. A line from /g, /p or /cc has no
+    // chat event behind it, and near or clan chat must not reach everyone: those use the default.
+    let format = if !format.trim().is_empty() {
+        format
+    } else if canal == Canal::Global && evento {
         return false;
-    }
+    } else {
+        store::Config::default().chat_format
+    };
     // A chat filter (ChatGuard) may change or stop the line first; nothing happens when it is
     // not installed (no answer = the line as it is)
     let ask = serde_json::json!({ "kind": "check", "player": k, "name": p.get_name(), "message": message, "staff": p.has_permission("chatguard:bypass") });
@@ -199,6 +259,10 @@ fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str, local: bo
         }
         None => message,
     };
+    if canal == Canal::Clan {
+        clan_chat(st, server, p, message);
+        return true;
+    }
     let group = st.ranks.group_of(d.group.as_deref()).to_owned();
     let (prefix, suffix) = c::perms_decor(p).unwrap_or_else(|| {
         let (a, b) = st.ranks.decor(&group);
@@ -222,7 +286,7 @@ fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str, local: bo
         ("clan", clan),
     ];
     let colored = player_perm(p, "chat.color");
-    let format = if local { format!("&e[Perto] &r{format}") } else { format };
+    let format = format!("{}{format}", canal.prefixo(Canal::padrao(&st.cfg.default_channel)));
     let radius2 = st.cfg.local_chat_radius.max(1.0).powi(2);
     let mut heard = 0;
     for r in server.get_all_players() {
@@ -243,8 +307,14 @@ fn chat_to(st: &mut State, server: &Server, p: &Player, message: &str, local: bo
         r.send_system_message(chat_line(&format, &vars, message, colored), false);
     }
     if local {
-        if heard == 0 {
-            c::tell(p, &format!("&7Ninguem a menos de {} blocos ouviu. Fale no chat normal para todos.", st.cfg.local_chat_radius as u32));
+        // Who typed /p, or picked a channel, already knows where they are talking
+        let avisar = evento && !st.canais.contains_key(&k) && {
+            let n = st.avisos_perto.entry(k).or_insert(0);
+            *n = n.saturating_add(1);
+            *n <= canal::AVISOS
+        };
+        if let Some(aviso) = canal::aviso_perto(heard, avisar, st.cfg.local_chat_radius) {
+            c::tell(p, &aviso);
         }
         c::log_info(&format!("<perto> {real}: {message}"));
         let _ = c::ipc("blocklog", &serde_json::json!({ "kind": "chat", "name": real, "message": format!("[perto] {message}") }));
