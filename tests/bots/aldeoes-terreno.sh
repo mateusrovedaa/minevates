@@ -2,7 +2,7 @@
 # Aldeao fazendeiro colhe e replanta dentro de terreno (claims) como fora dele.
 source "$(dirname "$0")/lib.sh"
 servidor claims
-bot Alice "wait 6; cmd claim; wait 150; quit"
+bot Alice "wait 6; cmd claim criar; wait 150; quit"
 c "op Alice"; c "tp Alice 0.5 125 0.5"; c "give Alice minecraft:golden_shovel 1"; c "gamemode creative Alice"
 sleep 3
 plantacao() {  # $1 = x0: trigo maduro em x0..x0+4, z -2..2, agua no meio, composteira e aldeao

@@ -611,7 +611,7 @@ fn run(name: &str, sender: &CommandSender, server: &Server, w: &[String]) -> Vec
             Some("reload") => {
                 st.cfg = store::with_currency_format(c::load_config("config.toml"));
                 st.ranks = c::load_config("ranks.toml");
-                st.kits = c::load_config("kits.toml");
+                st.kits = c::load_config::<store::Kits>("kits.toml").cleaned();
                 st.worth = c::load_config("worth.toml");
                 st.shop = gui::load_shop(&st.cfg.language);
                 let refused = load_aliases(st);
@@ -1495,6 +1495,14 @@ impl EventHandler<PlayerCommandSendEvent> for OnCommandSend {
                     e.command = real;
                 }
             }
+            // MINEVATES PATCH: `/help` alone shows the subjects a player looks for
+            if !st.cfg.help_text.is_empty() && store::is_bare_help(&e.command) {
+                e.cancelled = true;
+                let vars = [("name", e.player.get_name())];
+                for line in &st.cfg.help_text {
+                    c::tell(&e.player, &store::fill(line, &vars));
+                }
+            }
         }
         e
     }
@@ -1671,7 +1679,7 @@ impl Plugin for Basics {
         let mut st = State {
             cfg: store::with_currency_format(c::load_config("config.toml")),
             ranks: c::load_config("ranks.toml"),
-            kits: c::load_config("kits.toml"),
+            kits: c::load_config::<store::Kits>("kits.toml").cleaned(),
             applied: HashMap::new(),
             afk: HashMap::new(),
             rtp: HashMap::new(),

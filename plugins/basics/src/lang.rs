@@ -110,6 +110,7 @@ pub fn text(lang: &str, key: &str) -> &'static str {
         "mail_cleared" => "&aล้างจดหมายแล้ว", "&aCartas apagadas";
         "mail_full" => "&cกล่องจดหมายของ {name} เต็ม", "&cA caixa de cartas de {name} esta cheia";
         "kits" => "&eชุดไอเท็ม: &f{list}", "&eKits: &f{list}";
+        "kit_claim" => "&eชุด terreno ไม่มีแล้ว ใช้ &f/claim pa &eโดยถือมือเปล่า", "&eO kit terreno saiu. Com a mao vazia, pegue a Pa de Terreno com &f/claim pa";
         "kit_none" => "&cไม่พบชุดไอเท็ม {name}", "&cKit {name} nao encontrado";
         "kit_no_perm" => "&cคุณไม่มีสิทธิ์ใช้ชุดไอเท็ม {name}", "&cVoce nao pode usar o kit {name}";
         "kit_wait" => "&cใช้ชุด {name} ได้อีกครั้งใน {time}", "&cO kit {name} fica pronto de novo em {time}";
