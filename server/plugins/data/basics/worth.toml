@@ -29,6 +29,13 @@
 "minecraft:sugar" = 0.25
 "minecraft:spider_eye" = 0.5
 "minecraft:copper_ingot" = 0.5
+"minecraft:wheat" = 0.1
+"minecraft:carrot" = 0.1
+"minecraft:potato" = 0.1
+"minecraft:beetroot" = 0.1
+"minecraft:sugar_cane" = 0.1
+"minecraft:melon_slice" = 0.05
+"minecraft:pumpkin" = 0.25
 
 # Maximo que cada jogador vende por dia com /sell (o dia vira a meia-noite de Brasilia).
 [limits]
@@ -60,3 +67,10 @@
 "minecraft:sugar" = 64
 "minecraft:spider_eye" = 64
 "minecraft:copper_ingot" = 64
+"minecraft:wheat" = 128
+"minecraft:carrot" = 128
+"minecraft:potato" = 128
+"minecraft:beetroot" = 64
+"minecraft:sugar_cane" = 128
+"minecraft:melon_slice" = 256
+"minecraft:pumpkin" = 64

@@ -20,11 +20,11 @@ Ficam fora mesmo assim: ferro de golem, ouro de piglin, esmeralda de raid/aldeã
 
 ## Novo teto e relação com a loja
 
-A tabela abaixo paga no máximo **1.262,40 pilas/dia por `/sell`** se alguém preencher *todos* os limites: 688 da mineração e 574,40 dos drops. É 83% acima do teto v1 de 688, mas exige várias farms/dimensões e não uma única farm AFK.
+A tabela abaixo paga no máximo **1.348,80 pilas/dia por `/sell`** se alguém preencher *todos* os limites: 688 da mineração, 574,40 dos drops e 86,40 das plantações. É 96% acima do teto v1 de 688, mas exige várias farms/dimensões e não uma única farm AFK.
 
 Em 28/12 entraram os drops dos spawners temporários (carne, creme de magma, pó de glowstone, açúcar, olho de aranha e cobre: +192/dia no teto) e o preço dos spawners caiu para 150 a 600 os 15 minutos. Antes, o servidor quase não comprava o que eles rendem e o spawner mais caro custava 2.500.
 
-Com aproximadamente 240 por tempo jogado e 43/dia de média do `/daily`, o máximo teórico vai a cerca de 1.545 antes de eventos. Isso compra uma cor de nick (1.000) em um dia excepcional ou 4 homes iniciais (300 cada), mas não compra muitas stacks decorativas caras, uma home de 3.000 ou várias cores por dia. Na prática, poucos jogadores preencherão todas as categorias; se o saldo total subir duas semanas seguidas, reduzir primeiro os limites de drops, não diamante/ouro.
+Com aproximadamente 240 por tempo jogado e 43/dia de média do `/daily`, o máximo teórico vai a cerca de 1.631 antes de eventos. Isso compra uma cor de nick (1.000) em um dia excepcional ou 4 homes iniciais (300 cada), mas não compra muitas stacks decorativas caras, uma home de 3.000 ou várias cores por dia. Na prática, poucos jogadores preencherão todas as categorias; se o saldo total subir duas semanas seguidas, reduzir primeiro os limites de drops, não diamante/ouro.
 
 ## Proposta final — `worth.toml`
 
@@ -59,6 +59,13 @@ Preço é por unidade; todo limite renova à meia-noite de Brasília. Os drops d
 | `minecraft:sugar` | 0.25 | 64 | 16 | Bruxa; cana é fácil de plantar, por isso o preço é baixo. |
 | `minecraft:spider_eye` | 0.5 | 64 | 32 | Bruxa e aranha. |
 | `minecraft:copper_ingot` | 0.5 | 64 | 32 | Afogado e mineração; cobre é comum, cap baixo. |
+| `minecraft:wheat` | 0.1 | 128 | 12.8 | Fazenda simples ou de aldeão; o pão da loja (5) leva 3 trigos, que rendem só 0,30. |
+| `minecraft:carrot` | 0.1 | 128 | 12.8 | Fazenda simples ou de aldeão. |
+| `minecraft:potato` | 0.1 | 128 | 12.8 | Fazenda simples ou de aldeão. |
+| `minecraft:beetroot` | 0.1 | 64 | 6.4 | Menos usada; limite menor. |
+| `minecraft:sugar_cane` | 0.1 | 128 | 12.8 | Farm AFK fácil; abaixo do açúcar (0,25), que sai de uma cana. |
+| `minecraft:melon_slice` | 0.05 | 256 | 12.8 | Um bloco dá de 3 a 7 fatias e a farm é AFK; preço por fatia bem baixo. |
+| `minecraft:pumpkin` | 0.25 | 64 | 16 | Farm AFK; um bloco por colheita. |
 
 Para aplicar, a tabela corresponde a estas seções de `worth.toml`:
 
@@ -91,6 +98,13 @@ Para aplicar, a tabela corresponde a estas seções de `worth.toml`:
 "minecraft:sugar" = 0.25
 "minecraft:spider_eye" = 0.5
 "minecraft:copper_ingot" = 0.5
+"minecraft:wheat" = 0.1
+"minecraft:carrot" = 0.1
+"minecraft:potato" = 0.1
+"minecraft:beetroot" = 0.1
+"minecraft:sugar_cane" = 0.1
+"minecraft:melon_slice" = 0.05
+"minecraft:pumpkin" = 0.25
 
 [limits]
 "minecraft:coal" = 128
@@ -120,6 +134,13 @@ Para aplicar, a tabela corresponde a estas seções de `worth.toml`:
 "minecraft:sugar" = 64
 "minecraft:spider_eye" = 64
 "minecraft:copper_ingot" = 64
+"minecraft:wheat" = 128
+"minecraft:carrot" = 128
+"minecraft:potato" = 128
+"minecraft:beetroot" = 64
+"minecraft:sugar_cane" = 128
+"minecraft:melon_slice" = 256
+"minecraft:pumpkin" = 64
 ```
 
 ## Proposta final — alterações em `shop.toml`

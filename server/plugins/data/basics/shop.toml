@@ -34,6 +34,11 @@ icon = "minecraft:saddle"
 title = "&6Drops (servidor compra)"
 icon = "minecraft:blaze_rod"
 
+# So venda, como os drops: o servidor compra, a loja nao vende. Precos e limites iguais ao worth.toml.
+[categories.plantacoes]
+title = "&aPlantacoes (servidor compra)"
+icon = "minecraft:wheat"
+
 [categories.cores]
 title = "&eCores"
 icon = "minecraft:light_blue_concrete_powder"
@@ -792,3 +797,45 @@ item = "minecraft:trident"
 category = "drops"
 buy = 0.0
 sell = 20.0
+
+[[items]]
+item = "minecraft:wheat"
+category = "plantacoes"
+buy = 0.0
+sell = 0.1
+
+[[items]]
+item = "minecraft:carrot"
+category = "plantacoes"
+buy = 0.0
+sell = 0.1
+
+[[items]]
+item = "minecraft:potato"
+category = "plantacoes"
+buy = 0.0
+sell = 0.1
+
+[[items]]
+item = "minecraft:beetroot"
+category = "plantacoes"
+buy = 0.0
+sell = 0.1
+
+[[items]]
+item = "minecraft:sugar_cane"
+category = "plantacoes"
+buy = 0.0
+sell = 0.1
+
+[[items]]
+item = "minecraft:melon_slice"
+category = "plantacoes"
+buy = 0.0
+sell = 0.05
+
+[[items]]
+item = "minecraft:pumpkin"
+category = "plantacoes"
+buy = 0.0
+sell = 0.25
