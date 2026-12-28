@@ -209,6 +209,16 @@ impl Config {
             notes.push(format!("mob {} ignorado: {why}", m.id));
             false
         });
+        // O menu tem 5 linhas, e cada classe começa uma: o que não coube nem aparece na tela
+        let shown: BTreeSet<usize> = self.layout().into_iter().map(|(_, i)| i).collect();
+        let mut i = 0;
+        self.mobs.retain(|m| {
+            i += 1;
+            shown.contains(&(i - 1)) || {
+                notes.push(format!("mob {} ignorado: não cabe no menu (5 linhas, cada classe começa uma)", m.id));
+                false
+            }
+        });
         (self, notes)
     }
 
@@ -343,6 +353,10 @@ impl Config {
                 if next.mobs.len() == before {
                     return Err(format!("{id} não está à venda."));
                 }
+                // Sem nenhum mob o menu não abre, e é nele que quem já pagou pega o item de novo
+                if next.mobs.is_empty() {
+                    return Err("Deixe pelo menos um mob à venda: sem nenhum, o menu não abre e quem já pagou não pega o item de novo.".to_owned());
+                }
                 format!("{id} saiu da venda. Spawners dele já colocados seguem até o fim, no ritmo lento.")
             }
             ["classe", class, "preco", minutes, value] => {
@@ -373,10 +387,6 @@ impl Config {
         let (checked, notes) = next.checked(known);
         if let Some(why) = notes.first() {
             return Err(format!("Recusado: {why}."));
-        }
-        // O menu tem 5 linhas, e cada classe começa uma: o que não coube some da tela
-        if checked.layout().len() < checked.mobs.len() {
-            return Err("Não cabe no menu: são 5 linhas, cada classe começa uma. Remova um mob antes.".to_owned());
         }
         *self = checked;
         Ok(msg)

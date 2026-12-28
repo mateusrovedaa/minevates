@@ -704,7 +704,17 @@ fn admin_ajusta_a_classe_e_recusa_valor_ruim() {
     }
     assert_eq!(cheio.layout().len(), cheio.mobs.len());
     let err = admin(&mut cheio, "adicionar bat comum").unwrap_err();
-    assert!(err.contains("Não cabe no menu"), "{err}");
+    assert!(err.contains("não cabe no menu"), "{err}");
+    // o mesmo vale para o arquivo editado à mão
+    let mut file = cheio.clone();
+    file.mobs.push(Mob { id: "bat".into(), name: "Morcego".into(), class: "comum".into(), pace: None });
+    let (lido, notes) = file.checked(&known);
+    assert_eq!((lido.mobs.len(), notes.len()), (cheio.mobs.len(), 1), "{notes:?}");
+    let mut um = Config::default();
+    for m in ["cow", "magma_cube", "witch"] {
+        admin(&mut um, &format!("remover {m}")).unwrap();
+    }
+    assert!(admin(&mut um, "remover drowned").is_err(), "o último fica");
     assert_eq!(cheio.layout().len(), cheio.mobs.len(), "nenhum mob fica fora da tela");
     assert_ne!(cfg, before);
 }

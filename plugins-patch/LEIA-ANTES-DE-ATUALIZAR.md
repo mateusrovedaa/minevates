@@ -4,11 +4,6 @@ Nenhum plugin do servidor é o oficial puro. Dez são a versão 0.10.1 da coleç
 https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`,
 `graves`, `login` e `skins` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
 `blocklog`, `claims`, `perms`, `regions` e `rewards` só foram
-traduzidos. Dois são nossos por inteiro: `oldpvp` e `eventos`. O `scripts` é o
-
-https://github.com/artmasster/pumpkin-plugins com alterações nossas: `basics`, `clans`
-e `graves` mudam de comportamento (marcado no código com `MINEVATES PATCH`), e
-`blocklog`, `claims`, `login`, `perms`, `regions`, `rewards` e `skins` só foram
 traduzidos. Três são nossos por inteiro: `oldpvp`, `eventos` e `spawners`. O `scripts` é o
 oficial. O código de todos está na pasta `plugins/` do repositório do Minevates:
 o commit `758fd35` é a coleção oficial sem mudanças, e os commits seguintes são as
@@ -337,7 +332,7 @@ Arquivos nesta pasta (o nome no servidor é só `<plugin>.wasm`):
 - `skins-0.10.1-minevates.wasm`
   sha256 `cb13d1e30ea9793273a09d1bd40fd0c1ad97e3f921080347127c93dbf53814b7`
 - `spawners-minevates.wasm`
-  sha256 `7233b2e7027d273f7888b935636df1caa6f042b7688a9b6a0ae119d172ec2eeb`
+  sha256 `b3309b8e871a367ec37acc40b31523f8ae48436b370d6de50da90a909eb67ff0`
 
 Na pasta `plugins/` do servidor fica um backup de cada plugin: o anterior à
 última mudança (`<plugin>.wasm.bak-antes-…`) ou, nos que só foram traduzidos, o
