@@ -332,6 +332,29 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0091 (issue #156) a corda prende no bote e na jangada, com ou sem baú, e quem segura puxa quem estiver
+dentro. No Pumpkin só os mobs aceitavam a corda, e o clique com ela no bote só fazia o jogador entrar.
+Agora o bote roda antes o mesmo código dos mobs (`Entity.interact` do jogo oficial, que o
+`AbstractBoat.interact` chama primeiro): prende, solta, passa para a cerca, corta com a tesoura.
+
+O bote também não se movia no servidor: sem jogador remando, ele ficava parado no lugar. O 0091 traz a
+parte de movimento do `AbstractBoat.tick` (`getStatus` e `floatBoat`: gravidade, atrito do chão,
+flutuar) e o `Leashable.tickLeash`, que puxa e que solta a corda depois de 12 blocos. Só roda no bote
+com corda, ou no que ainda desliza ou cai depois de perdê-la; os outros continuam parados e não
+gastam tick. Com um jogador remando, quem move o bote é o jogo dele, e a corda não puxa
+(`isLocalInstanceAuthoritative`). As contas da corda e do bote foram conferidas com o `.jar` oficial
+do 26.3.
+
+O que já era diferente do jogo oficial antes do 0091 e fica para outro patch: o bote sem corda não cai
+nem é levado pela água; a coluna de bolhas não balança o bote nem o afunda ou lança depois de 60 ticks
+(`tickBubbleColumn`); e o empurrão e a colisão do bote com mobs e outros botes estão incompletos
+(`AbstractBoat.push` e `canCollideWith`).
+
+A corda é salva com o bote (`leash`, como no jogo oficial) e cai quando ele é quebrado
+(`AbstractBoat.remove`). Teste com bots `tests/bots/corda-bote.sh`: bote com aldeão puxado em terra,
+jangada na água, distância máxima, bote quebrado, cerca e reinício; sem o 0091, ele falha. Teste de
+unidade em `boat.rs` (`a_leash_pulls_the_boat_and_is_saved_and_dropped`).
+
 0090 (issue #120) a skin trocada aparece na hora para todos, também para o próprio jogador; as
 poções e a fome continuam certas na tela ao mudar de mundo, e o portal não enche mais a vida. O jogo
 guarda a primeira skin que recebe de cada jogador e ignora as seguintes até ele sair da lista

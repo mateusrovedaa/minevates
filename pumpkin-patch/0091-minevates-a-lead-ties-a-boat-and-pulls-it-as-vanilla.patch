@@ -1,0 +1,605 @@
+From 315d07447d34df50042779e5abc6da532aedc04b Mon Sep 17 00:00:00 2001
+From: Lucas <lucas.weber1@universo.univates.br>
+Date: Mon, 28 Dec 2026 16:31:56 -0300
+Subject: [PATCH] minevates: a lead ties a boat and pulls it, as vanilla (#156)
+
+Pumpkin only leashed mobs: clicking a boat with a lead just boarded it, and the server never moved
+a boat without a player at the oars. The boat now runs the leash part of vanilla Entity.interact,
+saves the leash, and while it has one (or still slides or falls after losing it) moves by vanilla
+AbstractBoat.getStatus/floatBoat and Leashable.tickLeash. A destroyed boat drops its lead
+(AbstractBoat.remove). Other boats stay still and cost nothing, as before.
+---
+ crates/pumpkin-core/src/entity/mob/mod.rs     |  31 +-
+ .../pumpkin-core/src/entity/vehicle/boat.rs   | 374 +++++++++++++++++-
+ .../pumpkin-core/src/world/entity_islands.rs  |  11 +-
+ crates/pumpkin-core/src/world/mod.rs          |   9 +
+ 4 files changed, 401 insertions(+), 24 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/entity/mob/mod.rs b/crates/pumpkin-core/src/entity/mob/mod.rs
+index daa76dc2b..264b4e5e1 100644
+--- a/crates/pumpkin-core/src/entity/mob/mod.rs
++++ b/crates/pumpkin-core/src/entity/mob/mod.rs
+@@ -1310,10 +1310,15 @@ impl MobEntity {
+             >= DAYLIGHT_BRIGHTNESS
+     }
+ 
+-    fn transfer_player_leashes(&self, player: &Arc<Player>, can_be_leashed: bool) -> bool {
+-        let entity = &self.living_entity.entity;
++    // MINEVATES PATCH: takes the entity instead of `self`, boats run the same vanilla
++    // `Entity.interact` leash code.
++    pub(crate) fn transfer_player_leashes(
++        entity: &Entity,
++        player: &Arc<Player>,
++        can_be_leashed: bool,
++    ) -> bool {
+         let player_entity = player.get_entity();
+-        if !player_entity.is_sneaking() || !can_be_leashed || self.living_entity.is_baby() {
++        if !player_entity.is_sneaking() || !can_be_leashed {
+             return false;
+         }
+         let world = entity.world.load();
+@@ -1345,14 +1350,13 @@ impl MobEntity {
+         any_leashed
+     }
+ 
+-    fn interact_leash(
+-        &self,
++    // MINEVATES PATCH: takes the entity instead of `self`, see `transfer_player_leashes`.
++    pub(crate) fn interact_leash(
++        entity: &Entity,
+         player: &Arc<Player>,
+         item_stack: &mut ItemStack,
+         can_be_leashed: bool,
+     ) -> Option<bool> {
+-        let entity = &self.living_entity.entity;
+-
+         let holder = entity.get_leash_holder();
+         if holder
+             .as_ref()
+@@ -3630,18 +3634,19 @@ impl<T: Mob + Send + 'static> EntityBase for T {
+             emit_entity_interact(entity, player);
+             return Some(true);
+         }
+-        if self
+-            .get_mob_entity()
+-            .transfer_player_leashes(player, self.can_be_leashed())
+-        {
++        // MINEVATES PATCH: shared with boats, the baby check moved here.
++        if MobEntity::transfer_player_leashes(
++            entity,
++            player,
++            self.can_be_leashed() && !self.get_mob_entity().living_entity.is_baby(),
++        ) {
+             return Some(true);
+         }
+         if let Some(handled) = super::interact_with_shears(self, player, item_stack, hand) {
+             return Some(handled);
+         }
+         if let Some(handled) =
+-            self.get_mob_entity()
+-                .interact_leash(player, item_stack, self.can_be_leashed())
++            MobEntity::interact_leash(entity, player, item_stack, self.can_be_leashed())
+         {
+             return Some(handled);
+         }
+diff --git a/crates/pumpkin-core/src/entity/vehicle/boat.rs b/crates/pumpkin-core/src/entity/vehicle/boat.rs
+index 94c244dd1..84493729c 100644
+--- a/crates/pumpkin-core/src/entity/vehicle/boat.rs
++++ b/crates/pumpkin-core/src/entity/vehicle/boat.rs
+@@ -1,29 +1,33 @@
+ use std::sync::Arc;
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+ 
+ use crossbeam::atomic::AtomicCell;
+ 
++use crate::entity::mob::MobEntity;
+ use crate::entity::player::Player;
+ use crate::entity::vehicle::minecart::container::{self, MinecartInventory};
+ use crate::entity::vehicle::minecart::{AbstractMinecart, pushable_by};
+-use crate::entity::{Entity, EntityBase, living::LivingEntity};
++use crate::entity::{Entity, EntityBase, LeashTick, living::LivingEntity};
+ use crate::server::Server;
+ use crate::world::game_event::GameEventContext;
+ 
+ use pumpkin_data::damage::DamageType;
+ use pumpkin_data::data_component_impl::CustomNameImpl;
+ use pumpkin_data::entity::EntityType;
++use pumpkin_data::fluid::Fluid;
+ use pumpkin_data::game_event::GameEvent;
+ use pumpkin_data::item::Item;
+ use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_data::tag::{self, Taggable};
+-use pumpkin_data::translation;
++use pumpkin_data::{Block, translation};
+ use pumpkin_inventory::Inventory;
+ use pumpkin_nbt::compound::NbtCompound;
+ use pumpkin_protocol::java::client::play::Metadata;
+-use pumpkin_util::GameMode;
++use pumpkin_util::math::boundingbox::BoundingBox;
++use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::math::vector3::Vector3;
+ use pumpkin_util::text::TextComponent;
++use pumpkin_util::{GameMode, Hand};
+ 
+ use crate::entity::vehicle::vehicle::VehicleEntity;
+ 
+@@ -31,6 +35,20 @@ const FRONT_SEAT_OFFSET: f32 = 0.2;
+ const BACK_SEAT_OFFSET: f32 = -0.6;
+ const ANIMAL_SEAT_SHIFT: f32 = 0.2;
+ const CHEST_BOAT_CONTAINER_SIZE: usize = 27;
++// MINEVATES PATCH: state of the movement a leash gives the boat, see `tick_leashed_movement`.
++/// Ticks a boat that lost its leash has to be still before the server stops moving it.
++const SETTLE_TICKS: u32 = 20;
++const TICKS_UNTIL_SINKING: f32 = 60.0;
++
++/// Vanilla `AbstractBoat.Status`, with the water level and the land friction it is read with.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum BoatStatus {
++    InWater { level: f64 },
++    UnderWater,
++    UnderFlowingWater,
++    OnLand { friction: f64 },
++    InAir,
++}
+ 
+ #[must_use]
+ pub const fn is_chest_boat(entity_type: &EntityType) -> bool {
+@@ -53,6 +71,12 @@ pub struct BoatEntity {
+     left_paddle_moving: AtomicBool,
+     right_paddle_moving: AtomicBool,
+     inventory: Option<Arc<MinecartInventory>>,
++    // MINEVATES PATCH: the movement of a leashed boat, see `tick_leashed_movement`.
++    /// Ticks left of the movement a leash started, 0 while the server leaves the boat alone.
++    moving_ticks: AtomicU32,
++    /// `None` until the boat first moves, like vanilla's `status` field.
++    status: AtomicCell<Option<BoatStatus>>,
++    last_y_motion: AtomicCell<f64>,
+ }
+ 
+ impl BoatEntity {
+@@ -67,9 +91,257 @@ impl BoatEntity {
+             left_paddle_moving: AtomicBool::new(false),
+             right_paddle_moving: AtomicBool::new(false),
+             inventory,
++            moving_ticks: AtomicU32::new(0),
++            status: AtomicCell::new(None),
++            last_y_motion: AtomicCell::new(0.0),
+         }
+     }
+ 
++    // MINEVATES PATCH: a boat with a leash is moved by the server. Pumpkin never moved boats, so
++    // the pull of the leash had no effect. Only boats that are leashed, or that still slide or
++    // fall after losing the leash, pay for it: the others keep standing still as before.
++    /// Vanilla `AbstractBoat.tick`, movement part.
++    fn tick_leashed_movement(&self, caller: &dyn EntityBase) {
++        let entity = &self.vehicle.entity;
++        let leashed = entity.has_leash_data()
++            || entity
++                .delayed_leash
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .is_some();
++        if leashed {
++            self.moving_ticks.store(SETTLE_TICKS, Ordering::Relaxed);
++        } else if self.moving_ticks.load(Ordering::Relaxed) == 0 {
++            return;
++        }
++
++        let old_status = self.status.load();
++        let status = self.read_status();
++        self.status.store(Some(status));
++        if matches!(
++            status,
++            BoatStatus::UnderWater | BoatStatus::UnderFlowingWater
++        ) {
++            let underwater = self.ticks_underwater.load() + 1.0;
++            self.ticks_underwater.store(underwater);
++            if underwater >= TICKS_UNTIL_SINKING {
++                self.eject_passengers();
++            }
++        } else {
++            self.ticks_underwater.store(0.0);
++        }
++
++        // Vanilla `Entity.baseTick`, which ends in `Leashable.tickLeash`.
++        entity.base_tick(caller);
++        if entity.is_removed() {
++            return;
++        }
++        if let LeashTick::Elastic(_) = entity.tick_leash(caller) {
++            // Vanilla `Leashable.onElasticLeashPull`.
++            entity.check_fall_distance_accumulation();
++        }
++
++        // Vanilla `isLocalInstanceAuthoritative`: a player at the oars moves the boat.
++        let player_driven = self
++            .get_controlling_passenger()
++            .is_some_and(|driver| driver.get_player().is_some());
++        if player_driven {
++            entity.velocity.store(Vector3::default());
++        } else {
++            self.float(caller, old_status, status);
++            self.move_entity(caller, entity.velocity.load());
++        }
++        if entity.is_removed() {
++            return;
++        }
++        entity.tick_block_collisions(caller);
++
++        if !leashed && !entity.is_removed() {
++            self.settle(player_driven);
++        }
++    }
++
++    /// Counts the still ticks of a boat without a leash, then stops moving it.
++    fn settle(&self, player_driven: bool) {
++        let entity = &self.vehicle.entity;
++        let velocity = entity.velocity.load();
++        let still = player_driven
++            || match self.status.load() {
++                Some(BoatStatus::OnLand { .. }) => {
++                    entity.on_ground.load(Ordering::Relaxed) && velocity.horizontal_length() < 0.003
++                }
++                Some(BoatStatus::InWater { .. } | BoatStatus::UnderWater) => {
++                    velocity.length() < 0.003
++                }
++                _ => false,
++            };
++        if !still {
++            self.moving_ticks.store(SETTLE_TICKS, Ordering::Relaxed);
++        } else if self.moving_ticks.fetch_sub(1, Ordering::Relaxed) == 1 {
++            entity.velocity.store(Vector3::default());
++            self.status.store(None);
++            self.ticks_underwater.store(0.0);
++        }
++    }
++
++    fn eject_passengers(&self) {
++        let entity = &self.vehicle.entity;
++        let passengers = entity
++            .passengers
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .clone();
++        for passenger in passengers {
++            entity.remove_passenger(passenger.get_entity().entity_id);
++        }
++    }
++
++    /// Vanilla `AbstractBoat.getStatus`.
++    fn read_status(&self) -> BoatStatus {
++        let entity = &self.vehicle.entity;
++        let bounds = entity.bounding_box.load();
++
++        // Vanilla `isUnderwater`.
++        let top = bounds.max.y + 0.001;
++        let mut under_water = false;
++        for (level, source) in self.water_in(bounds.max.y, top) {
++            if top < level {
++                if !source {
++                    return BoatStatus::UnderFlowingWater;
++                }
++                under_water = true;
++            }
++        }
++        if under_water {
++            return BoatStatus::UnderWater;
++        }
++
++        // Vanilla `checkInWater`.
++        let level = self
++            .water_in(bounds.min.y, bounds.min.y + 0.001)
++            .into_iter()
++            .map(|(level, _)| level)
++            .fold(f64::MIN, f64::max);
++        if bounds.min.y < level {
++            return BoatStatus::InWater { level };
++        }
++
++        // Vanilla `getGroundFriction`: the mean of the blocks right under the hull.
++        let world = entity.world.load();
++        let hull = BoundingBox::new(
++            Vector3::new(bounds.min.x, bounds.min.y - 0.001, bounds.min.z),
++            Vector3::new(bounds.max.x, bounds.min.y, bounds.max.z),
++        );
++        let (_, ground) = world.get_block_collisions(hull, self);
++        let frictions: Vec<f64> = ground
++            .into_iter()
++            .map(|(_, pos)| world.get_block(&pos))
++            .filter(|block| *block != &Block::LILY_PAD)
++            .map(|block| f64::from(block.slipperiness))
++            .collect();
++        let friction = frictions.iter().sum::<f64>() / frictions.len().max(1) as f64;
++        if friction > 0.0 {
++            BoatStatus::OnLand { friction }
++        } else {
++            BoatStatus::InAir
++        }
++    }
++
++    /// Surface height and whether it is a source, for each water block the hull's columns have
++    /// between two heights.
++    fn water_in(&self, min_y: f64, max_y: f64) -> Vec<(f64, bool)> {
++        let entity = &self.vehicle.entity;
++        let world = entity.world.load();
++        let bounds = entity.bounding_box.load();
++        let min = BlockPos::floored(bounds.min.x, min_y, bounds.min.z);
++        // Vanilla stops before the ceiling.
++        let max = BlockPos::new(
++            bounds.max.x.ceil() as i32 - 1,
++            max_y.ceil() as i32 - 1,
++            bounds.max.z.ceil() as i32 - 1,
++        );
++        BlockPos::iterate(min, max)
++            .filter_map(|pos| {
++                let (fluid, state) = world.get_fluid_and_fluid_state(&pos);
++                fluid.matches_type(&Fluid::WATER).then(|| {
++                    let height = world.get_fluid_height(&pos, fluid, &state);
++                    (f64::from(pos.0.y) + f64::from(height), state.is_source)
++                })
++            })
++            .collect()
++    }
++
++    /// Vanilla `AbstractBoat.getWaterLevelAbove`.
++    fn water_level_above(&self) -> f64 {
++        let bounds = self.vehicle.entity.bounding_box.load();
++        let bottom = bounds.max.y.floor() as i32;
++        let top = (bounds.max.y - self.last_y_motion.load()).ceil() as i32;
++        for y in bottom..top {
++            let y = f64::from(y);
++            let level = self
++                .water_in(y, y + 1.0)
++                .into_iter()
++                .map(|(level, _)| level)
++                .fold(y, f64::max);
++            if level < y + 1.0 {
++                return level;
++            }
++        }
++        f64::from(top + 1)
++    }
++
++    /// Vanilla `AbstractBoat.floatBoat`.
++    fn float(&self, caller: &dyn EntityBase, old_status: Option<BoatStatus>, status: BoatStatus) {
++        let entity = &self.vehicle.entity;
++        let height = f64::from(entity.height());
++        let pos = entity.pos.load();
++        let mut velocity = entity.velocity.load();
++
++        let falls_into_water = old_status == Some(BoatStatus::InAir)
++            && !matches!(status, BoatStatus::InAir | BoatStatus::OnLand { .. });
++        if falls_into_water {
++            let surface = self.water_level_above() - height + 0.101;
++            let lift = Vector3::new(0.0, surface - pos.y, 0.0);
++            if entity
++                .world
++                .load()
++                .no_collision(caller, entity.bounding_box.load().shift(lift))
++            {
++                entity.set_pos(Vector3::new(pos.x, surface, pos.z));
++                velocity.y = 0.0;
++                entity.velocity.store(velocity);
++                self.last_y_motion.store(0.0);
++            }
++            self.status.store(Some(BoatStatus::InWater {
++                level: pos.y + height,
++            }));
++            return;
++        }
++
++        let mut gravity = if entity.has_no_gravity() {
++            0.0
++        } else {
++            -self.get_gravity()
++        };
++        let (friction, buoyancy) = match status {
++            BoatStatus::InWater { level } => (0.9, (level - pos.y) / height),
++            BoatStatus::UnderFlowingWater => {
++                gravity = -7.0e-4;
++                (0.9, 0.0)
++            }
++            BoatStatus::UnderWater => (0.45, 0.01),
++            BoatStatus::InAir => (0.9, 0.0),
++            BoatStatus::OnLand { friction } => (friction, 0.0),
++        };
++        velocity.x *= friction;
++        velocity.y += gravity;
++        velocity.z *= friction;
++        if buoyancy > 0.0 {
++            velocity.y = (velocity.y + buoyancy * (self.get_gravity() / 0.65)) * 0.75;
++        }
++        entity.velocity.store(velocity);
++    }
++
+     const fn max_passengers(&self) -> usize {
+         if self.inventory.is_some() { 1 } else { 2 }
+     }
+@@ -213,12 +485,16 @@ impl EntityBase for BoatEntity {
+         if let Some(inventory) = &self.inventory {
+             inventory.write_nbt(nbt);
+         }
++        // MINEVATES PATCH: vanilla `AbstractBoat.addAdditionalSaveData` saves the leash.
++        self.vehicle.entity.write_leash_data(nbt);
+     }
+ 
+     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+         if let Some(inventory) = &self.inventory {
+             inventory.read_nbt(nbt);
+         }
++        // MINEVATES PATCH: vanilla `AbstractBoat.readAdditionalSaveData`.
++        self.vehicle.entity.read_leash_data(nbt);
+     }
+ 
+     fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
+@@ -228,6 +504,8 @@ impl EntityBase for BoatEntity {
+     /// Vanilla `AbstractBoat.checkFallDamage`: no `fallOn`, water below stops the fall.
+     fn check_fall_damage(&self, caller: &dyn EntityBase, y_motion: f64, on_ground: bool) {
+         let entity = &self.vehicle.entity;
++        // MINEVATES PATCH: vanilla keeps it as `lastYd`, `getWaterLevelAbove` reads it.
++        self.last_y_motion.store(entity.velocity.load().y);
+         if caller.is_passenger() {
+             return;
+         }
+@@ -276,11 +554,11 @@ impl EntityBase for BoatEntity {
+         self.vehicle.entity.update_last_pos();
+         self.vehicle.tick();
+ 
+-        let underwater = self.ticks_underwater.load();
+-        if self.vehicle.entity.touching_water.load(Ordering::Relaxed) {
+-            self.ticks_underwater.store((underwater + 1.0).min(60.0));
+-        } else if underwater > 0.0 {
+-            self.ticks_underwater.store((underwater - 1.0).max(0.0));
++        // MINEVATES PATCH: also counts the ticks under water, by vanilla's `getStatus`. Touching
++        // water isn't enough: a floating boat always does, and nobody could get in after 3 s.
++        self.tick_leashed_movement(caller);
++        if self.vehicle.entity.is_removed() {
++            return;
+         }
+ 
+         // MINEVATES PATCH: vanilla `AbstractBoat.tick` boards touching mobs at the end of the tick.
+@@ -348,6 +626,36 @@ impl EntityBase for BoatEntity {
+         damaged
+     }
+ 
++    // MINEVATES PATCH: vanilla `AbstractBoat.onAboveBubbleColumn` doesn't push the boat at the
++    // surface like other entities.
++    // TODO: vanilla rocks it for 60 ticks (`tickBubbleColumn`), then sinks it or throws it up.
++    fn on_above_bubble_column(&self, _drag_down: bool, _pos: &BlockPos) {}
++
++    // MINEVATES PATCH: a ghast carries the boat by four leashes, as vanilla.
++    /// Vanilla `AbstractBoat.supportQuadLeash`.
++    fn support_quad_leash(&self) -> bool {
++        true
++    }
++
++    // MINEVATES PATCH: vanilla `AbstractBoat.interact` runs `Entity.interact` first, where a lead
++    // ties the boat (1.21.6). Pumpkin only did that for mobs, so the player just got in.
++    fn interact_with_hand(
++        &self,
++        player: &Arc<Player>,
++        item_stack: &mut ItemStack,
++        hand: Hand,
++    ) -> Option<bool> {
++        let entity = &self.vehicle.entity;
++        if !entity.is_alive() {
++            return Some(false);
++        }
++        if MobEntity::transfer_player_leashes(entity, player, true) {
++            return Some(true);
++        }
++        crate::entity::interact_with_shears(self, player, item_stack, hand)
++            .or_else(|| MobEntity::interact_leash(entity, player, item_stack, true))
++    }
++
+     fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {
+         let can_add_passenger = self.ticks_underwater.load() < 60.0
+             && !player.get_entity().has_vehicle()
+@@ -456,4 +764,52 @@ mod tests {
+         world.level.shutdown().await;
+         Ok(())
+     }
++
++    // MINEVATES PATCH: the leash moves the boat, is saved with it and drops when it is removed.
++    #[tokio::test]
++    async fn a_leash_pulls_the_boat_and_is_saved_and_dropped() -> TestResult {
++        let folder = tempfile::tempdir()?;
++        let world = world(&folder);
++        let boat = Arc::new(BoatEntity::new(Entity::new(
++            world.clone(),
++            Vector3::new(0.5, 100.0, 0.5),
++            &EntityType::OAK_BOAT,
++        )));
++        world.spawn_entity(boat.clone());
++        let holder: Arc<dyn EntityBase> = PigEntity::new(Entity::new(
++            world.clone(),
++            Vector3::new(9.5, 100.0, 0.5),
++            &EntityType::PIG,
++        ));
++        world.spawn_entity(holder.clone());
++        let entity = &boat.vehicle.entity;
++
++        boat.tick_leashed_movement(boat.as_ref());
++        assert_eq!(entity.pos.load(), Vector3::new(0.5, 100.0, 0.5));
++
++        assert!(entity.attach_leash(&holder));
++        boat.tick_leashed_movement(boat.as_ref());
++        assert!(entity.pos.load().x > 0.5);
++
++        let mut nbt = NbtCompound::new();
++        boat.write_custom_nbt(&mut nbt);
++        assert_eq!(
++            nbt.get_compound("leash")
++                .and_then(|leash| leash.get_uuid("UUID")),
++            Some(holder.get_entity().entity_uuid)
++        );
++
++        entity.remove();
++        assert!(!entity.is_leashed());
++        let leads = world
++            .entities
++            .load()
++            .iter()
++            .filter_map(|other| other.get_item_entity())
++            .count();
++        assert_eq!(leads, 1);
++
++        world.level.shutdown().await;
++        Ok(())
++    }
+ }
+diff --git a/crates/pumpkin-core/src/world/entity_islands.rs b/crates/pumpkin-core/src/world/entity_islands.rs
+index 0973673b8..bffb1b3ca 100644
+--- a/crates/pumpkin-core/src/world/entity_islands.rs
++++ b/crates/pumpkin-core/src/world/entity_islands.rs
+@@ -17,9 +17,10 @@ use pumpkin_config::world::EntityIslandsConfig;
+ use pumpkin_world::chunk::CHUNK_WIDTH;
+ 
+ use crate::block::blocks::redstone::SIGNAL_MAX;
++use crate::entity::vehicle::boat::BoatEntity;
+ use crate::entity::vehicle::minecart::AbstractMinecart;
+ use crate::entity::velocity_transfer::PUSH_STRENGTH;
+-use crate::entity::{DelayedLeash, EntityBase, tnt::TNTEntity};
++use crate::entity::{DelayedLeash, Entity, EntityBase, tnt::TNTEntity};
+ use crate::plugin::api::events::block::entity_block_form::EntityBlockFormEvent;
+ use crate::plugin::api::events::entity::{
+     entity_breed::EntityBreedEvent, entity_mount::EntityMountEvent,
+@@ -340,7 +341,13 @@ impl EntityReach {
+             .max(minecart.map_or(0.0, AbstractMinecart::max_tick_travel))
+             + entity
+                 .get_mob()
+-                .map_or(0.0, crate::entity::mob::Mob::additional_tick_movement);
++                .map_or(0.0, crate::entity::mob::Mob::additional_tick_movement)
++            // MINEVATES PATCH: a taut leash speeds a boat up before it moves in the same tick.
++            + if base.has_leash_data() && entity.cast_any().is::<BoatEntity>() {
++                Entity::LEASH_SNAP_DISTANCE
++            } else {
++                0.0
++            };
+         // A TNT cart set off by a push or a hit still keeps its blast inside the island.
+         let margin = config.unaudited_reach.max(
+             minecart
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 90e9f3532..4184315a3 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -6609,6 +6609,15 @@ impl World {
+             return false;
+         }
+         base_entity.removed.store(true, Ordering::Release);
++        // MINEVATES PATCH: vanilla `AbstractBoat.remove`: a destroyed boat drops its lead. A mob
++        // drops it on its next tick, which a removed boat doesn't get.
++        if entity
++            .cast_any()
++            .is::<crate::entity::vehicle::boat::BoatEntity>()
++            && !base_entity.drop_leash()
++        {
++            base_entity.remove_leash();
++        }
+ 
+         if let Some(vehicle) = base_entity.get_vehicle() {
+             vehicle
+-- 
+2.53.0
+
