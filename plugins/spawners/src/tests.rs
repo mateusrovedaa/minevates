@@ -654,7 +654,8 @@ fn primeira_versao_tem_um_mob_por_classe_e_sem_lendario() {
     let ids: Vec<&str> = cfg.mobs.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["cow", "magma_cube", "witch", "drowned"]);
     assert!(!cfg.classes.contains_key("lendario"));
-    assert_eq!(cfg.price("cow", 15), Some(500.0));
+    assert_eq!(cfg.price("cow", 15), Some(150.0));
+    assert_eq!(cfg.price("drowned", 60), Some(2040.0));
 }
 
 fn admin(cfg: &mut Config, cmd: &str) -> Result<String, String> {
@@ -735,7 +736,7 @@ fn admin_grava_um_arquivo_que_volta_igual() {
 fn admin_listar_mostra_classes_e_mobs() {
     let lines = Config::default().describe();
     assert_eq!(lines.len(), 5);
-    assert!(lines.iter().any(|l| l.contains("Vaca (cow)") && l.contains("500/950/1350/1700")));
+    assert!(lines.iter().any(|l| l.contains("Vaca (cow)") && l.contains("150/285/405/510")));
 }
 
 #[test]

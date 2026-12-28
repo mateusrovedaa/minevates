@@ -23,6 +23,12 @@
 "minecraft:turtle_scute" = 3.0
 "minecraft:wither_skeleton_skull" = 15.0
 "minecraft:prismarine_shard" = 0.5
+"minecraft:beef" = 0.25
+"minecraft:magma_cream" = 2.0
+"minecraft:glowstone_dust" = 0.5
+"minecraft:sugar" = 0.25
+"minecraft:spider_eye" = 0.5
+"minecraft:copper_ingot" = 0.5
 
 # Maximo que cada jogador vende por dia com /sell (o dia vira a meia-noite de Brasilia).
 [limits]
@@ -48,3 +54,9 @@
 "minecraft:turtle_scute" = 8
 "minecraft:wither_skeleton_skull" = 2
 "minecraft:prismarine_shard" = 32
+"minecraft:beef" = 64
+"minecraft:magma_cream" = 32
+"minecraft:glowstone_dust" = 64
+"minecraft:sugar" = 64
+"minecraft:spider_eye" = 64
+"minecraft:copper_ingot" = 64

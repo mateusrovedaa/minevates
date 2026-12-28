@@ -235,11 +235,11 @@ lore = ["&7Seu nick fica &fassim&7: &a1000 pilas", "&eClique: ver  &6Shift+cliqu
 [[items]]
 item = "minecraft:spawner"
 category = "vantagens"
-buy = 500.0
+buy = 150.0
 sell = 0.0
 command = "spawners abrir {player}"
 name = "&6Spawners temporários"
-lore = ["&7De 15 a 60 minutos, a partir de &a500 pilas", "&7Mate o mob para liberar", "&eClique: ver e comprar"]
+lore = ["&7De 15 a 60 minutos, a partir de &a150 pilas", "&7Mate o mob para liberar", "&eClique: ver e comprar"]
 
 [[items]]
 item = "minecraft:white_concrete_powder"
@@ -699,6 +699,42 @@ sell = 0.25
 
 [[items]]
 item = "minecraft:leather"
+category = "drops"
+buy = 0.0
+sell = 0.5
+
+[[items]]
+item = "minecraft:beef"
+category = "drops"
+buy = 0.0
+sell = 0.25
+
+[[items]]
+item = "minecraft:magma_cream"
+category = "drops"
+buy = 0.0
+sell = 2.0
+
+[[items]]
+item = "minecraft:glowstone_dust"
+category = "drops"
+buy = 0.0
+sell = 0.5
+
+[[items]]
+item = "minecraft:sugar"
+category = "drops"
+buy = 0.0
+sell = 0.25
+
+[[items]]
+item = "minecraft:spider_eye"
+category = "drops"
+buy = 0.0
+sell = 0.5
+
+[[items]]
+item = "minecraft:copper_ingot"
 category = "drops"
 buy = 0.0
 sell = 0.5

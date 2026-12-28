@@ -14,28 +14,28 @@ seconds-per-minute = 60
 name = "Comum"
 color = "&f"
 kills = 50
-prices = [500.0, 950.0, 1350.0, 1700.0]
+prices = [150.0, 285.0, 405.0, 510.0]
 pace = { min-seconds = 10, max-seconds = 40, count = 4 }
 
 [classes.raro]
 name = "Raro"
 color = "&9"
 kills = 40
-prices = [1000.0, 1900.0, 2700.0, 3400.0]
+prices = [300.0, 570.0, 810.0, 1020.0]
 pace = { min-seconds = 15, max-seconds = 45, count = 3 }
 
 [classes.epico]
 name = "Épico"
 color = "&5"
 kills = 30
-prices = [1750.0, 3325.0, 4725.0, 5950.0]
+prices = [500.0, 950.0, 1350.0, 1700.0]
 pace = { min-seconds = 15, max-seconds = 45, count = 2 }
 
 [classes.mitico]
 name = "Mítico"
 color = "&d"
 kills = 20
-prices = [2500.0, 4750.0, 6750.0, 8500.0]
+prices = [600.0, 1140.0, 1620.0, 2040.0]
 pace = { min-seconds = 20, max-seconds = 40, count = 1 }
 
 # Aparecem no menu nesta ordem. Um mob pode ter `pace` próprio, que vence o da classe.

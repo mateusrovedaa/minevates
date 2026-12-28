@@ -20,9 +20,11 @@ Ficam fora mesmo assim: ferro de golem, ouro de piglin, esmeralda de raid/aldeã
 
 ## Novo teto e relação com a loja
 
-A tabela abaixo paga no máximo **1.070,40 pilas/dia por `/sell`** se alguém preencher *todos* os limites: 688 da mineração e 382,40 dos drops. É 56% acima do teto v1 de 688, mas exige várias farms/dimensões e não uma única farm AFK.
+A tabela abaixo paga no máximo **1.262,40 pilas/dia por `/sell`** se alguém preencher *todos* os limites: 688 da mineração e 574,40 dos drops. É 83% acima do teto v1 de 688, mas exige várias farms/dimensões e não uma única farm AFK.
 
-Com aproximadamente 240 por tempo jogado e 43/dia de média do `/daily`, o máximo teórico vai a cerca de 1.353 antes de eventos. Isso compra uma cor de nick (1.000) em um dia excepcional ou 4 homes iniciais (300 cada), mas não compra muitas stacks decorativas caras, uma home de 3.000 ou várias cores por dia. Na prática, poucos jogadores preencherão todas as categorias; se o saldo total subir duas semanas seguidas, reduzir primeiro os limites de drops, não diamante/ouro.
+Em 28/12 entraram os drops dos spawners temporários (carne, creme de magma, pó de glowstone, açúcar, olho de aranha e cobre: +192/dia no teto) e o preço dos spawners caiu para 150 a 600 os 15 minutos. Antes, o servidor quase não comprava o que eles rendem e o spawner mais caro custava 2.500.
+
+Com aproximadamente 240 por tempo jogado e 43/dia de média do `/daily`, o máximo teórico vai a cerca de 1.545 antes de eventos. Isso compra uma cor de nick (1.000) em um dia excepcional ou 4 homes iniciais (300 cada), mas não compra muitas stacks decorativas caras, uma home de 3.000 ou várias cores por dia. Na prática, poucos jogadores preencherão todas as categorias; se o saldo total subir duas semanas seguidas, reduzir primeiro os limites de drops, não diamante/ouro.
 
 ## Proposta final — `worth.toml`
 
@@ -51,6 +53,12 @@ Preço é por unidade; todo limite renova à meia-noite de Brasília. Os drops d
 | `minecraft:turtle_scute` | 3 | 8 | 24 | Reprodução lenta; cap impede criação industrial. |
 | `minecraft:wither_skeleton_skull` | 15 | 2 | 30 | Fortress/wither farm é investimento alto; teto preserva combate e mercado. |
 | `minecraft:prismarine_shard` | 0.5 | 32 | 16 | Monumento/guardian farm é cara, mas muito produtiva. |
+| `minecraft:beef` | 0.25 | 64 | 16 | Vaca de criação ou spawner; só renda residual. |
+| `minecraft:magma_cream` | 2 | 32 | 64 | Spawner de cubo de magma ou Nether; o creme também sai de slime + pó de blaze. |
+| `minecraft:glowstone_dust` | 0.5 | 64 | 32 | Bruxa e Nether; o bloco da loja (3) rende no máximo 4 pós, então comprar e revender não lucra. |
+| `minecraft:sugar` | 0.25 | 64 | 16 | Bruxa; cana é fácil de plantar, por isso o preço é baixo. |
+| `minecraft:spider_eye` | 0.5 | 64 | 32 | Bruxa e aranha. |
+| `minecraft:copper_ingot` | 0.5 | 64 | 32 | Afogado e mineração; cobre é comum, cap baixo. |
 
 Para aplicar, a tabela corresponde a estas seções de `worth.toml`:
 
@@ -77,6 +85,12 @@ Para aplicar, a tabela corresponde a estas seções de `worth.toml`:
 "minecraft:turtle_scute" = 3.0
 "minecraft:wither_skeleton_skull" = 15.0
 "minecraft:prismarine_shard" = 0.5
+"minecraft:beef" = 0.25
+"minecraft:magma_cream" = 2.0
+"minecraft:glowstone_dust" = 0.5
+"minecraft:sugar" = 0.25
+"minecraft:spider_eye" = 0.5
+"minecraft:copper_ingot" = 0.5
 
 [limits]
 "minecraft:coal" = 128
@@ -100,6 +114,12 @@ Para aplicar, a tabela corresponde a estas seções de `worth.toml`:
 "minecraft:turtle_scute" = 8
 "minecraft:wither_skeleton_skull" = 2
 "minecraft:prismarine_shard" = 32
+"minecraft:beef" = 64
+"minecraft:magma_cream" = 32
+"minecraft:glowstone_dust" = 64
+"minecraft:sugar" = 64
+"minecraft:spider_eye" = 64
+"minecraft:copper_ingot" = 64
 ```
 
 ## Proposta final — alterações em `shop.toml`

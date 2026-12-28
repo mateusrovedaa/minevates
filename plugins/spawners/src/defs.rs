@@ -73,6 +73,12 @@ impl Default for Config {
         let mut cfg = Config::catalog();
         cfg.mobs.retain(|m| FIRST.contains(&m.id.as_str()));
         cfg.classes.remove("lendario");
+        // 28/12: o primeiro preço saiu alto para o que o spawner rende; o catálogo fica como estava para os testes.
+        for (id, base) in [("comum", 150.0), ("raro", 300.0), ("epico", 500.0), ("mitico", 600.0)] {
+            if let Some(c) = cfg.classes.get_mut(id) {
+                c.prices = [base, base * 1.9, base * 2.7, base * 3.4].map(|p: f64| p.round());
+            }
+        }
         cfg
     }
 }
