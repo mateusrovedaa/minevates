@@ -179,7 +179,8 @@ impl Config {
             self.seconds_per_minute = 60;
         }
         self.classes.retain(|id, c| {
-            let why = if !c.prices.iter().all(|p| p.is_finite() && *p >= 0.0) {
+            // Menos de 1 pila daria spawner de graça
+            let why = if !c.prices.iter().all(|p| p.is_finite() && *p >= 1.0) {
                 "preço inválido"
             } else if !c.pace.valid() {
                 "ritmo inválido"
@@ -372,6 +373,10 @@ impl Config {
         let (checked, notes) = next.checked(known);
         if let Some(why) = notes.first() {
             return Err(format!("Recusado: {why}."));
+        }
+        // O menu tem 5 linhas, e cada classe começa uma: o que não coube some da tela
+        if checked.layout().len() < checked.mobs.len() {
+            return Err("Não cabe no menu: são 5 linhas, cada classe começa uma. Remova um mob antes.".to_owned());
         }
         *self = checked;
         Ok(msg)

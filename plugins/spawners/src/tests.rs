@@ -697,6 +697,15 @@ fn admin_ajusta_a_classe_e_recusa_valor_ruim() {
         assert!(admin(&mut cfg, bad).is_err(), "{bad}");
     }
     assert_eq!(cfg, good, "um erro não muda nada");
+    // vaca + 17 = 18 comuns, duas linhas; com raro, épico e mítico, as 5 linhas cheias
+    let mut cheio = Config::default();
+    for m in ["zombie", "skeleton", "spider", "pig", "chicken", "enderman", "guardian", "phantom", "creeper", "blaze", "ghast", "slime", "iron_golem", "breeze", "shulker", "evoker", "wither_skeleton"] {
+        admin(&mut cheio, &format!("adicionar {m} comum")).unwrap();
+    }
+    assert_eq!(cheio.layout().len(), cheio.mobs.len());
+    let err = admin(&mut cheio, "adicionar bat comum").unwrap_err();
+    assert!(err.contains("Não cabe no menu"), "{err}");
+    assert_eq!(cheio.layout().len(), cheio.mobs.len(), "nenhum mob fica fora da tela");
     assert_ne!(cfg, before);
 }
 

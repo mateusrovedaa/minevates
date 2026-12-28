@@ -53,7 +53,7 @@ confere "um abate de zumbi libera" nao disse "Abates: 0/1"
 c "kill @e[type=!minecraft:player]"
 
 echo "- comprar"
-ESTADO=$W/plugins/data/spawners/spawners.json; gravado() { stat -c %Y.%i "$ESTADO" 2>/dev/null; }; ANTES=$(gravado)
+ESTADO=$W/plugins/data/spawners/spawners.json; gravado() { python3 -c 'import os,sys; s=os.stat(sys.argv[1]); print(s.st_mtime_ns, s.st_ino)' "$ESTADO" 2>/dev/null || echo ausente; }; ANTES=$(gravado)
 ( sleep 3; c "eco set Ana 499" ) & cena Ana "wait 2; cmd spawners; wait 2; click 0; wait 1; click 46; wait 1"
 confere "499 pilas: recusa" disse "precisa de 500 pilas e tem 499"
 confere "499 pilas: nao cobra" eval 'saldo Ana 499 && vendidos 0'
