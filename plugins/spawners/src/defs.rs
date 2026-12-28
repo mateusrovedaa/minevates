@@ -64,9 +64,9 @@ pub struct Config {
     pub mobs: Vec<Mob>,
 }
 
-/// A primeira versão (#47): um mob por classe, sem voo, teleporte, explosão nem divisão, e sem a classe
-/// Lendário. Outros entram depois de medir, com `/spawners admin adicionar`.
-const FIRST: [&str; 4] = ["cow", "magma_cube", "witch", "drowned"];
+/// Os mobs à venda sem config (#47): começou com um por classe; em 28/12 o Épico ganhou creeper, blaze e
+/// slime. Sem a classe Lendário. Outros entram com `/spawners admin adicionar`.
+const FIRST: [&str; 7] = ["cow", "magma_cube", "creeper", "blaze", "witch", "slime", "drowned"];
 
 impl Default for Config {
     fn default() -> Self {

@@ -652,7 +652,7 @@ fn copia_que_nao_da_para_ler_nao_e_trocada_nem_apagada() {
 fn primeira_versao_tem_um_mob_por_classe_e_sem_lendario() {
     let cfg = Config::default();
     let ids: Vec<&str> = cfg.mobs.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, ["cow", "magma_cube", "witch", "drowned"]);
+    assert_eq!(ids, ["cow", "magma_cube", "creeper", "blaze", "witch", "slime", "drowned"]);
     assert!(!cfg.classes.contains_key("lendario"));
     assert_eq!(cfg.price("cow", 15), Some(150.0));
     assert_eq!(cfg.price("drowned", 60), Some(2040.0));
@@ -679,7 +679,7 @@ fn admin_adiciona_e_remove_mob() {
     assert!(admin(&mut cfg, "remover zombie").is_ok());
     assert!(cfg.mob("zombie").is_none());
     assert!(admin(&mut cfg, "remover zombie").is_err(), "já saiu");
-    assert_eq!(cfg.mobs.len(), 5);
+    assert_eq!(cfg.mobs.len(), 8);
     admin(&mut cfg, "adicionar evoker epico").unwrap();
     assert_eq!(cfg.pace("evoker"), Some(Pace { min_seconds: 120, max_seconds: 240, count: 1 }), "o ritmo lento do catálogo vem junto");
 }
@@ -700,8 +700,9 @@ fn admin_ajusta_a_classe_e_recusa_valor_ruim() {
     assert_eq!(cfg, good, "um erro não muda nada");
     // vaca + 17 = 18 comuns, duas linhas; com raro, épico e mítico, as 5 linhas cheias
     let mut cheio = Config::default();
-    for m in ["zombie", "skeleton", "spider", "pig", "chicken", "enderman", "guardian", "phantom", "creeper", "blaze", "ghast", "slime", "iron_golem", "breeze", "shulker", "evoker", "wither_skeleton"] {
-        admin(&mut cheio, &format!("adicionar {m} comum")).unwrap();
+    for m in ["zombie", "skeleton", "spider", "pig", "chicken", "enderman", "guardian", "phantom", "ghast", "iron_golem", "breeze", "shulker", "evoker", "wither_skeleton", "sheep Ovelha", "fox Raposa", "goat Cabra"] {
+        let (id, name) = m.split_once(' ').unwrap_or((m, ""));
+        admin(&mut cheio, &format!("adicionar {id} comum {name}")).unwrap();
     }
     assert_eq!(cheio.layout().len(), cheio.mobs.len());
     let err = admin(&mut cheio, "adicionar bat comum").unwrap_err();
@@ -712,7 +713,7 @@ fn admin_ajusta_a_classe_e_recusa_valor_ruim() {
     let (lido, notes) = file.checked(&known);
     assert_eq!((lido.mobs.len(), notes.len()), (cheio.mobs.len(), 1), "{notes:?}");
     let mut um = Config::default();
-    for m in ["cow", "magma_cube", "witch"] {
+    for m in ["cow", "magma_cube", "creeper", "blaze", "witch", "slime"] {
         admin(&mut um, &format!("remover {m}")).unwrap();
     }
     assert!(admin(&mut um, "remover drowned").is_err(), "o último fica");

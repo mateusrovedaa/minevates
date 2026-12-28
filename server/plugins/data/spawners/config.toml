@@ -52,8 +52,23 @@ name = "Cubo de magma"
 class = "raro"
 
 [[mobs]]
+id = "creeper"
+name = "Creeper"
+class = "epico"
+
+[[mobs]]
+id = "blaze"
+name = "Blaze"
+class = "epico"
+
+[[mobs]]
 id = "witch"
 name = "Bruxa"
+class = "epico"
+
+[[mobs]]
+id = "slime"
+name = "Slime"
 class = "epico"
 
 [[mobs]]
