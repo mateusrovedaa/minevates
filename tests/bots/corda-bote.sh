@@ -14,12 +14,15 @@ espera() { local n=$1; shift; for _ in $(seq "$n"); do "$@" > /dev/null 2>&1 && 
 um() { echo "@e[type=minecraft:$1,limit=1]"; }
 x() { q "data get entity $(um "$1") Pos" | grep -o '\[[^]]*\]' | tail -1 | tr -d '[]d ' | cut -d, -f1; }
 passou() { awk -v a="$(x "$1")" -v d="$2" 'BEGIN { exit !(a != "" && a > d) }'; }
-juntos() { awk -v a="$(x oak_boat)" -v b="$(x villager)" 'BEGIN { d = a - b; exit !(a != "" && b != "" && d < 1 && d > -1) }'; }
 # id <tipo>: numero da entidade desse tipo no log do bot que olha
 id() { grep -o "^ENTITY [0-9]* type=$1 " "$W/Olho.log" | tail -1 | cut -d' ' -f2; }
+# embarcado: o aldeao esta na lista de passageiros do bote; juntos: e na mesma posicao que ele
+embarcado() { grep "^PASSENGERS $(id 90) " "$W/Olho.log" | tail -1 | grep -qE "[[, ]$(id 143)[], ]"; }
+juntos() { embarcado && awk -v a="$(x oak_boat)" -v b="$(x villager)" 'BEGIN { d = a - b; exit !(a != "" && b != "" && d < 1 && d > -1) }'; }
 ve_corda() { grep -qE "^LINK $(id "$1") [0-9]+$" "$W/Olho.log"; }
 ve_soltar() { grep -qE "^LINK $(id "$1") -1$" "$W/Olho.log"; }
 presa() { tem "data get entity $(um "$1") leash" "has the following"; }
+no_chao() { tem "execute at $(um "$1") run data get entity @e[type=minecraft:item,distance=..3,limit=1] Item" "minecraft:lead"; }
 cordas() { tem "clear $1 minecraft:lead 0" "Found $2 "; }
 # manda varios comandos de uma vez, um por linha
 varios() { cat >&3; sleep 1; }
@@ -68,7 +71,7 @@ confere "os bots estao com a corda na mao" cordas Terra 1
 confere "clicar com a corda prende o bote" espera 12 presa oak_boat
 confere "outro jogador ve a corda no bote" espera 3 ve_corda 90
 confere "a corda sai da mao" nao cordas Terra 1
-confere "o aldeao esta no bote" juntos
+confere "o aldeao esta no bote" embarcado
 confere "a jangada tambem prende" espera 5 presa bamboo_raft
 confere "o bote com bau tambem prende, e outro jogador ve" espera 3 ve_corda 91
 
@@ -80,8 +83,10 @@ confere "a corda aguenta o passeio" presa oak_boat
 c "tp Terra 39.5 120 0.5"; sleep 2
 confere "passou da distancia maxima, a corda solta" nao presa oak_boat
 confere "e o outro jogador ve a corda soltar" ve_soltar 90
+confere "e a corda cai no chao, junto do bote" no_chao oak_boat
+confere "sem voltar para a mao de quem puxava" nao cordas Terra 1
 c "tp Terra $(um oak_boat)"
-confere "e a corda cai junto do bote" espera 5 cordas Terra 1
+confere "quem chega perto pega a corda" espera 5 cordas Terra 1
 
 confere "o bote com bau quebrou" espera 5 nao tem "data get entity $(um oak_chest_boat) Pos" "has the following"
 c "tp Quebra 0.5 120 40.5"
@@ -92,10 +97,12 @@ confere "a corda passa do jogador para a cerca" espera 5 na_cerca
 
 # desliga e liga na mesma pasta
 echo stop >&3; for _ in $(seq 40); do kill -0 "$SP" 2>/dev/null || break; sleep 1; done
+kill -0 "$SP" 2>/dev/null && { echo "o servidor nao desligou (veja $W/server.log)"; exit 1; }
 mv Olho.log Olho1.log
 "$PUMPKIN_BIN" < console.in > server2.log 2>&1 &
 SP=$!
 for _ in $(seq 120); do grep -q "Server is now running" server2.log && break; sleep 1; done
+grep -q "Server is now running" server2.log || { echo "o servidor nao religou (veja $W/server2.log)"; exit 1; }
 mv server.log server1.log && ln -s server2.log server.log
 MCBOT_META=1 bot Olho "wait 60; quit"; sleep 3
 c "gamemode spectator Olho"; c "tp Olho 10 128 30"

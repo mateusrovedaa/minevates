@@ -1,4 +1,4 @@
-From 315d07447d34df50042779e5abc6da532aedc04b Mon Sep 17 00:00:00 2001
+From 99803d3a06223a479483bbb39869fd581a4f4dd7 Mon Sep 17 00:00:00 2001
 From: Lucas <lucas.weber1@universo.univates.br>
 Date: Mon, 28 Dec 2026 16:31:56 -0300
 Subject: [PATCH] minevates: a lead ties a boat and pulls it, as vanilla (#156)
@@ -10,10 +10,10 @@ AbstractBoat.getStatus/floatBoat and Leashable.tickLeash. A destroyed boat drops
 (AbstractBoat.remove). Other boats stay still and cost nothing, as before.
 ---
  crates/pumpkin-core/src/entity/mob/mod.rs     |  31 +-
- .../pumpkin-core/src/entity/vehicle/boat.rs   | 374 +++++++++++++++++-
+ .../pumpkin-core/src/entity/vehicle/boat.rs   | 383 +++++++++++++++++-
  .../pumpkin-core/src/world/entity_islands.rs  |  11 +-
  crates/pumpkin-core/src/world/mod.rs          |   9 +
- 4 files changed, 401 insertions(+), 24 deletions(-)
+ 4 files changed, 410 insertions(+), 24 deletions(-)
 
 diff --git a/crates/pumpkin-core/src/entity/mob/mod.rs b/crates/pumpkin-core/src/entity/mob/mod.rs
 index daa76dc2b..264b4e5e1 100644
@@ -83,7 +83,7 @@ index daa76dc2b..264b4e5e1 100644
              return Some(handled);
          }
 diff --git a/crates/pumpkin-core/src/entity/vehicle/boat.rs b/crates/pumpkin-core/src/entity/vehicle/boat.rs
-index 94c244dd1..84493729c 100644
+index 94c244dd1..fbf1fbeb9 100644
 --- a/crates/pumpkin-core/src/entity/vehicle/boat.rs
 +++ b/crates/pumpkin-core/src/entity/vehicle/boat.rs
 @@ -1,29 +1,33 @@
@@ -158,10 +158,11 @@ index 94c244dd1..84493729c 100644
  }
  
  impl BoatEntity {
-@@ -67,9 +91,257 @@ impl BoatEntity {
+@@ -67,9 +91,266 @@ impl BoatEntity {
              left_paddle_moving: AtomicBool::new(false),
              right_paddle_moving: AtomicBool::new(false),
              inventory,
++            // MINEVATES PATCH: no leash, no movement.
 +            moving_ticks: AtomicU32::new(0),
 +            status: AtomicCell::new(None),
 +            last_y_motion: AtomicCell::new(0.0),
@@ -232,6 +233,7 @@ index 94c244dd1..84493729c 100644
 +        }
 +    }
 +
++    // MINEVATES PATCH: no vanilla method, there every boat always moves.
 +    /// Counts the still ticks of a boat without a leash, then stops moving it.
 +    fn settle(&self, player_driven: bool) {
 +        let entity = &self.vehicle.entity;
@@ -255,6 +257,8 @@ index 94c244dd1..84493729c 100644
 +        }
 +    }
 +
++    // MINEVATES PATCH: a leashed boat can sink with its riders.
++    /// Vanilla `Entity.ejectPassengers`.
 +    fn eject_passengers(&self) {
 +        let entity = &self.vehicle.entity;
 +        let passengers = entity
@@ -267,6 +271,7 @@ index 94c244dd1..84493729c 100644
 +        }
 +    }
 +
++    // MINEVATES PATCH: the movement of a leashed boat depends on where it is.
 +    /// Vanilla `AbstractBoat.getStatus`.
 +    fn read_status(&self) -> BoatStatus {
 +        let entity = &self.vehicle.entity;
@@ -318,6 +323,8 @@ index 94c244dd1..84493729c 100644
 +        }
 +    }
 +
++    // MINEVATES PATCH: the block loop of vanilla `isUnderwater`, `checkInWater` and
++    // `getWaterLevelAbove`.
 +    /// Surface height and whether it is a source, for each water block the hull's columns have
 +    /// between two heights.
 +    fn water_in(&self, min_y: f64, max_y: f64) -> Vec<(f64, bool)> {
@@ -342,6 +349,7 @@ index 94c244dd1..84493729c 100644
 +            .collect()
 +    }
 +
++    // MINEVATES PATCH: where a boat that fell into water comes to float.
 +    /// Vanilla `AbstractBoat.getWaterLevelAbove`.
 +    fn water_level_above(&self) -> f64 {
 +        let bounds = self.vehicle.entity.bounding_box.load();
@@ -361,6 +369,7 @@ index 94c244dd1..84493729c 100644
 +        f64::from(top + 1)
 +    }
 +
++    // MINEVATES PATCH: gravity, friction and buoyancy of a leashed boat.
 +    /// Vanilla `AbstractBoat.floatBoat`.
 +    fn float(&self, caller: &dyn EntityBase, old_status: Option<BoatStatus>, status: BoatStatus) {
 +        let entity = &self.vehicle.entity;
@@ -416,7 +425,7 @@ index 94c244dd1..84493729c 100644
      const fn max_passengers(&self) -> usize {
          if self.inventory.is_some() { 1 } else { 2 }
      }
-@@ -213,12 +485,16 @@ impl EntityBase for BoatEntity {
+@@ -213,12 +494,16 @@ impl EntityBase for BoatEntity {
          if let Some(inventory) = &self.inventory {
              inventory.write_nbt(nbt);
          }
@@ -433,7 +442,7 @@ index 94c244dd1..84493729c 100644
      }
  
      fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
-@@ -228,6 +504,8 @@ impl EntityBase for BoatEntity {
+@@ -228,6 +513,8 @@ impl EntityBase for BoatEntity {
      /// Vanilla `AbstractBoat.checkFallDamage`: no `fallOn`, water below stops the fall.
      fn check_fall_damage(&self, caller: &dyn EntityBase, y_motion: f64, on_ground: bool) {
          let entity = &self.vehicle.entity;
@@ -442,7 +451,7 @@ index 94c244dd1..84493729c 100644
          if caller.is_passenger() {
              return;
          }
-@@ -276,11 +554,11 @@ impl EntityBase for BoatEntity {
+@@ -276,11 +563,11 @@ impl EntityBase for BoatEntity {
          self.vehicle.entity.update_last_pos();
          self.vehicle.tick();
  
@@ -459,7 +468,7 @@ index 94c244dd1..84493729c 100644
          }
  
          // MINEVATES PATCH: vanilla `AbstractBoat.tick` boards touching mobs at the end of the tick.
-@@ -348,6 +626,36 @@ impl EntityBase for BoatEntity {
+@@ -348,6 +635,36 @@ impl EntityBase for BoatEntity {
          damaged
      }
  
@@ -496,7 +505,7 @@ index 94c244dd1..84493729c 100644
      fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {
          let can_add_passenger = self.ticks_underwater.load() < 60.0
              && !player.get_entity().has_vehicle()
-@@ -456,4 +764,52 @@ mod tests {
+@@ -456,4 +773,52 @@ mod tests {
          world.level.shutdown().await;
          Ok(())
      }

@@ -351,7 +351,8 @@ nem é levado pela água; a coluna de bolhas não balança o bote nem o afunda o
 (`AbstractBoat.push` e `canCollideWith`).
 
 A corda é salva com o bote (`leash`, como no jogo oficial) e cai quando ele é quebrado
-(`AbstractBoat.remove`). Teste com bots `tests/bots/corda-bote.sh`: bote com aldeão puxado em terra,
+(`AbstractBoat.remove`). Um binário sem o 0091 não conhece a corda do bote: se o deploy for desfeito, o
+bote fica, mas a corda se perde quando o mundo é salvo. Teste com bots `tests/bots/corda-bote.sh`: bote com aldeão puxado em terra,
 jangada na água, distância máxima, bote quebrado, cerca e reinício; sem o 0091, ele falha. Teste de
 unidade em `boat.rs` (`a_leash_pulls_the_boat_and_is_saved_and_dropped`).
 
