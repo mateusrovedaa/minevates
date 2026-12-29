@@ -833,6 +833,8 @@ fn main() {
                     let icons = if r.take(1).is_some_and(|b| b[0] != 0) { r.varint().unwrap_or(0) } else { 0 };
                     let mut parsed_icons = true;
                     let mut icon_coords = Vec::new();
+                    // the direction of each icon (0 to 15, 0 = south), in the order of `list`
+                    let mut icon_rots = Vec::new();
                     for _ in 0..icons.max(0) {
                         let Some(kind) = r.varint() else {
                             parsed_icons = false;
@@ -847,6 +849,7 @@ fn main() {
                             break;
                         }
                         icon_coords.push(format!("{kind}:{},{}", bytes[0] as i8, bytes[1] as i8));
+                        icon_rots.push((bytes[2] & 15).to_string());
                     }
                     if !parsed_icons {
                         println!("MAP {map} icons={icons} (patch not read)");
@@ -859,7 +862,7 @@ fn main() {
                         let sum: u64 = data.iter().map(|b| u64::from(*b)).sum();
                         let filled = data.iter().filter(|b| **b >= 4).count();
                         if icons > 0 {
-                            println!("MAP {map} icons={icons} {cols}x{rows}+{x}+{z} bytes={len} filled={filled} sum={sum} list=[{}]", icon_coords.join(";"));
+                            println!("MAP {map} icons={icons} {cols}x{rows}+{x}+{z} bytes={len} filled={filled} sum={sum} list=[{}] rots=[{}]", icon_coords.join(";"), icon_rots.join(";"));
                         } else {
                             println!("MAP {map} {cols}x{rows}+{x}+{z} bytes={len} filled={filled} sum={sum}");
                         }

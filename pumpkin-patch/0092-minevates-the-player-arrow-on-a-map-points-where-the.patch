@@ -1,0 +1,39 @@
+From 94c401fe3dbcad2543216d5e9c632fbe89227d68 Mon Sep 17 00:00:00 2001
+From: Guto <Gustavorizzonklein@gmail.com>
+Date: Mon, 28 Dec 2026 17:32:01 -0300
+Subject: [PATCH] minevates: the player arrow on a map points where the player
+ looks, as vanilla (#166)
+
+Holding a map, the player arrow pointed the opposite way: looking north,
+it pointed south. The icon direction is one of 16 steps of 22.5 degrees.
+Vanilla MapItemSavedData.calculateRotation adds 8 degrees to the yaw
+before the conversion, only to round; Pumpkin added 8 steps after it,
+half a turn. Now it follows vanilla and keeps the low 4 bits, as the
+decoration codec does.
+---
+ crates/pumpkin-core/src/entity/player.rs | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+index 892fefbd5..c2c1894ea 100644
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -6964,8 +6964,13 @@ impl Player {
+                         let icon_z = raw_z.clamp(-128.0, 127.0) as i8;
+ 
+                         let yaw = self.living_entity.entity.yaw.load();
+-                        let icon_direction =
+-                            ((((yaw * 16.0 / 360.0).round() as i32 + 8) % 16 + 16) % 16) as i8;
++                        // MINEVATES PATCH: like vanilla `MapItemSavedData.calculateRotation`, add
++                        // 8 degrees (half a step, to round) before turning the yaw into one of the
++                        // 16 steps, and keep the low 4 bits as the decoration codec does. Adding 8
++                        // steps after the conversion turned the arrow half a turn: looking north,
++                        // it pointed south (issue #166).
++                        let rot = if yaw < 0.0 { yaw - 8.0 } else { yaw + 8.0 };
++                        let icon_direction = (((rot * 16.0 / 360.0) as i32) & 15) as i8;
+ 
+                         let decoration_type = if is_off_map {
+                             &pumpkin_data::map_decoration::MapDecorationType::PLAYER_OFF_MAP
+-- 
+2.55.0.windows.4
+

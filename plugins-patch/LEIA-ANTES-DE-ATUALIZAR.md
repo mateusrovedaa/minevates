@@ -304,6 +304,11 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   no handler, por `event_dimension` do `common`); num Pumpkin sem ele, os plugins fazem como
   antes (protegem em todos os mundos). No overworld nada muda. Teste: `tests/bots/explosao-mundo.sh`.
 
+- `tools/mcbot` (ferramenta dos testes com bots, não vai para o servidor): a linha `MAP` mostra
+  também a direção de cada ícone do mapa em `rots=[...]` (0 a 15, 0 = sul), na mesma ordem de
+  `list=[...]`. Os testes que leem `list=` continuam iguais. Teste: `tests/bots/mapa-flecha.sh`
+  (issue #166, patch 0092 do Pumpkin).
+
 - `skins`: a skin de uma conta original é buscada de novo na Mojang a cada entrada e a
   cada `/skin <nick>` (só não repete em menos de 5 segundos), sem segurar a entrada de
   ninguém. Antes valia o `cache-hours` do `config.toml` (720 = 30 dias), e quem trocava a
