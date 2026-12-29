@@ -111,7 +111,7 @@ enabled = true
 address = "0.0.0.0:26568"
 encryption = true
 online_mode = false
-max_players = 1000
+max_players = 30
 view_distance = 10
 simulation_distance = 10
 keep_alive_time = 15
@@ -161,7 +161,7 @@ total_multiplier = 0.98
 [networking.bedrock]
 enabled = false
 online_mode = true
-max_players = 1000
+max_players = 30
 view_distance = 10
 simulation_distance = 10
 motd = "Minevates | dati.dev.br | End Hosting"
