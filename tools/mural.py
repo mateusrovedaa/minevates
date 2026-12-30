@@ -31,6 +31,26 @@ DIRECOES = {"south": ((1, 0), (0, 1), 8), "north": ((-1, 0), (0, -1), 0),
             "east": ((0, -1), (1, 0), 4), "west": ((0, 1), (-1, 0), 12)}
 
 
+# teclado RGB: Color da almofada (0 a 15) de cada coluna; a fileira da frente anda uma cor
+ARCO_IRIS = [14, 1, 4, 5, 9, 11, 10, 2]
+
+
+def teclado(pos, dx, dz, fx, fz, x, y, z):
+    """"LED" da 26.3: almofada embutida no topo de uma lampada acesa, com menos de 1 pixel para fora."""
+    fim = COLUNAS + 1
+    saida = ["kill @e[type=minecraft:cushion,tag=mural]",  # rodar de novo nao empilha almofadas
+             f"fill {pos(0, 0, 2)} {pos(fim, 0, 3)} minecraft:air",
+             f"fill {pos(0, -2, 2)} {pos(fim, -2, 3)} minecraft:redstone_block",  # sempre acesas, sem circuito
+             f"fill {pos(0, -1, 2)} {pos(fim, -1, 3)} minecraft:redstone_lamp[lit=true]"]
+    for frente in (2, 3):
+        for coluna in range(fim + 1):
+            cx, cz = x + dx * coluna + fx * frente + 0.5, z + dz * coluna + fz * frente + 0.5
+            cor = ARCO_IRIS[(coluna + frente - 2) % len(ARCO_IRIS)]
+            saida.append(f"summon minecraft:cushion {cx} {y - 1}.76 {cz} "
+                         f'{{Color:{cor}b,Invulnerable:1b,Tags:["mural","tecla{frente}{coluna}"]}}')
+    return saida
+
+
 def placa(nick, nome, link):
     aviso = [{"text": f"{nick}: ", "color": "aqua"},
              {"text": f"abrir o {nome}", "color": "yellow", "underlined": True,
@@ -55,12 +75,12 @@ def comandos(x, y, z, direcao="south"):
         # tela do PC em cima, com o >_ aceso
         enche((0, 5), (fim, 9), "black_concrete"), enche((1, 6), (COLUNAS, 8), "blue_concrete"),
         *(f"setblock {pos(*p)} minecraft:verdant_froglight" for p in ((1, 8), (2, 7), (1, 6), (4, 6), (5, 6))),
-        # um poste com lanterna em cada ponta, e o teclado no chao
+        # um poste com lanterna em cada ponta
         f"setblock {pos(-1, 0)} minecraft:spruce_fence[{ao_lado[dx, dz]}=true]",
         f"setblock {pos(fim + 1, 0)} minecraft:spruce_fence[{ao_lado[-dx, -dz]}=true]",
         f"setblock {pos(-1, 1)} minecraft:lantern", f"setblock {pos(fim + 1, 1)} minecraft:lantern",
-        enche((0, 0, 2), (fim, 0, 3), "white_carpet"), enche((1, 0, 2), (COLUNAS, 0, 2), "light_gray_carpet"),
     ]
+    saida += teclado(pos, dx, dz, fx, fz, x, y, z)
     meio = pos((COLUNAS + 1) // 2, 4, 1)
     aviso = json.dumps(["Estas pessoas", "contribuíram", "com o servidor.", "Obrigado!"], ensure_ascii=False)
     saida += [f"setblock {meio} minecraft:air",
