@@ -11,12 +11,12 @@ O holograma e a parte: /holo, do basics.
 import json
 import sys
 
-# (nick no jogo, nome do link, link): LinkedIn de quem mandou o seu, GitHub dos outros
+# (nick no jogo, nome do link, link): LinkedIn, ou GitHub de quem preferir
 PESSOAS = [
     ("zohael", "LinkedIn", "https://www.linkedin.com/in/rafael-miotti"),
-    ("CamiloBR", "GitHub", "https://github.com/Joao-Camilo-Mallmann"),
-    ("Gordui", "GitHub", "https://github.com/guilherme-possebon"),
-    ("zLucaoX", "GitHub", "https://github.com/LucasGWbr"),
+    ("CamiloBR", "LinkedIn", "https://www.linkedin.com/in/jo%C3%A3o-camilo-mallmann/"),
+    ("Gordui", "LinkedIn", "https://www.linkedin.com/in/guilherme-possebon-4652a625a/"),
+    ("zLucaoX", "LinkedIn", "https://www.linkedin.com/in/lucasgweber/"),
 ]
 COLUNAS = 5
 # vetor "para a direita de quem olha", vetor "para a frente" e rotacao da cabeca no chao (0 a 15)

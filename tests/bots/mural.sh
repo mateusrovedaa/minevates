@@ -2,9 +2,10 @@
 # Mural dos Contribuidores (#208): os comandos do tools/mural.py montam a estante dentro da area
 # protegida do spawn, e clicar na placa manda no chat o link de quem esta nela.
 source "$(dirname "$0")/lib.sh"
-export MCBOT_FIND=https://www.linkedin.com/in/rafael-miotti
+RAFAEL=https://www.linkedin.com/in/rafael-miotti; CAMILO=https://www.linkedin.com/in/jo%C3%A3o-camilo-mallmann/
+export MCBOT_FIND=$RAFAEL,$CAMILO
 servidor basics regions claims
-bot Ana "wait 25; use 1 122 1; wait 2; dig 1 122 1 1; dig 1 123 0 1; wait 3; quit"; ANA=$!
+bot Ana "wait 25; use 1 122 1; wait 2; use 2 122 1; wait 2; dig 1 122 1 1; dig 1 123 0 1; wait 3; quit"; ANA=$!
 sleep 3
 c "gamemode survival Ana"
 c "setblock 3 119 4 minecraft:stone"; c "tp Ana 3.5 120 4.5 180 0"; sleep 2
@@ -16,8 +17,9 @@ confere "quatro placas" bloco "4 122 1" minecraft:dark_oak_wall_sign
 wait "$ANA"   # o bot ja clicou, tentou quebrar e saiu
 # o mcbot imprime nick e link em qualquer ordem (campos do NBT); o cliente mostra o nick antes
 confere "o clique mandou o aviso no chat" grep -Eq "^CHAT (zohael: abrir o LinkedIn|abrir o LinkedInzohael: )" Ana.log
-confere "o aviso leva o link clicavel" grep -q "^FOUND $MCBOT_FIND in chat" Ana.log
-confere "um aviso por clique" [ "$(grep -c 'abrir o LinkedIn' Ana.log)" = 1 ]
+confere "o aviso leva o link clicavel" grep -q "^FOUND $RAFAEL in chat" Ana.log
+confere "link com acento codificado (%) chega inteiro" grep -qF "FOUND $CAMILO in chat" Ana.log
+confere "um aviso por clique" [ "$(grep -c 'abrir o LinkedIn' Ana.log)" = 2 ]
 bot Olho "wait 15; quit"; sleep 2; c "tp Olho 3.5 120 4.5"; sleep 2
 confere "jogador nao quebra a placa" bloco "1 122 1" minecraft:dark_oak_wall_sign
 confere "jogador nao quebra a cabeca" bloco "1 123 0" minecraft:player_head
