@@ -1,7 +1,7 @@
 # Minevates: vantagens compradas na /shop (categoria Vantagens). Nao e comando de jogador: a loja
 # roda pelo console "vantagem <jogador> home|cor <cor>" no clique (mostra o preco) e o mesmo com
 # "confirmar" no shift+clique (compra). Tag (2000): etiqueta renomeada na bigorna, na mao. Homes: 4a 300, 5a 600, 6a 1000, 7a 1500, 8a 2000, 9a 2500,
-# 10a 3000. Cor do nick: 1000. A permissao e o prefixo ficam no plugin perms (lp).
+# 10a 3000. Cor do nick: 1000. Cabeca com a skin do jogador: 500. A permissao e o prefixo ficam no plugin perms (lp).
 
 command /vantagem <player> <text> [<text>] [<text>]:
 	executable by: console
@@ -98,3 +98,17 @@ command /vantagem <player> <text> [<text>] [<text>]:
 			set {_c} to {comprar::cor::%{_p}'s uuid%} ? "&f"
 			execute console command "lp user %{_p}% meta setprefix 50 ""&7[%{_c}%%{_t}%&7] %{_c}%"""
 			send "&aComprado! Sua tag agora e &7[%{_c}%%{_t}%&7]&a." to {_p}
+
+		# cabeca: uma cabeca de jogador com o nick de quem compra (500); a skin e a da conta da Mojang com esse
+		# nome, que o jogo de quem olha busca sozinho
+		if arg-2 is "cabeca":
+			if arg-3 is not "confirmar":
+				send "&eUma cabeca com a sua skin custa &a500 pilas&e. Para comprar: &6shift+clique&e no item." to {_p}
+				stop
+			if {_p}'s balance < 500:
+				send "&cVoce precisa de 500 pilas e tem %{_p}'s balance%." to {_p}
+				stop
+			remove 500 from {_p}'s balance
+			execute console command "give %{_p}% minecraft:player_head[profile={name:""%{_p}%""}] 1"
+			send "&aComprado! A cabeca foi para o seu inventario." to {_p}
+			stop

@@ -247,6 +247,15 @@ name = "&6Spawners temporários"
 lore = ["&7De 15 a 60 minutos, a partir de &a150 pilas", "&7Mate o mob para liberar", "&eClique: ver e comprar"]
 
 [[items]]
+item = "minecraft:player_head"
+category = "vantagens"
+buy = 500.0
+sell = 0.0
+command = "vantagem {player} cabeca"
+name = "&eSua cabeca"
+lore = ["&7Uma cabeca com a sua skin: &a500 pilas", "&eClique: ver  &6Shift+clique: comprar"]
+
+[[items]]
 item = "minecraft:white_concrete_powder"
 category = "cores"
 buy = 3.0
