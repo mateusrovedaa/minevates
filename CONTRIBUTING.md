@@ -24,6 +24,10 @@ quebrar nada.
    houver), escrito para o jogador, com o número da issue e o seu nome. No deploy,
    esse bloco vira o da data e é postado no canal #changelog do Discord.
 
+**Agradecimento.** No seu primeiro PR aceito, você ganha no jogo uma cabeça com a sua
+skin, que não está à venda na loja. É uma por pessoa, entregue pela staff: diga o seu
+nick no PR.
+
 Não tem issue para o que você quer fazer? Abra uma antes, com o modelo de
 sugestão ou de bug. Recurso novo só deve ser programado depois que a issue
 ganhar o rótulo `aprovada`; correção de bug não precisa esperar. Assim você não
