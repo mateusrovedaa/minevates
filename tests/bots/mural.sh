@@ -15,7 +15,8 @@ python3 "$RAIZ/tools/mural.py" 0 120 0 | while IFS= read -r l; do echo "$l" >&3;
 sleep 2
 confere "cabeca do zohael em cima da estante" bloco "1 123 0" "minecraft:player_head[rotation=8]"   # 8 = olha para o sul, como a placa
 confere "a cabeca leva o nick" tem "data get block 1 123 0" zohael
-confere "quatro placas" bloco "4 122 1" minecraft:birch_wall_sign
+confere "placa da fileira de baixo" tem "data get block 1 120 1" GustavoRizzonKlein
+confere "sem cabeca em cima dela (nick desconhecido)" bloco "1 121 0" minecraft:air
 wait "$ANA"   # o bot ja clicou, tentou quebrar e saiu
 # o mcbot imprime nick e link em qualquer ordem (campos do NBT); o cliente mostra o nick antes
 confere "o clique mandou o aviso no chat" grep -Eq "^CHAT (zohael: abrir o LinkedIn|abrir o LinkedInzohael: )" Ana.log

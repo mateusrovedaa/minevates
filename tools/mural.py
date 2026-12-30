@@ -19,7 +19,12 @@ PESSOAS = [
     ("CamiloBR", "LinkedIn", "https://www.linkedin.com/in/jo%C3%A3o-camilo-mallmann/"),
     ("Gordui", "LinkedIn", "https://www.linkedin.com/in/guilherme-possebon-4652a625a/"),
     ("zLucaoX", "LinkedIn", "https://www.linkedin.com/in/lucasgweber/"),
+    ("Lasanha565", "GitHub", "https://github.com/arthurlansing"),
+    ("Guto", "GitHub", "https://github.com/GustavoRizzonKlein"),
+    ("Bernardo", "GitHub", "https://github.com/BernardoFonta"),
+    ("Vitor", "GitHub", "https://github.com/vitor-correa11"),
 ]
+SEM_NICK = {"Guto", "Bernardo", "Vitor"}  # ainda nao sabemos o nick no jogo: so a placa, sem cabeca
 COLUNAS = 5
 # vetor "para a direita de quem olha", vetor "para a frente" e rotacao da cabeca no chao (0 olha para o norte, 4 leste, 8 sul)
 DIRECOES = {"south": ((1, 0), (0, 1), 8), "north": ((-1, 0), (0, -1), 0),
@@ -64,7 +69,8 @@ def comandos(x, y, z, direcao="south"):
         coluna, altura = i % COLUNAS + 1, 2 - 2 * (i // COLUNAS)  # primeiro a fileira de cima
         # ar antes: no Pumpkin, uma placa posta sobre outra de madeira diferente perde o texto
         saida += [f"setblock {pos(coluna, altura, 1)} minecraft:air", f"setblock {pos(coluna, altura + 1)} minecraft:air"]
-        saida.append(f'setblock {pos(coluna, altura + 1)} minecraft:player_head[rotation={giro}]{{profile:{{name:"{nick}"}}}}')
+        if nick not in SEM_NICK:
+            saida.append(f'setblock {pos(coluna, altura + 1)} minecraft:player_head[rotation={giro}]{{profile:{{name:"{nick}"}}}}')
         saida.append(f"setblock {pos(coluna, altura, 1)} minecraft:birch_wall_sign[facing={direcao}]{placa(nick, nome, link)}")
     return saida
 
