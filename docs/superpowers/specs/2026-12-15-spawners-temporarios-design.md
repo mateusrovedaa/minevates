@@ -4,7 +4,7 @@ Status: aprovado pelo Rafael em 15/12/2026. Falta combinar com o Mateus, porque 
 
 ## Por quê
 
-Dar um destino recorrente às pilas e incentivar farms e clans, sem spawners permanentes.
+Dar um destino recorrente aos pilas e incentivar farms e clans, sem spawners permanentes.
 
 ## Objetivos
 

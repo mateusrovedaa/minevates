@@ -75,7 +75,7 @@ impl Tipo {
             Tipo::PrimeiroAChegar => EventoCfg { sorteio: false, duracao_min: 10, premios: vec![50.0], ..d },
             Tipo::Encomenda => EventoCfg { sorteio: false, duracao_min: 10, premios: vec![40.0], ..d },
             Tipo::BauPerdido => EventoCfg { sorteio: false, duracao_min: 15, premios: vec![60.0], ..d },
-            // Os minerios do meteorito ja sao o premio; as pilas vao para quem minerou mais
+            // Os minerios do meteorito ja sao o premio; os pilas vao para quem minerou mais
             Tipo::EstrelaCadente => EventoCfg { sorteio: false, duracao_min: 10, premios: vec![30.0, 20.0, 10.0], ..d },
         }
     }
@@ -163,7 +163,7 @@ pub struct Config {
     pub centro: [i32; 2],
     pub raio: [u32; 2],
     pub encomendas: Vec<Pedido>,
-    /// Quem acha o bau perdido leva um destes (sorteado), alem das pilas.
+    /// Quem acha o bau perdido leva um destes (sorteado), alem dos pilas.
     pub bau_itens: Vec<Pedido>,
     /// Porcentagem dos jogadores do mundo normal que precisa dormir para a noite passar
     /// (o plugin poe na regra `players_sleeping_percentage` ao ligar). 100 = todos.

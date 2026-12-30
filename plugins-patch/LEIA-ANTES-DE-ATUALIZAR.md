@@ -258,7 +258,7 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   - Todas as regras e números: `docs/terrenos-visualizacao.md`, "Todas as regras".
 
 - `market` (mercado entre jogadores, issue #16; entra no servidor agora): em português, sem imposto
-  nem taxa (quem vende recebe tudo). As pilas saem pelas licenças: sem licença, 2 anúncios no ar ao
+  nem taxa (quem vende recebe tudo). Os pilas saem pelas licenças: sem licença, 2 anúncios no ar ao
   mesmo tempo; licenças por 30 dias acrescentam 5, 10 ou 15 vagas (total 7, 12 ou 17), vendidas na tela de licenças do mercado
   (a mesma de novo soma 30 dias, outra troca a atual). O preço é por unidade, com faixa por item no
   `config.toml` (`[prices]`) para ir regulando. A primeira tela lista os itens à venda com o menor

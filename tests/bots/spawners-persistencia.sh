@@ -1,5 +1,5 @@
 #!/bin/bash
-# Spawners temporarios (issue #47): nem pilas perdidas nem spawner em dobro quando o disco nao grava,
+# Spawners temporarios (issue #47): nem pilas perdidos nem spawner em dobro quando o disco nao grava,
 # quando o servidor cai no meio da compra ou quando o arquivo do estado se estraga.
 # Nao rode como root: ele grava mesmo com a pasta protegida.
 source "$(dirname "$0")/lib.sh"
