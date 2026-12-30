@@ -61,7 +61,7 @@ roda no painel da [End Hosting](https://endhosting.com.br), que apoia o projeto.
 |---|---|
 | 🏡 **Terrenos** | `/claim max` mostra no chão o maior terreno que cabe e quanto custa. Dentro dele só o dono constrói, abre baú e mexe nos animais. |
 | ⚔️ **Clans e guerra** | Grupos de até 20 jogadores, com tag no chat, base em comum e uma [guerra de clans](docs/guerra-de-clas.md) na arena, com prêmio em pilas para quem vence. |
-| 💰 **Economia** | A moeda são as pilas: recompensa diária, tempo de jogo, loja, venda de minérios com limite diário, mercado entre jogadores e spawners temporários. Ver [economia](docs/economia.md). |
+| 💰 **Economia** | A moeda são os pilas: recompensa diária, tempo de jogo, loja, venda de minérios com limite diário, mercado entre jogadores e spawners temporários. Ver [economia](docs/economia.md). |
 | ⚡ **Eventos** | O servidor puxa eventos sozinho durante o dia: corrida do chat, febre do minério, drop em dobro. Ver [eventos](docs/eventos.md). |
 | 🪦 **Túmulo** | Ao morrer, itens e armadura ficam num túmulo que só o dono abre, e cada item volta para o lugar em que estava. |
 | 🛡️ **Proteção** | Spawn seguro, registro de cada bloco colocado ou quebrado, login com senha e backup diário. |
