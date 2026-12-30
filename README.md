@@ -5,7 +5,6 @@
 <br><br>
 
 [![CI](https://github.com/mateusrovedaa/minevates/actions/workflows/ci.yml/badge.svg)](https://github.com/mateusrovedaa/minevates/actions/workflows/ci.yml)
-[![Deploy](https://github.com/mateusrovedaa/minevates/actions/workflows/deploy.yml/badge.svg)](https://github.com/mateusrovedaa/minevates/actions/workflows/deploy.yml)
 ![Minecraft Java 26.3](https://img.shields.io/badge/Minecraft_Java-26.3-2F6BFF?labelColor=05070F)
 ![Pumpkin](https://img.shields.io/badge/Pumpkin-0.2.2_+_90_patches-6F9BFF?labelColor=05070F)
 ![Plugins](https://img.shields.io/badge/plugins-Rust_→_WebAssembly-1B3F9E?labelColor=05070F)
@@ -76,16 +75,16 @@ roda no painel da [End Hosting](https://endhosting.com.br), que apoia o projeto.
 ## Como uma ideia vira código
 
 ```mermaid
-flowchart LR
-    A[Bug ou ideia<br>no jogo] --> B[Issue]
+flowchart TB
+    A[Bug ou ideia no jogo] --> B[Issue]
     B --> C{Triagem}
     C -->|bug| E[Pull request]
     C -->|sugestão| D[Debate e votação]
     D -->|aprovada| E
-    E --> F[CI e teste<br>com bots]
-    F --> G[Revisão<br>da staff]
-    G --> H[Deploy<br>terça e quinta]
-    H --> I[Changelog no<br>site e no Discord]
+    E --> F[CI e teste com bots]
+    F --> G[Revisão da staff]
+    G --> H[Deploy na terça ou quinta]
+    H --> I[Changelog no site e no Discord]
 ```
 
 Uma triagem com IA faz a primeira leitura de cada issue e PR: põe rótulos, procura
