@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Mural dos Contribuidores no spawn (#208): imprime os comandos do console que montam a estante.
+
+    mural.py X Y Z [DIRECAO]     X Y Z = canto de baixo, a esquerda de quem olha; DIRECAO = para onde
+                                 a estante olha (south, north, east, west; padrao south)
+
+Entrou alguem: ponha a pessoa no fim de PESSOAS e na lista do site, e rode de novo no mesmo lugar.
+A placa so roda comando por ter allow_op_features, que so o console grava. Cada uma mostra o nick; o clique manda o link no chat (o jogo nao abre site direto de uma placa).
+O holograma e a parte: /holo, do basics.
+"""
+import json
+import sys
+
+# (nick no jogo, nome do link, link): LinkedIn de quem mandou o seu, GitHub dos outros
+PESSOAS = [
+    ("zohael", "LinkedIn", "https://www.linkedin.com/in/rafael-miotti"),
+    ("CamiloBR", "GitHub", "https://github.com/Joao-Camilo-Mallmann"),
+    ("Gordui", "GitHub", "https://github.com/guilherme-possebon"),
+    ("zLucaoX", "GitHub", "https://github.com/LucasGWbr"),
+]
+COLUNAS = 5
+# vetor "para a direita de quem olha", vetor "para a frente" e rotacao da cabeca no chao (0 a 15)
+DIRECOES = {"south": ((1, 0), (0, 1), 0), "north": ((-1, 0), (0, -1), 8),
+            "east": ((0, -1), (1, 0), 12), "west": ((0, 1), (-1, 0), 4)}
+
+
+def placa(nick, nome, link):
+    aviso = [{"text": f"{nick}: ", "color": "aqua"},
+             {"text": f"abrir o {nome}", "color": "yellow", "underlined": True,
+              "click_event": {"action": "open_url", "url": link}}]
+    comando = "tellraw @s " + json.dumps(aviso, ensure_ascii=False)
+    linhas = [{"text": nick, "bold": True, "click_event": {"action": "run_command", "command": comando}},
+              "", "Clique:", nome]
+    return "{is_waxed:1b,allow_op_features:1b,front_text:{messages:" + json.dumps(linhas, ensure_ascii=False) + "}}"
+
+
+def comandos(x, y, z, direcao="south"):
+    (dx, dz), (fx, fz), giro = DIRECOES[direcao]
+    pos = lambda coluna, altura, frente=0: f"{x + dx * coluna + fx * frente} {y + altura} {z + dz * coluna + fz * frente}"
+    saida = []
+    for altura in range(5):
+        for coluna in range(COLUNAS + 2):
+            if altura == 4 or coluna in (0, COLUNAS + 1):
+                saida.append(f"setblock {pos(coluna, altura)} minecraft:dark_oak_planks")
+            elif altura in (0, 2):
+                saida.append(f"setblock {pos(coluna, altura)} minecraft:bookshelf")
+    for i, (nick, nome, link) in enumerate(PESSOAS):
+        coluna, altura = i % COLUNAS + 1, 2 - 2 * (i // COLUNAS)  # primeiro a fileira de cima
+        saida.append(f'setblock {pos(coluna, altura + 1)} minecraft:player_head[rotation={giro}]{{profile:{{name:"{nick}"}}}}')
+        saida.append(f"setblock {pos(coluna, altura, 1)} minecraft:dark_oak_wall_sign[facing={direcao}]{placa(nick, nome, link)}")
+    return saida
+
+
+assert len(PESSOAS) <= 2 * COLUNAS, "estante cheia: aumente COLUNAS"
+assert all(link.startswith("https://") for _, _, link in PESSOAS)
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (4, 5):
+        sys.exit(__doc__)
+    print("\n".join(comandos(*map(int, sys.argv[1:4]), *sys.argv[4:])))
