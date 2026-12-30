@@ -11,6 +11,7 @@ No servidor desde 30/12/2026: mural.py -17 71 25 north. O holograma e o "equipe"
 O monitor que ficava ali volta com server/spawn/monitor-equipe.txt.
 """
 import json
+import math
 import sys
 
 # (nick no jogo, nome do link, link): LinkedIn, ou GitHub de quem preferir
@@ -38,7 +39,7 @@ ARCO_IRIS = [14, 1, 4, 5, 9, 11, 10, 2]
 def teclado(pos, dx, dz, fx, fz, x, y, z):
     """"LED" da 26.3: almofada embutida no topo de uma lampada acesa, com menos de 1 pixel para fora."""
     fim = COLUNAS + 1
-    saida = ["kill @e[type=minecraft:cushion,tag=mural]",  # rodar de novo nao empilha almofadas
+    saida = ["kill @e[tag=mural]",  # almofadas e teclas: rodar de novo nao empilha
              f"fill {pos(0, 0, 2)} {pos(fim, 0, 3)} minecraft:air",
              f"fill {pos(0, -2, 2)} {pos(fim, -2, 3)} minecraft:redstone_block",  # sempre acesas, sem circuito
              f"fill {pos(0, -1, 2)} {pos(fim, -1, 3)} minecraft:redstone_lamp[lit=true]"]
@@ -48,6 +49,40 @@ def teclado(pos, dx, dz, fx, fz, x, y, z):
             cor = ARCO_IRIS[(coluna + frente - 2) % len(ARCO_IRIS)]
             saida.append(f"summon minecraft:cushion {cx} {y - 1}.76 {cz} "
                          f'{{Color:{cor}b,Invulnerable:1b,Tags:["mural","tecla{frente}{coluna}"]}}')
+    return saida + teclas(dx, dz, fx, fz, x, y, z)
+
+
+# o Pumpkin guarda o bloco do block_display pelo numero do estado, que muda entre versoes do jogo
+CONCRETO_PRETO = 17026
+# fileiras do fundo para a frente: (onde comeca, largura, texto), em blocos; a fileira tem meio bloco
+TECLAS = [[(i * 0.7 + r * 0.25, 0.7, t) for i, t in enumerate(linha)]
+          for r, linha in enumerate(("QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM<"))]
+TECLAS.append([(0, 1.3, "Ctrl"), (1.3, 4.2, "MINEVATES"), (5.5, 1.5, "Enter")])
+
+
+def teclas(dx, dz, fx, fz, x, y, z):
+    """Teclas escuras em miniatura com letras, por cima das almofadas: a cor aparece nas frestas."""
+    # canto do teclado: no fundo, a esquerda de quem olha
+    cx, cz = x + 0.5 + fx * 1.5 - dx * 0.5, z + 0.5 + fz * 1.5 - dz * 0.5
+    # deita o texto (-90 graus em X) e gira em Y ate "para cima" apontar para longe de quem olha
+    meio = math.atan2(fx, fz) / 2
+    s, c = math.sin(meio) * math.sqrt(0.5), math.cos(meio) * math.sqrt(0.5)
+    giro = ",".join(f"{v:.4f}f" for v in (-c, s, s, c))
+    saida = []
+    for fileira, linha in enumerate(TECLAS):
+        for n, (inicio, largura, texto) in enumerate(linha):
+            u, v = inicio + largura / 2, fileira * 0.5 + 0.25
+            px, pz = f"{cx + dx * u + fx * v:.3f}", f"{cz + dz * u + fz * v:.3f}"
+            lado, fundo = largura - 0.08, 0.42
+            sx, sz = (lado, fundo) if dx else (fundo, lado)
+            tag = f'Tags:["mural","cap{fileira}{n}"]'
+            saida.append(f"summon minecraft:block_display {px} {y}.03 {pz} {{{tag},block_state:{CONCRETO_PRETO},transformation:"
+                         f"{{left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f],translation:[{-sx / 2:.3f}f,0f,{-sz / 2:.3f}f],"
+                         f"scale:[{sx:.3f}f,0.1f,{sz:.3f}f]}}}}")
+            letra = json.dumps({"text": texto, "color": "white", "bold": True})
+            saida.append(f"summon minecraft:text_display {px} {y}.135 {pz} {{{tag.replace('cap', 'letra')},text:'{letra}',background:0,"
+                         f"brightness:{{sky:15,block:15}},transformation:{{left_rotation:[{giro}],right_rotation:[0f,0f,0f,1f],"
+                         f"translation:[{fx * 0.17:.3f}f,0f,{fz * 0.17:.3f}f],scale:[1.3f,1.3f,1.3f]}}}}")
     return saida
 
 

@@ -18,6 +18,8 @@ confere "a cabeca leva o nick" tem "data get block 1 123 0" zohael
 confere "placa da fileira de baixo" tem "data get block 1 120 1" GustavoRizzonKlein
 confere "sem cabeca em cima dela (nick desconhecido)" bloco "1 121 0" minecraft:air
 confere "teclado RGB: 14 almofadas" [ "$(q 'execute as @e[type=minecraft:cushion,tag=mural] run data get entity @s Color' | grep -c 'entity data: ')" = 14 ]
+confere "teclado: 30 teclas" [ "$(q 'execute as @e[type=minecraft:block_display,tag=mural] run data get entity @s Pos' | grep -c 'entity data: ')" = 30 ]
+confere "teclado: 30 letras" [ "$(q 'execute as @e[type=minecraft:text_display,tag=mural] run data get entity @s Pos' | grep -c 'entity data: ')" = 30 ]
 confere "lampada da tecla acesa" bloco "0 119 2" "minecraft:redstone_lamp[lit=true]"
 wait "$ANA"   # o bot ja clicou, tentou quebrar e saiu
 # o mcbot imprime nick e link em qualquer ordem (campos do NBT); o cliente mostra o nick antes
