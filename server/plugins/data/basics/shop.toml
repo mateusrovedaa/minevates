@@ -86,6 +86,12 @@ buy = 2.0
 sell = 0.0
 
 [[items]]
+item = "minecraft:dirt"
+category = "blocks"
+buy = 1.0
+sell = 0.0
+
+[[items]]
 item = "minecraft:bread"
 category = "food"
 buy = 5.0
