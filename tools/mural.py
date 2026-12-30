@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Mural dos Contribuidores no spawn (#208): imprime os comandos do console que montam a estante.
+"""Mural dos Contribuidores no spawn (#208): imprime os comandos do console que montam a estante
+com a tela do PC em cima.
 
     mural.py X Y Z [DIRECAO]     X Y Z = canto de baixo, a esquerda de quem olha; DIRECAO = para onde
                                  a estante olha (south, north, east, west; padrao south)
@@ -38,13 +39,27 @@ def placa(nick, nome, link):
 def comandos(x, y, z, direcao="south"):
     (dx, dz), (fx, fz), giro = DIRECOES[direcao]
     pos = lambda coluna, altura, frente=0: f"{x + dx * coluna + fx * frente} {y + altura} {z + dz * coluna + fz * frente}"
-    saida = []
-    for altura in range(5):
-        for coluna in range(COLUNAS + 2):
-            if altura == 4 or coluna in (0, COLUNAS + 1):
-                saida.append(f"setblock {pos(coluna, altura)} minecraft:dark_oak_planks")
-            elif altura in (0, 2):
-                saida.append(f"setblock {pos(coluna, altura)} minecraft:bookshelf")
+    fim = COLUNAS + 1  # as pontas da estante sao as colunas 0 e fim
+    enche = lambda a, b, bloco: f"fill {pos(*a)} {pos(*b)} minecraft:{bloco}"
+    ao_lado = {(1, 0): "east", (-1, 0): "west", (0, 1): "south", (0, -1): "north"}
+    saida = [
+        # estante, com o fundo claro atras das cabecas
+        enche((0, 0), (0, 4), "spruce_planks"), enche((fim, 0), (fim, 4), "spruce_planks"),
+        enche((1, 4), (COLUNAS, 4), "spruce_planks"), enche((1, 0, -1), (COLUNAS, 3, -1), "birch_planks"),
+        enche((1, 0), (COLUNAS, 0), "bookshelf"), enche((1, 2), (COLUNAS, 2), "bookshelf"),
+        # tela do PC em cima, com o >_ aceso
+        enche((0, 5), (fim, 9), "black_concrete"), enche((1, 6), (COLUNAS, 8), "blue_concrete"),
+        *(f"setblock {pos(*p)} minecraft:verdant_froglight" for p in ((1, 8), (2, 7), (1, 6), (4, 6), (5, 6))),
+        # um poste com lanterna em cada ponta, e o teclado no chao
+        f"setblock {pos(-1, 0)} minecraft:spruce_fence[{ao_lado[dx, dz]}=true]",
+        f"setblock {pos(fim + 1, 0)} minecraft:spruce_fence[{ao_lado[-dx, -dz]}=true]",
+        f"setblock {pos(-1, 1)} minecraft:lantern", f"setblock {pos(fim + 1, 1)} minecraft:lantern",
+        enche((0, 0, 2), (fim, 0, 3), "white_carpet"), enche((1, 0, 2), (COLUNAS, 0, 2), "light_gray_carpet"),
+    ]
+    meio = pos((COLUNAS + 1) // 2, 4, 1)
+    aviso = json.dumps(["Estas pessoas", "contribuíram", "com o servidor.", "Obrigado!"], ensure_ascii=False)
+    saida += [f"setblock {meio} minecraft:air",
+              f"setblock {meio} minecraft:birch_wall_sign[facing={direcao}]{{is_waxed:1b,front_text:{{messages:{aviso}}}}}"]
     for i, (nick, nome, link) in enumerate(PESSOAS):
         coluna, altura = i % COLUNAS + 1, 2 - 2 * (i // COLUNAS)  # primeiro a fileira de cima
         # ar antes: no Pumpkin, uma placa posta sobre outra de madeira diferente perde o texto

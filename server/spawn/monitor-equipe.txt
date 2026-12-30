@@ -1,13 +1,6 @@
-# Comandos do console que devolvem o monitor da equipe (com o teclado) que ficava em -24..-16 / 22..26
-# e saiu em 30/12/2026 para dar lugar ao Mural dos Contribuidores (#208). Antes: forceload add -24 22 -16 26
-fill -23 71 25 -17 71 25 minecraft:air
-fill -23 72 25 -23 72 25 minecraft:air
-fill -17 72 25 -17 72 25 minecraft:air
-fill -21 73 24 -18 73 24 minecraft:air
-fill -23 73 25 -17 73 25 minecraft:air
-fill -23 74 25 -23 74 25 minecraft:air
-fill -21 74 25 -17 74 25 minecraft:air
-fill -23 75 25 -17 75 25 minecraft:air
+# Comandos do console que devolvem o monitor da equipe que ficava em -24..-16 / 22..26 e saiu em 30/12/2026
+# para dar lugar ao Mural dos Contribuidores (#208). Antes: forceload add -24 22 -16 26; depois: forceload remove.
+fill -24 71 22 -16 80 26 minecraft:air
 fill -21 70 24 -21 70 24 minecraft:dirt
 fill -21 70 25 -19 70 25 minecraft:dirt
 fill -19 70 26 -19 70 26 minecraft:dirt
@@ -47,4 +40,5 @@ fill -24 79 25 -24 79 25 minecraft:black_concrete
 fill -23 79 25 -17 79 25 minecraft:blue_concrete
 fill -16 79 25 -16 79 25 minecraft:black_concrete
 fill -24 80 25 -16 80 25 minecraft:black_concrete
+tp 93dc7d65-5cc1-48f8-a7f6-3191d8e1adbb -19.5 74.6 23.5
 holo text equipe &a&lEquipe do Minevates|&fAdmin: &cHUKERS &7(Mateus Roveda)

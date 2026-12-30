@@ -335,16 +335,30 @@ def console(comandos, esperar):
         async with websockets.connect(w["socket"], origin=PAINEL, user_agent_header=UA) as ws:
             await ws.send(json.dumps({"event": "auth", "args": [w["token"]]}))
             loop = asyncio.get_running_loop()
-            fim = loop.time() + esperar
+            fim = loop.time() + 30  # sem "auth success" ate la, desiste
+
+            # Envia enquanto o laco de baixo le: sem leitura a conexao cai em 40 s, e fechar logo
+            # depois do ultimo envio perdia comandos. `esperar` conta a partir do ultimo.
+            async def enviar_todos():
+                nonlocal fim
+                fim = float("inf")
+                try:
+                    for i, c in enumerate(comandos):
+                        await ws.send(json.dumps({"event": "send command", "args": [c]}))
+                        # a burst loses answers in the server console; e depois de uns 30 a 0,4 s o
+                        # painel descarta comandos calado (visto em 30/12/2026, montando o mural)
+                        await asyncio.sleep(0.4 if i < 12 else 2.2)
+                finally:
+                    fim = loop.time() + esperar
+
+            envio = None
             while (resta := fim - loop.time()) > 0:
                 try:
-                    m = json.loads(await asyncio.wait_for(ws.recv(), resta))
+                    m = json.loads(await asyncio.wait_for(ws.recv(), min(resta, 1)))
                 except asyncio.TimeoutError:
-                    break
-                if m["event"] == "auth success":
-                    for c in comandos:
-                        await ws.send(json.dumps({"event": "send command", "args": [c]}))
-                        await asyncio.sleep(0.4)  # a burst loses answers in the server console
+                    continue
+                if m["event"] == "auth success" and envio is None:
+                    envio = asyncio.create_task(enviar_todos())
                 elif m["event"] == "console output":
                     # tira cores e o eco do prompt; esconde o "Can't keep up" que inunda a saida
                     for linha in re.sub(r"\x1b\[[^a-zA-Z]*[a-zA-Z]", "", m["args"][0]).splitlines():
