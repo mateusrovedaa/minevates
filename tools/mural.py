@@ -6,7 +6,8 @@
 
 Entrou alguem: ponha a pessoa no fim de PESSOAS e na lista do site, e rode de novo no mesmo lugar.
 A placa so roda comando por ter allow_op_features, que so o console grava. Cada uma mostra o nick; o clique manda o link no chat (o jogo nao abre site direto de uma placa).
-O holograma e a parte: /holo, do basics.
+No servidor desde 30/12/2026: mural.py -17 71 25 north. O holograma e o "equipe" (/holo text, do basics).
+O monitor que ficava ali volta com server/spawn/monitor-equipe.txt.
 """
 import json
 import sys
@@ -19,9 +20,9 @@ PESSOAS = [
     ("zLucaoX", "LinkedIn", "https://www.linkedin.com/in/lucasgweber/"),
 ]
 COLUNAS = 5
-# vetor "para a direita de quem olha", vetor "para a frente" e rotacao da cabeca no chao (0 a 15)
-DIRECOES = {"south": ((1, 0), (0, 1), 0), "north": ((-1, 0), (0, -1), 8),
-            "east": ((0, -1), (1, 0), 12), "west": ((0, 1), (-1, 0), 4)}
+# vetor "para a direita de quem olha", vetor "para a frente" e rotacao da cabeca no chao (0 olha para o norte, 4 leste, 8 sul)
+DIRECOES = {"south": ((1, 0), (0, 1), 8), "north": ((-1, 0), (0, -1), 0),
+            "east": ((0, -1), (1, 0), 4), "west": ((0, 1), (-1, 0), 12)}
 
 
 def placa(nick, nome, link):

@@ -11,7 +11,7 @@ c "gamemode survival Ana"
 c "setblock 3 119 4 minecraft:stone"; c "tp Ana 3.5 120 4.5 180 0"; sleep 2
 python3 "$RAIZ/tools/mural.py" 0 120 0 | while IFS= read -r l; do echo "$l" >&3; sleep 0.1; done
 sleep 2
-confere "cabeca do zohael em cima da estante" bloco "1 123 0" minecraft:player_head
+confere "cabeca do zohael em cima da estante" bloco "1 123 0" "minecraft:player_head[rotation=8]"   # 8 = olha para o sul, como a placa
 confere "a cabeca leva o nick" tem "data get block 1 123 0" zohael
 confere "quatro placas" bloco "4 122 1" minecraft:dark_oak_wall_sign
 wait "$ANA"   # o bot ja clicou, tentou quebrar e saiu
