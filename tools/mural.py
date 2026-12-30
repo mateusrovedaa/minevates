@@ -48,7 +48,7 @@ def comandos(x, y, z, direcao="south"):
     for i, (nick, nome, link) in enumerate(PESSOAS):
         coluna, altura = i % COLUNAS + 1, 2 - 2 * (i // COLUNAS)  # primeiro a fileira de cima
         saida.append(f'setblock {pos(coluna, altura + 1)} minecraft:player_head[rotation={giro}]{{profile:{{name:"{nick}"}}}}')
-        saida.append(f"setblock {pos(coluna, altura, 1)} minecraft:dark_oak_wall_sign[facing={direcao}]{placa(nick, nome, link)}")
+        saida.append(f"setblock {pos(coluna, altura, 1)} minecraft:birch_wall_sign[facing={direcao}]{placa(nick, nome, link)}")
     return saida
 
 

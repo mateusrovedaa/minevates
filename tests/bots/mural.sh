@@ -13,7 +13,7 @@ python3 "$RAIZ/tools/mural.py" 0 120 0 | while IFS= read -r l; do echo "$l" >&3;
 sleep 2
 confere "cabeca do zohael em cima da estante" bloco "1 123 0" "minecraft:player_head[rotation=8]"   # 8 = olha para o sul, como a placa
 confere "a cabeca leva o nick" tem "data get block 1 123 0" zohael
-confere "quatro placas" bloco "4 122 1" minecraft:dark_oak_wall_sign
+confere "quatro placas" bloco "4 122 1" minecraft:birch_wall_sign
 wait "$ANA"   # o bot ja clicou, tentou quebrar e saiu
 # o mcbot imprime nick e link em qualquer ordem (campos do NBT); o cliente mostra o nick antes
 confere "o clique mandou o aviso no chat" grep -Eq "^CHAT (zohael: abrir o LinkedIn|abrir o LinkedInzohael: )" Ana.log
@@ -21,6 +21,6 @@ confere "o aviso leva o link clicavel" grep -q "^FOUND $RAFAEL in chat" Ana.log
 confere "link com acento codificado (%) chega inteiro" grep -qF "FOUND $CAMILO in chat" Ana.log
 confere "um aviso por clique" [ "$(grep -c 'abrir o LinkedIn' Ana.log)" = 2 ]
 bot Olho "wait 15; quit"; sleep 2; c "tp Olho 3.5 120 4.5"; sleep 2
-confere "jogador nao quebra a placa" bloco "1 122 1" minecraft:dark_oak_wall_sign
+confere "jogador nao quebra a placa" bloco "1 122 1" minecraft:birch_wall_sign
 confere "jogador nao quebra a cabeca" bloco "1 123 0" minecraft:player_head
 fim
