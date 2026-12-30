@@ -9,6 +9,8 @@ bot Ana "wait 25; use 1 122 1; wait 2; use 2 122 1; wait 2; dig 1 122 1 1; dig 1
 sleep 3
 c "gamemode survival Ana"
 c "setblock 3 119 4 minecraft:stone"; c "tp Ana 3.5 120 4.5 180 0"; sleep 2
+# ja havia uma placa de outra madeira: a nova tem de ficar com o texto
+c "setblock 1 122 0 minecraft:bookshelf"; c "setblock 1 122 1 minecraft:dark_oak_wall_sign[facing=south]"
 python3 "$RAIZ/tools/mural.py" 0 120 0 | while IFS= read -r l; do echo "$l" >&3; sleep 0.1; done
 sleep 2
 confere "cabeca do zohael em cima da estante" bloco "1 123 0" "minecraft:player_head[rotation=8]"   # 8 = olha para o sul, como a placa

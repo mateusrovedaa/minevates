@@ -47,6 +47,8 @@ def comandos(x, y, z, direcao="south"):
                 saida.append(f"setblock {pos(coluna, altura)} minecraft:bookshelf")
     for i, (nick, nome, link) in enumerate(PESSOAS):
         coluna, altura = i % COLUNAS + 1, 2 - 2 * (i // COLUNAS)  # primeiro a fileira de cima
+        # ar antes: no Pumpkin, uma placa posta sobre outra de madeira diferente perde o texto
+        saida += [f"setblock {pos(coluna, altura, 1)} minecraft:air", f"setblock {pos(coluna, altura + 1)} minecraft:air"]
         saida.append(f'setblock {pos(coluna, altura + 1)} minecraft:player_head[rotation={giro}]{{profile:{{name:"{nick}"}}}}')
         saida.append(f"setblock {pos(coluna, altura, 1)} minecraft:birch_wall_sign[facing={direcao}]{placa(nick, nome, link)}")
     return saida
