@@ -1,0 +1,69 @@
+From 7a18a21d8bb139db4357d2d2c407aa7f2843233c Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Tue, 29 Dec 2026 20:59:29 -0300
+Subject: [PATCH] minevates: a mob the wither kills leaves a wither rose, as
+ vanilla (#199)
+
+---
+ crates/pumpkin-core/src/entity/living.rs | 38 ++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+index d134f6690..a4c0a6422 100644
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -3049,6 +3049,10 @@ impl LivingEntity {
+             if should_drop_loot {
+                 self.drop_loot(&*dyn_self, &params);
+             }
++            // MINEVATES PATCH: vanilla `LivingEntity.die` ends the loot with `createWitherRose`.
++            if perished {
++                self.create_wither_rose(&world, kill_credit.as_deref());
++            }
+ 
+             // Award experience
+             if perished
+@@ -3094,6 +3098,40 @@ impl LivingEntity {
+         }
+     }
+ 
++    /// MINEVATES PATCH: vanilla `LivingEntity.createWitherRose`. Killed by a wither (the kill
++    /// credit, so a death from the wither effect it gave counts too), a wither rose grows where
++    /// the entity died; it drops as an item instead when that block is not air, the rose cannot
++    /// stay there, or mob griefing is off.
++    fn create_wither_rose(
++        &self,
++        world: &Arc<crate::world::World>,
++        kill_credit: Option<&dyn EntityBase>,
++    ) {
++        if !kill_credit.is_some_and(|killer| killer.get_entity().entity_type == &EntityType::WITHER)
++        {
++            return;
++        }
++        let pos = self.entity.block_pos.load();
++        if world.level_info.load().game_rules.mob_griefing
++            && world.get_block_state(&pos).is_air()
++            // `WitherRoseBlock.mayPlaceOn`, as `canSurvive` checks it
++            && world
++                .get_block(&pos.down())
++                .has_tag(&tag::Block::MINECRAFT_SUPPORTS_WITHER_ROSE)
++        {
++            world.set_block_state(
++                &pos,
++                Block::WITHER_ROSE.default_state.id,
++                crate::world::BlockFlags::NOTIFY_ALL,
++            );
++        } else {
++            world.spawn_item_at(
++                self.entity.pos.load(),
++                ItemStack::new(1, &pumpkin_data::item::Item::WITHER_ROSE),
++            );
++        }
++    }
++
+     fn drop_equipment(&self, looting_level: u32) {
+         let world = self.entity.world.load();
+         let block_pos = self.entity.block_pos.load();
+-- 
+2.55.0
+

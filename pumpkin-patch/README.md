@@ -332,6 +332,16 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0094 (issue #199, ainda não está no painel) quem morre com o Wither no crédito da morte deixa uma
+wither rose, como no jogo oficial (`LivingEntity.createWitherRose`, chamado no fim do `die`, depois
+do loot). O crédito é o mesmo das estatísticas (`getKillCredit`: quem deu o último dano nos últimos
+100 ticks), então a morte pelo efeito de wither que o Wither deu também conta. A rosa nasce no bloco
+onde a entidade morreu se ele é ar, se o bloco de baixo sustenta a rosa (a tag `supports_wither_rose`,
+a mesma do `WitherRoseBlock`) e se `mob_griefing` está ligado; senão cai como item no lugar da morte.
+No Pumpkin nada disso acontecia, e a farm de wither rose não dava rosa nenhuma. Teste com bots
+`tests/bots/wither-rose.sh`: rosa na grama, item na pedra e com `mob_griefing` desligado, rosa pela
+morte do efeito depois do Wither, nada sem o Wither; sem o 0094, os quatro casos com rosa falham.
+
 0092 (issue #166, ainda não está no painel) a flecha do jogador no mapa aponta para onde ele olha,
 como no jogo oficial. A direção do ícone vai de 0 a 15, em passos de 22,5 graus (0 = sul). O jogo
 oficial (`MapItemSavedData.calculateRotation`) afasta o yaw de zero em 8 graus antes de converter
