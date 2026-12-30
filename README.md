@@ -57,7 +57,7 @@ roda no painel da [End Hosting](https://endhosting.com.br), que apoia o projeto.
 
 ## O que tem no servidor
 
-| | |
+| Recurso | Como funciona |
 |---|---|
 | 🏡 **Terrenos** | `/claim max` mostra no chão o maior terreno que cabe e quanto custa. Dentro dele só o dono constrói, abre baú e mexe nos animais. |
 | ⚔️ **Clans e guerra** | Grupos de até 20 jogadores, com tag no chat, base em comum e uma [guerra de clans](docs/guerra-de-clas.md) na arena, com prêmio em pilas para quem vence. |
