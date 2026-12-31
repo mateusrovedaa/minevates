@@ -332,6 +332,46 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0095 (issue #200, ainda não está no painel, desligado por padrão) pistão e TNT quebram bedrock, a
+moldura do portal do End, o portal e o end gateway, como no jogo oficial. No jogo oficial o evento
+do pistão entra numa fila (`ServerLevel.blockEvent`) que roda depois dos ticks agendados e antes das
+entidades (`runBlockEvents`), até esvaziar, sem repetidos, e só chega ao bloco se ele ainda é do
+mesmo tipo (`doBlockEvent`); ao recolher, o pistão apaga o bloco na frente de onde ele aponta agora
+(`PistonBaseBlock.triggerEvent`). Com um pistão trocado por outro no meio, o bloco apagado pode ser a
+bedrock. O Pumpkin rodava todos os eventos de bloco no começo do tick seguinte, antes dos pacotes dos
+jogadores, e nenhuma montagem de quebrar bedrock funcionava. Com
+`vanilla_piston_block_events = true` em `[world]` do `pumpkin.toml` (lido só ao ligar), os eventos
+do pistão e do pistão grudento seguem a ordem do jogo oficial, e o `try_move` usa a condição inteira
+do `checkIfExtend`; os outros blocos não mudam. O evento de um chunk que não está carregado espera
+um tick em que ele esteja (`blockEventsToReschedule`), sem carregar o chunk, e limpar a área de um
+gametest limpa também os eventos de pistão (`clearBlockEvents`). Ao ligar, o servidor escreve no log
+`vanilla_piston_block_events is on`; se a linha não aparecer, a chave está escrita errado (o Pumpkin
+ignora chave desconhecida sem avisar). Com `false` (o padrão no código e no `server/pumpkin.toml`),
+nada muda. Antes de ligar: proteger com região de admin o portal da fortaleza, a ilha principal do
+End e o spawn. Testes de unidade em `world/mod.rs`:
+- a montagem manual da Wiki, chamando as funções do mundo na ordem do tick: com a chave, bedrock,
+  moldura e end gateway somem; sem a chave, a bedrock fica; um pistão grudento no lugar do pistão não
+  recebe o evento;
+- as três condições do `try_move`, com e sem a chave;
+- o pistão em movimento guarda o tick em que andou;
+- os outros blocos continuam na fila do Pumpkin;
+- evento repetido entra uma vez só;
+- o gametest limpa a fila;
+- chunk descarregado guarda o evento.
+
+Testes em `world/piston_block_events.rs`: a fila não guarda repetidos e entrega em ordem, um evento
+que chega no meio roda no mesmo tick, o limite deixa o resto em ordem e o aviso sai no máximo uma vez
+por minuto. Sem o patch (a chave ignorada, o `try_move` antigo, sem guardar o tick, chunk descartado),
+o teste correspondente falha. Teste com bots `tests/bots/pistao-comum.sh`: com a chave ligada e
+desligada, o pistão empurra e recolhe e o grudento puxa a pedra, como sem o patch, e o log mostra a
+linha da chave só quando ela está ligada. `/perfil` com 20 pistões num relógio de
+observadores: tick de 7,9 ms sem o patch, 7,8 ms com a chave desligada e 7,5 ms com ela ligada (a
+diferença entre as rodadas é ruído); a fase nova "eventos de pistão" leva 0,03 ms por tick (máx 0,3). No máximo 65.536 eventos de
+pistão por tick; o resto fica para o tick seguinte, com um aviso no log (no máximo um por minuto em
+cada mundo, com quantos esperam e onde está o primeiro). O binário de 30/12/2026 com
+os patches 0001 a 0095 (sem o 0093, reservado para a PR #192) tem sha256
+`58ad9b00205bd3b8d77974136fd5e8f4b19f0fcd8ecb587eac02282ecbc16b98`.
+
 0094 (issue #199, ainda não está no painel) quem morre com o Wither no crédito da morte deixa uma
 wither rose, como no jogo oficial (`LivingEntity.createWitherRose`, chamado no fim do `die`, depois
 do loot). O crédito é o mesmo das estatísticas (`getKillCredit`: quem deu o último dano nos últimos
