@@ -370,8 +370,9 @@ desligada, o pistão empurra e recolhe e o grudento puxa a pedra, como sem o pat
 linha da chave só quando ela está ligada. Teste com bots `tests/bots/bedrock-pistao.sh`: a montagem
 manual da Wiki com o bot no lugar do autoclicker (ele tenta pôr um pistão virado para baixo a cada
 20 ms enquanto a TNT explode). A explosão quebra os blocos em ordem sorteada, e só há evento quando a
-alavanca some antes do pistão, então cada rodada tenta de novo: com a chave, a bedrock some em até 15
-tentativas; sem ela, fica nas 8. No binário sem o patch, fica em todas. `/perfil` com 20 pistões num relógio de
+alavanca some antes do pistão, então cada rodada tenta de novo: com a chave, a bedrock, a moldura do
+portal do End e o end gateway somem, cada um em até 15 tentativas; sem ela, a bedrock fica nas 8. No
+binário sem o patch, os três ficam em todas. `/perfil` com 20 pistões num relógio de
 observadores: tick de 7,9 ms sem o patch, 7,8 ms com a chave desligada e 7,5 ms com ela ligada (a
 diferença entre as rodadas é ruído); a fase nova "eventos de pistão" leva 0,03 ms por tick (máx 0,3). No máximo 65.536 eventos de
 pistão por tick; o resto fica para o tick seguinte, com um aviso no log (no máximo um por minuto em

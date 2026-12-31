@@ -166,6 +166,7 @@ for o guardado. `try_move` ganha a condição completa do tipo 2. Chave desligad
 > **Depois da revisão da PR (31/12):** a regra 3 de `docs/principios.md` pede o teste com bots, e
 > ele foi feito: `tests/bots/bedrock-pistao.sh` monta a manual com o bot clicando a cada 20 ms no
 > lugar do autoclicker e repete a montagem, porque a explosão quebra os blocos em ordem sorteada.
+> Ele cobre o Step 2: bedrock, moldura e end gateway com a chave ligada, e a bedrock com ela desligada.
 
 **Files:**
 - Create: `tests/bots/bedrock-pistao.sh`
