@@ -27,7 +27,10 @@ servidor() {
       -e 's/^encryption = true/encryption = false/' -e 's/^allow_flight = false/allow_flight = true/' \
       -e 's/^spawn_protection = 16/spawn_protection = 0/' "$RAIZ/server/pumpkin.toml" |
     awk '/^\[networking.bedrock\]/{b=1} /^\[/&&!/bedrock\]/{b=0} b&&/^enabled = true/{$0="enabled = false"} 1' > pumpkin.toml
-  [ -n "${AJUSTE:-}" ] && sed -i '' -e "$AJUSTE" pumpkin.toml
+  if [ -n "${AJUSTE:-}" ]; then   # .bak: funciona no sed do Mac e no do Linux
+    sed -i.bak -e "$AJUSTE" pumpkin.toml || { echo "AJUSTE falhou: $AJUSTE"; exit 2; }
+    rm -f pumpkin.toml.bak
+  fi
   [ -n "${CONFIG:-}" ] && CONFIG="$CONFIG" awk '{print} /^\[world\]$/{print ENVIRON["CONFIG"]}' pumpkin.toml > p.tmp && mv p.tmp pumpkin.toml
   for p in "$@"; do
     local f; f=$(ls "$WASM_DIR"/"$p"-*.wasm "$WASM_DIR"/"$p".wasm "$RAIZ/tests/bots/wasm/$p.wasm" 2>/dev/null | head -1)
