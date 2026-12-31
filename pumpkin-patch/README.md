@@ -350,14 +350,17 @@ ignora chave desconhecida sem avisar). Com `false` (o padrão no código e no `s
 nada muda. Antes de ligar: proteger com região de admin o portal da fortaleza, a ilha principal do
 End e o spawn. Testes de unidade em `world/mod.rs`:
 - a montagem manual da Wiki, chamando as funções do mundo na ordem do tick: com a chave, bedrock,
-  moldura e end gateway somem; sem a chave, a bedrock fica; um pistão grudento no lugar do pistão não
-  recebe o evento;
+  moldura, end gateway e os portais do End e do Nether somem; sem a chave, a bedrock fica; um
+  pistão grudento no lugar do pistão não recebe o evento;
 - as três condições do `try_move`, com e sem a chave;
 - o pistão em movimento guarda o tick em que andou;
 - os outros blocos continuam na fila do Pumpkin;
 - evento repetido entra uma vez só;
 - o gametest limpa a fila;
 - chunk descarregado guarda o evento.
+
+No lab, com o cliente 26.3, a montagem manual da Wiki (alavanca + TNT) em volta de um end gateway
+o quebra com a chave ligada e o deixa com ela desligada.
 
 Testes em `world/piston_block_events.rs`: a fila não guarda repetidos e entrega em ordem, um evento
 que chega no meio roda no mesmo tick, o limite deixa o resto em ordem e o aviso sai no máximo uma vez
