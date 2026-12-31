@@ -162,6 +162,10 @@ for o guardado. `try_move` ganha a condição completa do tipo 2. Chave desligad
 > Por isso a prova da bedrock virou teste de unidade em `world/mod.rs`: a montagem manual da Wiki
 > passo a passo, na ordem do `World::tick`. Fica só o `pistao-comum.sh` com bots. Ele troca a
 > chave com `AJUSTE`, porque a chave já está no `server/pumpkin.toml` e o `CONFIG` a repetiria.
+>
+> **Depois da revisão da PR (31/12):** a regra 3 de `docs/principios.md` pede o teste com bots, e
+> ele foi feito: `tests/bots/bedrock-pistao.sh` monta a manual com o bot clicando a cada 20 ms no
+> lugar do autoclicker e repete a montagem, porque a explosão quebra os blocos em ordem sorteada.
 
 **Files:**
 - Create: `tests/bots/bedrock-pistao.sh`
