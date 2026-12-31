@@ -345,8 +345,8 @@ do pistão e do pistão grudento seguem a ordem do jogo oficial, e o `try_move` 
 do `checkIfExtend`; os outros blocos não mudam. O evento de um chunk que não está carregado espera
 um tick em que ele esteja (`blockEventsToReschedule`), sem carregar o chunk, e limpar a área de um
 gametest limpa também os eventos de pistão (`clearBlockEvents`). Ao ligar, o servidor escreve no log
-`vanilla_piston_block_events is on`; se a linha não aparecer, a chave está escrita errado (o Pumpkin
-ignora chave desconhecida sem avisar). Com `false` (o padrão no código e no `server/pumpkin.toml`),
+`vanilla_piston_block_events is on`; se a linha não aparecer, confira se o binário tem este patch e
+se a chave está escrita certo e dentro de `[world]` (o Pumpkin ignora chave desconhecida sem avisar). Com `false` (o padrão no código e no `server/pumpkin.toml`),
 nada muda. Antes de ligar: proteger com região de admin o portal da fortaleza, a ilha principal do
 End e o spawn. Testes de unidade em `world/mod.rs`:
 - a montagem manual da Wiki, chamando as funções do mundo na ordem do tick: com a chave, bedrock,

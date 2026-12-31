@@ -32,7 +32,8 @@ for o guardado. `try_move` ganha a condição completa do tipo 2. Chave desligad
 ## Review Focus
 
 - Evento de pistão para um chunk descarregado entre a fila e o esvaziamento: não pode carregar o
-  chunk nem dar `panic`; o evento é descartado (Java: `doBlockEvent` só roda em chunk carregado).
+  chunk nem dar `panic`; o evento espera um tick em que o chunk esteja carregado (Java:
+  `blockEventsToReschedule`).
 - Bloco à frente com entidade de bloco (end gateway): removido por inteiro, sem entidade órfã
   nem queda do servidor.
 - Plugin cancela `BlockPistonRetractEvent` (terreno/regiões, #89): a bedrock fica.
@@ -113,8 +114,9 @@ for o guardado. `try_move` ganha a condição completa do tipo 2. Chave desligad
   `Block::PISTON` ou `Block::STICKY_PISTON`, `push` na fila nova com o `block_id` atual e
   retornar; senão, caminho atual sem mudança.
 - [ ] **Step 2:** `flush_piston_block_events`: enquanto a fila não esvaziar (tirando um por vez,
-  soltando o `Mutex` antes de entregar, porque o evento pode criar outros), descartar se o chunk
-  de `pos` não estiver carregado ou se `get_block(pos).id != block_id`; senão chamar
+  soltando o `Mutex` antes de entregar, porque o evento pode criar outros), guardar para outro
+  tick se o chunk de `pos` não estiver carregado, descartar se `get_block(pos).id != block_id`;
+  senão chamar
   `block_registry.on_synced_block_event` e, se `true`, mandar `CBlockEvent`/`CBedrockBlockEvent`
   como `flush_synced_block_events` faz (extrair essa parte para uma função usada pelos dois, sem
   mudar o caminho antigo). Ao passar de `MAX_PISTON_EVENTS_PER_TICK`, `log::warn!` uma vez e
@@ -171,9 +173,9 @@ for o guardado. `try_move` ganha a condição completa do tipo 2. Chave desligad
   que ela quebra bedrock. Passar as coordenadas/blocos ou o schematic.
 - [ ] **Step 2:** `bedrock-pistao.sh`: montar com `/setblock`/`/fill` sobre bedrock em
   `0 120 0`, disparar com um `setblock` de bloco de redstone, esperar e conferir:
-  - `CONFIG="vanilla_piston_block_events = true" servidor` → `confere "bedrock some" nao bloco "0 120 0" minecraft:bedrock`
+  - `AJUSTE="s/^vanilla_piston_block_events = .*/vanilla_piston_block_events = true/" servidor` → `confere "bedrock some" nao bloco "0 120 0" minecraft:bedrock`
   - o mesmo com moldura do portal do End (`minecraft:end_portal_frame`) e `minecraft:end_gateway`
-  - `CONFIG="vanilla_piston_block_events = false" servidor` → `confere "desligado: bedrock fica" bloco "0 120 0" minecraft:bedrock`
+  - `AJUSTE="s/^vanilla_piston_block_events = .*/vanilla_piston_block_events = false/" servidor` → `confere "desligado: bedrock fica" bloco "0 120 0" minecraft:bedrock`
 - [ ] **Step 3:** `pistao-comum.sh`, com a chave ligada e desligada: pistão estende e empurra pedra
   (`bloco` na nova posição), recolhe; pistão grudento puxa; pulso de 1 tick no grudento solta o
   bloco (Java: o bloco fica na frente). Resultados iguais nas duas.

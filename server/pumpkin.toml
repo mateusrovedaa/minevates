@@ -59,7 +59,8 @@ monster_despawn_vertical = 64
 # de pistão + TNT quebram bedrock, moldura e bloco do portal do End e end gateway. Antes de ligar,
 # proteger com região de administração o portal da fortaleza, a ilha principal do End e o spawn.
 # false = ordem atual do Pumpkin. Lida só ao ligar (mudar exige reiniciar). Ligada, o log do início
-# mostra "vanilla_piston_block_events is on"; sem essa linha, a chave está escrita errado.
+# mostra "vanilla_piston_block_events is on"; sem essa linha, confira se o binário tem o patch 0095
+# e se a chave está escrita certo e dentro de [world].
 vanilla_piston_block_events = false
 
 [world.chunk]

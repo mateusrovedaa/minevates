@@ -50,6 +50,8 @@ não funciona aqui.
     bloco e ignora evento idêntico já na fila.
   - Essa fila roda logo depois de `tick_chunks` (ticks agendados) e antes dos jogadores/entidades,
     repetindo até esvaziar; cada evento só é entregue se o bloco na posição for o guardado.
+    Duas exceções deixam eventos na fila para o tick seguinte: o limite de 65 536 entregas por
+    tick e o evento de um chunk descarregado, que espera o chunk voltar.
   - `try_move` completa a condição do tipo 2 como no Java (o que for possível com o que o
     `PistonBlockEntity` guarda; se faltar o "último tick", adicionar o campo).
 - **Com a chave desligada:** caminho atual, sem nenhuma checagem nova.
