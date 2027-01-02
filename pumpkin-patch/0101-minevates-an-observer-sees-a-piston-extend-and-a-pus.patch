@@ -1,0 +1,90 @@
+From 95cd66c1b19bf6ad1e2f2477aa4fbec9a50f9a6e Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sat, 2 Jan 2027 10:37:53 -0300
+Subject: [PATCH] minevates: an observer sees a piston extend and a pushed
+ block land, as vanilla (#224)
+
+World::set_block skipped the neighbour shape updates for every MOVED write,
+but vanilla Level.setBlock skips them only for UPDATE_KNOWN_SHAPE (16). The
+piston's MOVED writes (the piston turning extended, the moving pistons, the
+pushed block landing) never sent them, so an observer looking at a piston,
+at its head or at the spot where a pushed block lands never fired: flying
+machines, piston-observer clocks and farms that watch a piston did nothing.
+The writes vanilla does with flag 16 (old spots to air, a moving piston
+landing as air, structure placement) now pass UPDATE_KNOWN_SHAPE.
+---
+ crates/pumpkin-core/src/block/blocks/piston/piston.rs | 6 +++++-
+ crates/pumpkin-core/src/block/entities/piston.rs      | 3 ++-
+ crates/pumpkin-core/src/world/mod.rs                  | 5 ++++-
+ crates/pumpkin-gametest/src/structure/placement.rs    | 3 +++
+ 4 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/piston/piston.rs b/crates/pumpkin-core/src/block/blocks/piston/piston.rs
+index c19a7982..d85b2716 100644
+--- a/crates/pumpkin-core/src/block/blocks/piston/piston.rs
++++ b/crates/pumpkin-core/src/block/blocks/piston/piston.rs
+@@ -470,10 +470,14 @@ fn move_piston(
+ 
+     let air_state = Block::AIR.default_state.id;
+     for &pos in moved_blocks_map.keys() {
++        // MINEVATES PATCH: vanilla flag 82 (`UPDATE_KNOWN_SHAPE`); the shape updates follow below
+         world.set_block_state(
+             &pos,
+             air_state,
+-            BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE | BlockFlags::MOVED,
++            BlockFlags::NOTIFY_LISTENERS
++                | BlockFlags::FORCE_STATE
++                | BlockFlags::MOVED
++                | BlockFlags::UPDATE_KNOWN_SHAPE,
+         );
+     }
+ 
+diff --git a/crates/pumpkin-core/src/block/entities/piston.rs b/crates/pumpkin-core/src/block/entities/piston.rs
+index a6a1b6e5..5fbd3322 100644
+--- a/crates/pumpkin-core/src/block/entities/piston.rs
++++ b/crates/pumpkin-core/src/block/entities/piston.rs
+@@ -241,7 +241,8 @@ impl BlockEntity for PistonBlockEntity {
+                     world.set_block_state(
+                         &pos,
+                         self.pushed_block_state.id,
+-                        BlockFlags::FORCE_STATE | BlockFlags::MOVED,
++                        // MINEVATES PATCH: vanilla flag 84 (`UPDATE_KNOWN_SHAPE`)
++                        BlockFlags::FORCE_STATE | BlockFlags::MOVED | BlockFlags::UPDATE_KNOWN_SHAPE,
+                     );
+                 } else {
+                     let updated_state =
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 4f526ab1..03eb7ef2 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -7018,7 +7018,10 @@ impl World {
+                 }
+             }
+ 
+-            if !flags.intersects(BlockFlags::MOVED | BlockFlags::UPDATE_KNOWN_SHAPE) {
++            // MINEVATES PATCH: vanilla `Level.setBlock` skips the neighbour shape updates only for
++            // `UPDATE_KNOWN_SHAPE`; a piston's `MOVED` writes still send them, which is how an
++            // observer sees a piston extend or a pushed block land.
++            if !flags.contains(BlockFlags::UPDATE_KNOWN_SHAPE) {
+                 let mut neighbour_update_flags = flags;
+                 neighbour_update_flags.remove(BlockFlags::NOTIFY_NEIGHBORS);
+                 neighbour_update_flags.remove(BlockFlags::SKIP_DROPS);
+diff --git a/crates/pumpkin-gametest/src/structure/placement.rs b/crates/pumpkin-gametest/src/structure/placement.rs
+index 8badc587..d8df554f 100644
+--- a/crates/pumpkin-gametest/src/structure/placement.rs
++++ b/crates/pumpkin-gametest/src/structure/placement.rs
+@@ -310,8 +310,11 @@ pub async fn place_existing_structure(
+ 
+     // StructureTemplate.placeInWorld rotates both relative positions and block
+     // states before loading block-entity NBT at the transformed absolute position.
++    // MINEVATES PATCH: `UPDATE_KNOWN_SHAPE` keeps the placement without shape updates, which
++    // `MOVED` no longer skips
+     let place_flags = BlockFlags::NOTIFY_LISTENERS
+         | BlockFlags::MOVED
++        | BlockFlags::UPDATE_KNOWN_SHAPE
+         | BlockFlags::SKIP_REDSTONE_WIRE_STATE_REPLACEMENT
+         | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK;
+ 
+-- 
+2.55.0
+

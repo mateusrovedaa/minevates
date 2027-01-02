@@ -332,6 +332,17 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0101 (issue #224, ainda não está no painel) o observador vê o pistão esticar, a cabeça sair e o
+bloco empurrado chegar, como no jogo oficial. O `World::set_block` pulava a atualização de forma dos
+vizinhos em toda escrita com `MOVED`, e o observador só reage a ela; no jogo oficial
+(`Level.setBlock`) só a flag `UPDATE_KNOWN_SHAPE` (16) pula, e o pistão a usa só onde quer. Agora só
+`UPDATE_KNOWN_SHAPE` pula, e as escritas que o jogo oficial faz com 16 passam a usá-la: os lugares
+antigos que viram ar ao empurrar (82), o bloco em movimento que termina em ar (84) e a estrutura do
+gametest. Com isso voltam a funcionar relógio de pistão com observador e farm que observa o pistão;
+máquina voadora ainda depende do pulso de 2 ticks do pistão grudento (#225). Teste com bots `tests/bots/observador-pistao.sh`: três observadores olham para o
+pistão, para onde a cabeça vai e para onde a pedra empurrada para, cada um com um pistão atrás; sem o
+0101 nenhum dispara. O tick agendado da redstone ainda roda 1 game tick atrasado (#225).
+
 0100 (issue #222, ainda não está no painel) o pistão e o bloco empurrado não somem mais quando o
 chunk é salvo no meio do movimento. Enquanto o pistão anda (uns 2 ticks), o lugar fica com um bloco
 em movimento (`moving_piston`) que guarda o bloco que carrega: o próprio pistão ao recolher, a pedra
