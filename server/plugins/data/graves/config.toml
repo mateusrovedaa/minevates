@@ -3,6 +3,10 @@ expire-minutes = 120
 public-minutes = 30
 take-armor = true
 
+# Minevates: uma seta acima dos itens e um feixe de luz levam o dono ate o ultimo tumulo dele. So ele ve, e nenhum
+# bloco do mundo muda. Cada um tira a sua com /tumulo esconder. false desliga para todos (/graves reload).
+guia = true
+
 # Minevates: areas sem tumulo (arena da guerra de clans). Quem morre ali deixa tudo cair, como no jogo normal.
 # Depois de mudar: /graves reload
 [[sem-tumulo]]

@@ -27,6 +27,8 @@ pub struct Config {
     /// MINEVATES PATCH: areas with no graves (the clan war arena): who dies there drops
     /// everything as in plain Minecraft.
     pub sem_tumulo: Vec<Area>,
+    /// MINEVATES PATCH: an arrow over the hotbar and a beam of light lead the owner to their last grave.
+    pub guia: bool,
 }
 
 /// MINEVATES PATCH: a box of columns, corners included, in one world.
@@ -50,7 +52,8 @@ impl Area {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { language: "th".into(), expire_minutes: 120, public_minutes: 30, take_armor: true, sem_tumulo: Vec::new() }
+        // MINEVATES PATCH: `sem_tumulo` and `guia`
+        Config { language: "th".into(), expire_minutes: 120, public_minutes: 30, take_armor: true, sem_tumulo: Vec::new(), guia: false }
     }
 }
 
@@ -85,6 +88,9 @@ pub struct Grave {
     /// Epoch seconds.
     pub made: u64,
     pub items: Vec<Kept>,
+    /// MINEVATES PATCH: the owner was here already, or asked not to be led here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sem_guia: bool,
 }
 
 impl Grave {
@@ -172,6 +178,182 @@ pub fn depois_da_janela(slots: &[u8], janela: &[Option<(String, u8)>]) -> Vec<Ke
         .collect()
 }
 
+/// MINEVATES PATCH: the grave a player is led to: their newest one they were not at yet.
+pub fn a_guiar<'a>(graves: &'a [Grave], player: &str) -> Option<&'a Grave> {
+    graves.iter().filter(|g| g.owner == player && !g.sem_guia).max_by_key(|g| g.id)
+}
+
+/// MINEVATES PATCH: closer than this to the grave's column there is no way to point, only up or down.
+const EM_CIMA: f64 = 3.0;
+
+/// MINEVATES PATCH: which way to turn: 0 = ahead, then clockwise in eighths. Yaw as in the game (0 = +z, 90 = -x).
+/// `antes` is the way shown now: it stays a little past its edge, or the arrow would flicker between two.
+pub fn direcao(yaw: f32, dx: f64, dz: f64, antes: Option<usize>) -> usize {
+    let oitavos = ((-dx).atan2(dz).to_degrees() - f64::from(yaw)).rem_euclid(360.0) / 45.0;
+    if let Some(d) = antes.filter(|d| *d < 8) {
+        let desvio = (oitavos - d as f64).abs();
+        if desvio.min(8.0 - desvio) < 0.7 {
+            return d;
+        }
+    }
+    oitavos.round() as usize % 8
+}
+
+/// MINEVATES PATCH: the line over the hotbar for a player at `pos` looking at `yaw`, in the grave's world. The first
+/// value tells when the way changed, not only the distance; `antes` is the one shown now.
+pub fn seta(g: &Grave, pos: (f64, f64, f64), yaw: f32, min_y: i32, antes: Option<usize>) -> (usize, String) {
+    let (dx, dy, dz) = (g.x - pos.0, g.y - pos.1, g.z - pos.2);
+    let longe = dx.hypot(dz);
+    // A death in the void leaves the grave at the bottom of the world: said from afar, and never "go down"
+    // Only in the End: elsewhere that height is the bedrock floor
+    let vazio = g.world == "minecraft:the_end" && g.y <= f64::from(min_y) + 1.0;
+    if longe >= EM_CIMA {
+        let d = direcao(yaw, dx, dz, antes);
+        // The light comes out on top of the hill or cave: the height tells who is below not to climb
+        let altura = match dy {
+            _ if vazio => " &c(no fundo do mundo, cuidado)".to_owned(),
+            d if d <= -2.0 => format!(" &7· &b{:.0} abaixo", -d),
+            d if d >= 2.0 => format!(" &7· &b{d:.0} acima"),
+            _ => " &7· &bna sua altura".to_owned(),
+        };
+        let atras = if d == 4 { " &7(atras de voce)" } else { "" };
+        return (d, format!("&e&l{} &fSeu tumulo &7· &e{longe:.0} blocos{altura}{atras}", ["↑", "↗", "→", "↘", "↓", "↙", "←", "↖"][d]));
+    }
+    if vazio && dy <= -2.0 {
+        return (8, "&fSeu tumulo &7· &cno fundo do mundo, cuidado".to_owned());
+    }
+    match dy {
+        d if d <= -2.0 => (9, format!("&fSeu tumulo &7· &e{:.0} blocos abaixo", -d)),
+        d if d >= 2.0 => (10, format!("&fSeu tumulo &7· &e{d:.0} blocos acima")),
+        _ => (11, "&fSeu tumulo &7· &aaqui".to_owned()),
+    }
+}
+
+/// MINEVATES PATCH: where a grave in another world is.
+pub fn outro_mundo(world: &str) -> String {
+    let onde = match world.trim_start_matches("minecraft:") {
+        "overworld" => "no mundo normal",
+        "the_nether" => "no Nether",
+        "the_end" => "no End",
+        outro => return format!("&fSeu tumulo esta em &e{outro}"),
+    };
+    format!("&fSeu tumulo esta &e{onde}")
+}
+
+/// MINEVATES PATCH: what the beam needs to know about a block.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Bloco {
+    /// Light goes through: air, water, glass, leaves, plants.
+    Passa,
+    /// A block that a fake one can stand in for.
+    Cheio,
+    /// Stops the light but is used by the player: a furnace, a barrel.
+    Outro,
+}
+
+/// MINEVATES PATCH: how far from the grave's column the beam may stand, and how deep it looks for ground.
+const FEIXE_LADO: i32 = 4;
+const FEIXE_FUNDO: i32 = 96;
+
+/// MINEVATES PATCH: the block the beam may stand in for in a column: the highest one that stops light, whole, over 3x3
+/// whole blocks for the base. The second value tells if whole blocks surround it, so only the beacon itself is seen.
+pub fn lugar_do_feixe(x: i32, z: i32, topo: i32, min_y: i32, bloco: &mut dyn FnMut(i32, i32, i32) -> Bloco) -> Option<(i32, bool)> {
+    let fundo = topo.saturating_sub(FEIXE_FUNDO).max(min_y + 1);
+    let (y, chao) = (fundo..=topo).rev().map(|y| (y, bloco(x, y, z))).find(|(_, b)| *b != Bloco::Passa)?;
+    let mut cheio = |y: i32| (-1..=1).all(|a| (-1..=1).all(|b| bloco(x + a, y, z + b) == Bloco::Cheio));
+    (chao == Bloco::Cheio && cheio(y - 1)).then(|| (y, cheio(y)))
+}
+
+/// MINEVATES PATCH: columns to try for the beam, the closest to the grave first.
+pub fn colunas(x: i32, z: i32) -> Vec<(i32, i32)> {
+    let mut v: Vec<(i32, i32)> = (-FEIXE_LADO..=FEIXE_LADO).flat_map(|a| (-FEIXE_LADO..=FEIXE_LADO).map(move |b| (a, b))).collect();
+    v.sort_by_key(|(a, b)| a * a + b * b);
+    v.into_iter().map(|(a, b)| (x + a, z + b)).collect()
+}
+
+#[cfg(test)]
+mod minevates_guia_tests {
+    use super::*;
+
+    fn tumulo(id: u64, owner: &str, x: f64, y: f64, z: f64) -> Grave {
+        Grave { id, owner: owner.into(), owner_name: owner.into(), world: "minecraft:overworld".into(), x, y, z, made: 0, items: vec![], sem_guia: false }
+    }
+
+    #[test]
+    fn a_seta_gira_com_quem_olha() {
+        // Grave to the north (-z): yaw 180 looks at it
+        for (yaw, d) in [(180.0, 0), (-180.0, 0), (135.0, 1), (90.0, 2), (0.0, 4), (360.0, 4), (-90.0, 6), (-135.0, 7), (900.0, 0)] {
+            assert_eq!(direcao(yaw, 0.0, -10.0, None), d, "yaw {yaw}");
+        }
+        // To the west (-x) and to the east
+        assert_eq!(direcao(90.0, -10.0, 0.0, None), 0);
+        assert_eq!(direcao(-90.0, 10.0, 0.0, None), 0);
+        // Just short of a full turn is still ahead
+        assert_eq!(direcao(181.0, 0.0, -10.0, None), 0);
+        // On the edge between two ways (22.5 degrees) the arrow shown stays, also across the full turn
+        assert_eq!([Some(0), Some(1)].map(|a| direcao(180.0 - 23.0, 0.0, -10.0, a)), [0, 1]);
+        assert_eq!([Some(0), Some(7)].map(|a| direcao(180.0 + 23.0, 0.0, -10.0, a)), [0, 7]);
+        assert_eq!(direcao(180.0 - 33.0, 0.0, -10.0, Some(0)), 1);
+        assert_eq!(direcao(180.0, 0.0, -10.0, Some(12)), 0, "came from another world");
+    }
+
+    #[test]
+    fn o_que_a_barra_diz() {
+        let g = tumulo(1, "ana", 0.0, 60.0, 0.0);
+        assert_eq!(seta(&g, (0.0, 60.0, 143.0), 180.0, -64, None).1, "&e&l↑ &fSeu tumulo &7· &e143 blocos &7· &bna sua altura");
+        // From afar too: on top of the hill the grave is under, and below it
+        assert!(seta(&g, (0.0, 93.0, 40.0), 180.0, -64, None).1.ends_with("40 blocos &7· &b33 abaixo"));
+        assert!(seta(&g, (0.0, 10.0, 40.0), 180.0, -64, None).1.ends_with("40 blocos &7· &b50 acima"));
+        assert!(seta(&g, (0.0, 60.0, 143.0), 0.0, -64, None).1.ends_with("(atras de voce)"));
+        assert!(seta(&g, (0.5, 72.0, 0.5), 0.0, -64, None).1.contains("12 blocos abaixo"));
+        assert!(seta(&g, (0.5, 50.0, 0.5), 0.0, -64, None).1.contains("10 blocos acima"));
+        assert!(seta(&g, (0.5, 60.0, 0.5), 0.0, -64, None).1.contains("aqui"));
+        // Died in the void: no "abaixo"
+        let mut g = tumulo(1, "ana", 0.0, grave_y(-90.0, 0), 0.0);
+        g.world = "minecraft:the_end".into();
+        let t = seta(&g, (0.5, 60.0, 0.5), 0.0, 0, None).1;
+        assert!(t.contains("cuidado") && !t.contains("abaixo"), "{t}");
+        assert!(seta(&g, (50.0, 60.0, 0.0), 90.0, 0, None).1.contains("50 blocos &c(no fundo do mundo, cuidado)"));
+        assert!(seta(&g, (50.0, 60.0, 0.0), -90.0, 0, None).1.ends_with("(atras de voce)"), "a bare down arrow reads as go down");
+        // On the bedrock floor of the overworld there is ground: how far down is told
+        let g = tumulo(1, "ana", 0.0, grave_y(-63.0, -64), 0.0);
+        assert!(seta(&g, (0.5, 57.0, 0.5), 0.0, -64, None).1.contains("120 blocos abaixo"));
+        assert!(outro_mundo("minecraft:the_nether").contains("no Nether"));
+    }
+
+    #[test]
+    fn guia_para_o_ultimo_que_falta() {
+        let mut v = vec![tumulo(1, "ana", 0.0, 0.0, 0.0), tumulo(2, "bob", 0.0, 0.0, 0.0), tumulo(3, "ana", 0.0, 0.0, 0.0)];
+        assert_eq!(a_guiar(&v, "ana").map(|g| g.id), Some(3));
+        v[2].sem_guia = true;
+        assert_eq!(a_guiar(&v, "ana").map(|g| g.id), Some(1));
+        v[0].sem_guia = true;
+        assert!(a_guiar(&v, "ana").is_none());
+        // A file from before the guide still loads, and one without the mark is written as before
+        let velho = r#"{"id":1,"owner":"a","owner_name":"A","world":"w","x":0.0,"y":0.0,"z":0.0,"made":1,"items":[]}"#;
+        let g: Grave = serde_json::from_str(velho).unwrap();
+        assert_eq!(serde_json::to_string(&g).unwrap(), velho);
+    }
+
+    #[test]
+    fn o_feixe_so_em_chao_inteiro() {
+        // Flat ground at 63 under a tree's leaves
+        let mut chao = |_: i32, y: i32, _: i32| if y <= 63 { Bloco::Cheio } else { Bloco::Passa };
+        assert_eq!(lugar_do_feixe(0, 0, 70, -64, &mut chao), Some((63, true)));
+        // One block higher than its surroundings: it fits, but the base shows
+        let mut morro = |x: i32, y: i32, z: i32| if y <= 63 || (y == 64 && x == 0 && z == 0) { Bloco::Cheio } else { Bloco::Passa };
+        assert_eq!(lugar_do_feixe(0, 0, 70, -64, &mut morro), Some((64, false)));
+        // A furnace on top, a one-block floor over a cave, and the void
+        let mut forno = |x: i32, y: i32, z: i32| if (x, y, z) == (0, 64, 0) { Bloco::Outro } else { chao(x, y, z) };
+        assert_eq!(lugar_do_feixe(0, 0, 70, -64, &mut forno), None);
+        let mut fino = |_: i32, y: i32, _: i32| if y == 63 { Bloco::Cheio } else { Bloco::Passa };
+        assert_eq!(lugar_do_feixe(0, 0, 70, -64, &mut fino), None);
+        assert_eq!(lugar_do_feixe(0, 0, -65, -64, &mut |_, _, _| Bloco::Passa), None);
+        assert_eq!(colunas(5, 5)[0], (5, 5));
+        assert_eq!(colunas(5, 5).len(), 81);
+    }
+}
+
 #[cfg(test)]
 mod minevates_janela_tests {
     use super::*;
@@ -230,7 +412,7 @@ mod tests {
     #[test]
     fn abrir_pega_o_tumulo_mais_perto_que_pode_abrir() {
         let cfg = Config { public_minutes: 30, ..Config::default() };
-        let g = |id: u64, owner: &str, x: f64, made: u64| Grave { id, owner: owner.into(), owner_name: owner.into(), world: "w".into(), x, y: 0.0, z: 0.0, made, items: vec![] };
+        let g = |id: u64, owner: &str, x: f64, made: u64| Grave { id, owner: owner.into(), owner_name: owner.into(), world: "w".into(), x, y: 0.0, z: 0.0, made, items: vec![], sem_guia: false };
         let graves = vec![g(1, "ana", 3.0, 1000), g(2, "bob", 1.0, 1000), g(3, "ana", 1.5, 1000)];
         // Bob's is closer, but not hers yet
         assert_eq!(nearest_openable(&graves, &cfg, "ana", false, "w", (0.0, 0.0, 0.0), 1100, 4.0), Some(3));
@@ -245,7 +427,7 @@ mod tests {
     #[test]
     fn who_may_open_and_when_it_goes() {
         let cfg = Config::default();
-        let g = Grave { id: 1, owner: "a".into(), owner_name: "A".into(), world: "w".into(), x: 0.0, y: 0.0, z: 0.0, made: 1000, items: vec![] };
+        let g = Grave { id: 1, owner: "a".into(), owner_name: "A".into(), world: "w".into(), x: 0.0, y: 0.0, z: 0.0, made: 1000, items: vec![], sem_guia: false };
         assert!(g.may_open(&cfg, "a", false, 1000));
         assert!(!g.may_open(&cfg, "b", false, 1000 + 29 * 60));
         assert!(g.may_open(&cfg, "b", false, 1000 + 30 * 60));

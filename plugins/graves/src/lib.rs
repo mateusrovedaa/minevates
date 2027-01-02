@@ -4,5 +4,8 @@
 //! `defs` holds the rules; `plugin` is the glue to Pumpkin.
 pub mod defs;
 
+// MINEVATES PATCH: the arrow and the beam to the last grave (#194)
+#[cfg(target_family = "wasm")]
+mod guia;
 #[cfg(target_family = "wasm")]
 mod plugin;
