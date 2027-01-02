@@ -1,0 +1,258 @@
+From c421566b9999294a14513103d3b8e78b17034e8f Mon Sep 17 00:00:00 2001
+From: Guto <Gustavorizzonklein@gmail.com>
+Date: Wed, 30 Dec 2026 16:56:36 -0300
+Subject: [PATCH] minevates: ominous bottles from loot roll their level, as
+ vanilla (#197)
+
+Every ominous bottle from loot came at level I, so Bad Omen II and the
+raid's bonus wave were never reached. The loot parser did not know the
+function set_ominous_bottle_amplifier and dropped it, and the generated
+tables did not have it.
+
+Now it follows vanilla SetOminousBottleAmplifierFunction: the level is
+rolled by the table and clamped to 0..=4. The three tables that use it
+were regenerated from the official datapack: pillager captain 0 to 4,
+trial chamber vault 0 to 1, ominous vault 2 to 4.
+---
+ .../pumpkin-core/src/world/loot/generation.rs | 13 +++-
+ crates/pumpkin-core/src/world/loot/tests.rs   | 42 ++++++++++
+ .../pumpkin-data/src/generated/loot_table.rs  | 78 ++++++++++++++-----
+ crates/pumpkin-util/src/loot_table.rs         |  2 +
+ crates/pumpkin-util/src/loot_table/parser.rs  |  4 +
+ tools/pumpkin-codegen/src/loot_table.rs       |  5 ++
+ 6 files changed, 122 insertions(+), 22 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+index 78310ffa4..644af3691 100644
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -8,7 +8,9 @@ use super::{
+     apply_bonus_formula, check_condition, check_dynamic_condition, get_loot_table, smelt,
+ };
+ use pumpkin_data::data_component::DataComponent;
+-use pumpkin_data::data_component_impl::{DataComponentImpl, ItemNameImpl, MapIdImpl};
++use pumpkin_data::data_component_impl::{
++    DataComponentImpl, ItemNameImpl, MapIdImpl, OminousBottleAmplifierImpl,
++};
+ use pumpkin_data::effect::StatusEffect;
+ use pumpkin_data::map_decoration::MapDecorationType;
+ use pumpkin_util::loot_table::{LootFilteredAction, LootItemFilter};
+@@ -668,6 +670,15 @@ impl Generator<'_, '_> {
+                             ));
+                         }
+                     }
++                    // MINEVATES PATCH: vanilla `SetOminousBottleAmplifierFunction.run`. The item's
++                    // default (level I) is not written, so the bottle stacks with a plain one.
++                    LootFunctionKind::SetOminousBottleAmplifier(amplifier) => {
++                        let amplifier = self.number_int(amplifier).clamp(0, 4);
++                        let mut template = ItemStack::new(1, stack.item);
++                        template.patch = std::mem::take(&mut stack.patch);
++                        template.set_data_component(OminousBottleAmplifierImpl { amplifier });
++                        stack.patch = template.patch;
++                    }
+                     LootFunctionKind::EnchantRandomly => {
+                         let book = stack.item == &Item::BOOK;
+                         let pool: Vec<_> = random_loot_enchantments()
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+index 7a1ba65a6..bcfa25767 100644
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -1112,3 +1112,45 @@ fn filtered_discards_exploration_map_without_map_id_and_set_name_applies_item_na
+         Some("filled_map.bamboo_camp_map")
+     );
+ }
++
++// MINEVATES PATCH: the loot functions of the vault rewards set the bottle's level (#197)
++#[test]
++fn ominous_bottles_from_vaults_roll_their_level() {
++    use pumpkin_data::data_component_impl::OminousBottleAmplifierImpl;
++    use std::collections::BTreeSet;
++
++    let plain = ItemStack::new(1, &Item::OMINOUS_BOTTLE);
++    for (key, expected) in [
++        ("chests/trial_chambers/reward_common", 0..=1),
++        ("chests/trial_chambers/reward_ominous_common", 2..=4),
++    ] {
++        let table = get_loot_table(key).unwrap();
++        let mut rolled = BTreeSet::new();
++        for stack in (0..2000).flat_map(|seed| table.generate_loot(seed)) {
++            if stack.item != &Item::OMINOUS_BOTTLE {
++                continue;
++            }
++            let amplifier = stack
++                .get_data_component::<OminousBottleAmplifierImpl>()
++                .unwrap()
++                .amplifier;
++            assert_eq!(
++                stack.are_items_and_components_equal(&plain),
++                amplifier == 0,
++                "{key}: only a level I bottle stacks with a plain one"
++            );
++            rolled.insert(amplifier);
++        }
++        assert_eq!(rolled, expected.collect::<BTreeSet<_>>(), "{key}");
++    }
++
++    let table = parse_loot_table(r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:ominous_bottle","modifier":{"type":"minecraft:set_ominous_bottle_amplifier","amplifier":9}}]}]}"#).unwrap();
++    let drops = generate_dynamic_loot(&table, 0);
++    assert_eq!(
++        drops[0]
++            .get_data_component::<OminousBottleAmplifierImpl>()
++            .map(|bottle| bottle.amplifier),
++        Some(4),
++        "the level is clamped"
++    );
++}
+diff --git a/crates/pumpkin-data/src/generated/loot_table.rs b/crates/pumpkin-data/src/generated/loot_table.rs
+index 8ae7f9015..04c30608c 100644
+--- a/crates/pumpkin-data/src/generated/loot_table.rs
++++ b/crates/pumpkin-data/src/generated/loot_table.rs
+@@ -51377,14 +51377,26 @@ pub static CHESTS_TRIAL_CHAMBERS_REWARD_COMMON: LootTable = LootTable {
+                 weight: 2i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Constant(1f64),
+-                        add: false,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Constant(1f64),
++                            add: false,
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::SetOminousBottleAmplifier(
++                            LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:wind_charge"),
+@@ -51573,14 +51585,26 @@ pub static CHESTS_TRIAL_CHAMBERS_REWARD_OMINOUS_COMMON: LootTable = LootTable {
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Constant(1f64),
+-                        add: false,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Constant(1f64),
++                            add: false,
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::SetOminousBottleAmplifier(
++                            LootNumberProvider::Uniform {
++                                min: 2f64,
++                                max: 4f64,
++                            },
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+         ],
+         rolls: LootNumberProvider::Constant(1f64),
+@@ -57886,14 +57910,26 @@ pub static ENTITIES_PILLAGER: LootTable = LootTable {
+             weight: 1i32,
+             quality: 0i32,
+             condition: LootCondition::None,
+-            functions: &[LootFunction {
+-                kind: LootFunctionKind::SetCount {
+-                    count: LootNumberProvider::Constant(1f64),
+-                    add: false,
++            functions: &[
++                LootFunction {
++                    kind: LootFunctionKind::SetCount {
++                        count: LootNumberProvider::Constant(1f64),
++                        add: false,
++                    },
++                    enchantment: None,
++                    condition: LootCondition::None,
+                 },
+-                enchantment: None,
+-                condition: LootCondition::None,
+-            }],
++                LootFunction {
++                    kind: LootFunctionKind::SetOminousBottleAmplifier(
++                        LootNumberProvider::Uniform {
++                            min: 0f64,
++                            max: 4f64,
++                        },
++                    ),
++                    enchantment: None,
++                    condition: LootCondition::None,
++                },
++            ],
+         }],
+         rolls: LootNumberProvider::Constant(1f64),
+         bonus_rolls: LootNumberProvider::Constant(0f64),
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+index d3013e303..831f633fe 100644
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -141,6 +141,8 @@ pub enum LootFunctionKind {
+     EnchantRandomly,
+     /// MINEVATES PATCH: `set_potion` (tipped arrows from strays and bogged).
+     SetPotion(Cow<'static, str>),
++    /// MINEVATES PATCH: `set_ominous_bottle_amplifier`, the level of an ominous bottle.
++    SetOminousBottleAmplifier(LootNumberProvider),
+     /// MINEVATES PATCH: vanilla `ExplorationMapFunction` (chest/explorer maps).
+     ExplorationMap {
+         destination: Cow<'static, str>,
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+index eb43695ff..acb4027b9 100644
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -612,6 +612,10 @@ fn parse_function_kind(function: &Value) -> Option<LootFunctionKind> {
+         "set_potion" => {
+             LootFunctionKind::SetPotion(Cow::Owned(function.get("id")?.as_str()?.to_owned()))
+         }
++        // MINEVATES PATCH: dropped before, so every ominous bottle from loot was level I (#197)
++        "set_ominous_bottle_amplifier" => {
++            LootFunctionKind::SetOminousBottleAmplifier(provider(function.get("amplifier")?)?)
++        }
+         "apply_bonus" => {
+             let formula = function.get("formula").and_then(Value::as_str)?;
+             let parameters = function.get("parameters");
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+index 81223d606..54bd4c7fc 100644
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -257,6 +257,11 @@ impl Generator {
+                         let id = id.as_ref();
+                         quote! { LootFunctionKind::SetPotion(std::borrow::Cow::Borrowed(#id)) }
+                     }
++                    // MINEVATES PATCH: emit tokens for `SetOminousBottleAmplifierFunction`.
++                    LootFunctionKind::SetOminousBottleAmplifier(amplifier) => {
++                        let amplifier = number_tokens(amplifier);
++                        quote! { LootFunctionKind::SetOminousBottleAmplifier(#amplifier) }
++                    }
+                     LootFunctionKind::SetStewEffect(ref effects) => {
+                         let effects = effects.iter().map(|effect| {
+                             let name = effect.effect.as_ref();
+-- 
+2.55.0.windows.4
+

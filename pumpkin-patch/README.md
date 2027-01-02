@@ -332,7 +332,7 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
-0095 (issue #200, ainda não está no painel, desligado por padrão) pistão e TNT quebram bedrock, a
+0096 (issue #200, ainda não está no painel, desligado por padrão) pistão e TNT quebram bedrock, a
 moldura do portal do End, o portal e o end gateway, como no jogo oficial. No jogo oficial o evento
 do pistão entra numa fila (`ServerLevel.blockEvent`) que roda depois dos ticks agendados e antes das
 entidades (`runBlockEvents`), até esvaziar, sem repetidos, e só chega ao bloco se ele ainda é do
@@ -376,9 +376,18 @@ binário sem o patch, os três ficam em todas. `/perfil` com 20 pistões num rel
 observadores: tick de 7,9 ms sem o patch, 7,8 ms com a chave desligada e 7,5 ms com ela ligada (a
 diferença entre as rodadas é ruído); a fase nova "eventos de pistão" leva 0,03 ms por tick (máx 0,3). No máximo 65.536 eventos de
 pistão por tick; o resto fica para o tick seguinte, com um aviso no log (no máximo um por minuto em
-cada mundo, com quantos esperam e onde está o primeiro). O binário de 30/12/2026 com
-os patches 0001 a 0095 (sem o 0093, reservado para a PR #192) tem sha256
-`58ad9b00205bd3b8d77974136fd5e8f4b19f0fcd8ecb587eac02282ecbc16b98`.
+cada mundo, com quantos esperam e onde está o primeiro). 
+
+0095 (issue #197, ainda não está no painel) a garrafa agourenta que sai de loot vem com o nível
+sorteado, como no jogo oficial (`SetOminousBottleAmplifierFunction`): capitão saqueador I a V, cofre
+da trial chamber I ou II, cofre agourento III a V. O leitor de loot não conhecia a função
+`set_ominous_bottle_amplifier` e a descartava, então toda garrafa vinha no nível I, o Mau Agouro
+nunca passava de I e a onda extra da raid não acontecia. As três tabelas que usam a função foram
+geradas de novo com o `pumpkin-codegen`; o resto do `loot_table.rs` saiu igual. A garrafa nível I
+continua sem o componente gravado, porque é o padrão do item, e empilha com as antigas. Testes com
+bots: `tests/bots/garrafa-agourenta.sh` (os níveis de cada fonte e o Mau Agouro de quem bebe) e
+`tests/bots/garrafa-raid.sh` (no Difícil, a garrafa nível II dá 8 ondas em vez de 7); sem o 0095, os
+dois falham. Teste de unidade em `world/loot/tests.rs`.
 
 0094 (issue #199, ainda não está no painel) quem morre com o Wither no crédito da morte deixa uma
 wither rose, como no jogo oficial (`LivingEntity.createWitherRose`, chamado no fim do `die`, depois
@@ -389,6 +398,19 @@ a mesma do `WitherRoseBlock`) e se `mob_griefing` está ligado; senão cai como 
 No Pumpkin nada disso acontecia, e a farm de wither rose não dava rosa nenhuma. Teste com bots
 `tests/bots/wither-rose.sh`: rosa na grama, item na pedra e com `mob_griefing` desligado, rosa pela
 morte do efeito depois do Wither, nada sem o Wither; sem o 0094, os quatro casos com rosa falham.
+
+0093 (issue #181, ainda não está no painel) clicar numa receita do livro sem ter todos os
+ingredientes mostra a receita fantasma, como no jogo oficial: a grade fica vazia e aparecem todos os
+ingredientes, os que faltam em vermelho. O Pumpkin punha na grade só os ingredientes que o jogador
+tinha e nunca mandava a receita fantasma: o `CPlaceGhostRecipe` ainda escrevia a receita como texto,
+o formato de antes da 1.21.2. Segue o `ServerPlaceRecipe.tryPlaceRecipe` do jogo oficial: a receita
+só vai para a grade quando dá para fazer pelo menos uma vez (contando o que já estava na grade);
+senão o servidor manda o `ClientboundPlaceGhostRecipePacket` com o mesmo `RecipeDisplay` que o livro
+de receitas recebeu (`CPlaceGhostRecipeDisplay`). Clicar de novo, ou com shift, também não passa do
+que o jogador consegue fazer. Teste com bots `tests/bots/receita-fantasma.sh` (o `mcbot` ganhou o
+passo `recipe` e a linha `GHOST`): com só o graveto, a tocha não põe nada na grade e chega a receita
+fantasma; com graveto e carvão, os dois vão para a grade; sem o 0093, o graveto vai sozinho para a
+grade e nada mais chega.
 
 0092 (issue #166, ainda não está no painel) a flecha do jogador no mapa aponta para onde ele olha,
 como no jogo oficial. A direção do ícone vai de 0 a 15, em passos de 22,5 graus (0 = sul). O jogo

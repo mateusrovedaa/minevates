@@ -1,5 +1,5 @@
 #!/bin/bash
-# Pistao comum (patch 0095, issue #200): com a chave vanilla_piston_block_events ligada ou
+# Pistao comum (patch 0096, issue #200): com a chave vanilla_piston_block_events ligada ou
 # desligada, o pistao normal e o grudento fazem o mesmo de sempre: estendem, empurram, recolhem
 # e o grudento puxa o bloco de volta. A chave so muda a ordem dos eventos de pistao no tick.
 source "$(dirname "$0")/lib.sh"

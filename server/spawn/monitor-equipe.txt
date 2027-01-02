@@ -1,6 +1,9 @@
 # Comandos do console que devolvem o monitor da equipe que ficava em -24..-16 / 22..26 e saiu em 30/12/2026
 # para dar lugar ao Mural dos Contribuidores (#208). Antes: forceload add -24 22 -16 26; depois: forceload remove.
 fill -24 71 22 -16 80 26 minecraft:air
+kill @e[tag=mural]
+fill -23 69 22 -17 69 23 minecraft:dirt
+fill -23 70 22 -17 70 23 minecraft:grass_block
 fill -21 70 24 -21 70 24 minecraft:dirt
 fill -21 70 25 -19 70 25 minecraft:dirt
 fill -19 70 26 -19 70 26 minecraft:dirt

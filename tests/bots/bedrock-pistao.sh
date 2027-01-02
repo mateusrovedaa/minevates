@@ -1,5 +1,5 @@
 #!/bin/bash
-# Quebra de bedrock com pistao e TNT (patch 0095, issue #200): a montagem manual da Wiki, com o bot
+# Quebra de bedrock com pistao e TNT (patch 0096, issue #200): a montagem manual da Wiki, com o bot
 # no lugar do autoclicker. Um pistao estendido sobre o alvo (bedrock, moldura do portal do End ou
 # end gateway), virado para cima, ligado por uma alavanca em cima de um bloco de terra; a TNT do
 # lado destroi alavanca, terra e pistao. Se a alavanca ou a terra somem antes do pistao, o pistao

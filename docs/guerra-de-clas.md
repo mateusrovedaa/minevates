@@ -18,7 +18,7 @@ Toda sexta-feira os clãs se enfrentam numa arena. Durante a semana, cada clã s
 - Inscrição começa em 200 pilas e sobe com o tempo. O valor fica configurável, para os admins ajustarem sem mexer no código.
 - Quando há mais de 6 membros online, o líder escolhe quem luta.
 - Não há mínimo de lutadores: um clã pode entrar com 2 contra 6, por conta e risco.
-- O clã vencedor ganha prêmios extras além das pilas (quais, a definir).
+- O clã vencedor ganha prêmios extras além dos pilas (quais, a definir).
 - A arena será construída pela equipe.
 - A luta é toda sexta às 22h. As inscrições vão até sexta às 20h e reabrem no sábado para a sexta seguinte.
 - No mínimo 2 clãs para a guerra acontecer, sem máximo. Com só 1 inscrito, não há guerra e a taxa volta ao caixa no sábado.
@@ -98,6 +98,6 @@ Pronta no código, sobe no próximo reinício. Config em `[arena]` no config.tom
 4. Sobrou um clã (ou deu 30 min: vence quem tem mais gente de pé): resultado e prêmio nos caixas sozinhos, aviso no chat e no Discord. Os vencedores têm 60 s para o saque, depois vão ao spawn; grades fecham e a arena é limpa.
 5. Sempre: quem não é admin nem lutador e aparece dentro da arena (tpa, pérola, home) vai para o spawn.
 
-Prêmio além das pilas (14/12/2026): o clan vencedor fica com ★ dourada na tag do chat até a próxima guerra com resultado, e cada lutador dele recebe os itens de `guerra-premio-itens` (ex.: 1 maçã de Notch). Testado de ponta a ponta com bots em `tests/bots/guerra.sh`.
+Prêmio além dos pilas (14/12/2026): o clan vencedor fica com ★ dourada na tag do chat até a próxima guerra com resultado, e cada lutador dele recebe os itens de `guerra-premio-itens` (ex.: 1 maçã de Notch). Testado de ponta a ponta com bots em `tests/bots/guerra.sh`.
 
 Admin: `/guerra comecar` (chama agora e abre em 30 s, para teste) e `/guerra parar`.

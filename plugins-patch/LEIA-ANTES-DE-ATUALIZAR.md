@@ -258,7 +258,7 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   - Todas as regras e números: `docs/terrenos-visualizacao.md`, "Todas as regras".
 
 - `market` (mercado entre jogadores, issue #16; entra no servidor agora): em português, sem imposto
-  nem taxa (quem vende recebe tudo). As pilas saem pelas licenças: sem licença, 2 anúncios no ar ao
+  nem taxa (quem vende recebe tudo). Os pilas saem pelas licenças: sem licença, 2 anúncios no ar ao
   mesmo tempo; licenças por 30 dias acrescentam 5, 10 ou 15 vagas (total 7, 12 ou 17), vendidas na tela de licenças do mercado
   (a mesma de novo soma 30 dias, outra troca a atual). O preço é por unidade, com faixa por item no
   `config.toml` (`[prices]`) para ir regulando. A primeira tela lista os itens à venda com o menor
@@ -346,6 +346,12 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   o `basics` confirma a cobrança mesmo quando não consegue gravar o saldo (vale para toda a loja). Precisa de `fs.read.data` e `fs.write.data` no
   `pumpkin.toml`. Para instalar: o `.wasm`, o `config.toml`, o `pumpkin.toml` e o item
   `minecraft:spawner` da `shop.toml`, na mesma vez.
+
+- `tools/mcbot` (ferramenta dos testes com bots, não vai para o servidor): o passo
+  `recipe <número> [1 = máximo]` clica numa receita do livro de receitas (da janela aberta, ou do
+  inventário sem janela), e a receita fantasma que chega aparece como `GHOST <janela> <tipo>
+  [<largura>x<altura>]` (0 = sem forma, 1 = com forma, 2 = fornalha). Teste:
+  `tests/bots/receita-fantasma.sh` (issue #181, patch 0093 do Pumpkin).
 
 O `basics` oficial não pergunta ao `clans` qual é a tag, e o `clans` oficial
 não tem cor de tag.

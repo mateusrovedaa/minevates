@@ -473,7 +473,7 @@ impl EventHandler<BlockBreakEvent> for OnBreak {
             Break::NotOwner => say(p, "&cEste spawner é de outro jogador."),
             Break::Confirm => {
                 st.asked.insert(who, (dim, pos, now));
-                say(p, "&eQuebrar encerra o spawner, &csem devolver as pilas nem o item&e. Para confirmar, solte o botão, espere 4 segundos e quebre de novo.");
+                say(p, "&eQuebrar encerra o spawner, &csem devolver os pilas nem o item&e. Para confirmar, solte o botão, espere 4 segundos e quebre de novo.");
             }
             Break::Yes => {
                 st.asked.remove(&who);
@@ -682,7 +682,7 @@ fn run(sender: &CommandSender, server: &Server, w: &[String]) -> Vec<String> {
                 Some(false) => return vec!["&cNão há compra interrompida com esse código.".into()],
                 Some(true) => {}
             }
-            vec![if paid { "&aO item vale: o jogador pega em \"Spawners já pagos\", no menu.".into() } else { "&aCompra cancelada, sem mexer nas pilas.".into() }]
+            vec![if paid { "&aO item vale: o jogador pega em \"Spawners já pagos\", no menu.".into() } else { "&aCompra cancelada, sem mexer nos pilas.".into() }]
         }
         "remover" => {
             let owner = w.get(1).and_then(|n| st.book.active.iter().find(|a| a.owner_name.eq_ignore_ascii_case(n)).map(|a| a.owner.clone()));

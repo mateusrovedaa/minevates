@@ -24,7 +24,7 @@ Situação em 11/12/2026:
 ### 2. Mercado dos jogadores (`market`, issue #16)
 
 - Mercado entre jogadores, decidido em 23/12. Cobre as "lojas individuais" prometidas no grupo.
-- Sem taxa e sem imposto sobre a venda: quem vende recebe tudo. As pilas saem da economia pelas **licenças** de 30 dias (5, 10 ou 15 anúncios no ar ao mesmo tempo; sem licença, 2), vendidas no `/shop`.
+- Sem taxa e sem imposto sobre a venda: quem vende recebe tudo. Os pilas saem da economia pelas **licenças** de 30 dias (5, 10 ou 15 anúncios no ar ao mesmo tempo; sem licença, 2), vendidas no `/shop`.
 - Preço por unidade, com faixa por item (`[prices]` em `plugins/data/market/config.toml`) para ir regulando. Ponto de partida: o mínimo é o que o `/shop` paga pelo item e o máximo, o que ele cobra.
 - Lotes de loja no spawn, mais VIP: issue #151, em debate.
 
