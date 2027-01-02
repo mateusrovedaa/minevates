@@ -1,0 +1,130 @@
+From e4f97c5451e573edc8900dc855dffa61ca5b8822 Mon Sep 17 00:00:00 2001
+From: Mateus Roveda <mateus@roveeb.com>
+Date: Sat, 2 Jan 2027 09:42:02 -0300
+Subject: [PATCH] minevates: a moving piston keeps its block across a save, as
+ vanilla (#222)
+
+The moving piston's block entity saved and loaded no blockState, so a
+piston (or a pushed block, or a piston head) that was moving when its
+chunk was saved and loaded again turned into air when the move finished:
+pistons of running farms vanished after a restart or a chunk unload.
+Like vanilla PistonMovingBlockEntity, blockState is now written and read.
+
+Vanilla also never sends a moving piston's data to the client, which
+animates its own moving piston from the block event. Pumpkin sent it at
+the end of the tick without blockState, so the client drew air: the head
+(or the whole piston, when retracting) blinked out instead of sliding.
+---
+ .../pumpkin-core/src/block/entities/piston.rs | 65 +++++++++++++++----
+ 1 file changed, 54 insertions(+), 11 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/block/entities/piston.rs b/crates/pumpkin-core/src/block/entities/piston.rs
+index f925ee86..a6a1b6e5 100644
+--- a/crates/pumpkin-core/src/block/entities/piston.rs
++++ b/crates/pumpkin-core/src/block/entities/piston.rs
+@@ -5,6 +5,7 @@ use crossbeam::atomic::AtomicCell;
+ use pumpkin_data::{Block, BlockDirection, BlockState};
+ use pumpkin_nbt::compound::NbtCompound;
+ use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
++use pumpkin_world::block::BlockStateCodec;
+ 
+ use crate::world::{BlockFlags, World};
+ 
+@@ -216,6 +217,7 @@ const FACING: &str = "facing";
+ const LAST_PROGRESS: &str = "progress";
+ const EXTENDING: &str = "extending";
+ const SOURCE: &str = "source";
++const BLOCK_STATE: &str = "blockState";
+ 
+ impl BlockEntity for PistonBlockEntity {
+     fn resource_location(&self) -> &'static str {
+@@ -263,8 +265,13 @@ impl BlockEntity for PistonBlockEntity {
+     where
+         Self: Sized,
+     {
+-        // TODO
+-        let pushed_block_state = Block::AIR.default_state;
++        // MINEVATES PATCH: vanilla `PistonMovingBlockEntity.loadAdditional` reads `blockState`.
++        // It was always AIR, so a piston (or a pushed block) that was moving when its chunk was
++        // saved and loaded again vanished from the world when the move finished.
++        let pushed_block_state = nbt
++            .get_compound(BLOCK_STATE)
++            .and_then(BlockStateCodec::state_from_nbt)
++            .map_or(Block::AIR.default_state, BlockState::from_id);
+         let facing = nbt.get_byte(FACING).unwrap_or(0);
+         let last_progress = nbt.get_float(LAST_PROGRESS).unwrap_or(0.0);
+         let extending = nbt.get_bool(EXTENDING).unwrap_or(false);
+@@ -282,25 +289,61 @@ impl BlockEntity for PistonBlockEntity {
+     }
+ 
+     fn write_nbt(&self, nbt: &mut NbtCompound) {
+-        // TODO: pushed_block_state
++        // MINEVATES PATCH: vanilla `PistonMovingBlockEntity.saveAdditional` writes `blockState`
++        nbt.put_compound(
++            BLOCK_STATE,
++            BlockStateCodec::state_to_nbt(self.pushed_block_state.id),
++        );
+         nbt.put_byte(FACING, self.facing.to_index() as i8);
+         nbt.put_float(LAST_PROGRESS, self.last_progress.load());
+         nbt.put_bool(EXTENDING, self.extending);
+         nbt.put_bool(SOURCE, self.source);
+     }
+ 
++    // MINEVATES PATCH: vanilla never sends a moving piston's data to the client, which makes its
++    // own moving piston from the block event and animates it. Pumpkin sent it at the end of the
++    // tick without `blockState`, the client replaced its block with air, and the piston head (or
++    // the whole piston, when retracting) and the pushed blocks blinked out instead of sliding.
+     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
+-        let mut nbt = NbtCompound::new();
+-        // TODO: pushed_block_state
+-        nbt.put_byte(FACING, self.facing.to_index() as i8);
+-        nbt.put_float(LAST_PROGRESS, self.last_progress.load());
+-        nbt.put_bool(EXTENDING, self.extending);
+-        nbt.put_bool(SOURCE, self.source);
+-        // TODO: duplicated code because of async :c
+-        Some(nbt)
++        None
+     }
+ 
+     fn as_any(&self) -> &dyn std::any::Any {
+         self
+     }
+ }
++
++// MINEVATES PATCH: a moving piston survives its chunk being saved and loaded again
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn moving_piston_keeps_its_block_across_save_and_load() {
++        let pos = BlockPos::new(1, 64, 2);
++        let retracting = PistonBlockEntity {
++            position: pos,
++            pushed_block_state: Block::STICKY_PISTON.default_state,
++            facing: BlockDirection::East,
++            current_progress: 0.5.into(),
++            last_progress: 0.5.into(),
++            extending: false,
++            source: true,
++            last_ticked: AtomicCell::new(PistonBlockEntity::NEVER_TICKED),
++        };
++        let mut nbt = NbtCompound::new();
++        retracting.write_nbt(&mut nbt);
++        let loaded = PistonBlockEntity::from_nbt(&nbt, pos);
++        assert_eq!(loaded.pushed_block_state.id, Block::STICKY_PISTON.default_state.id);
++        assert_eq!(loaded.facing, BlockDirection::East);
++        assert!(loaded.source && !loaded.extending);
++        assert_eq!(loaded.last_progress.load(), 0.5);
++
++        // Saved before this patch: no `blockState`, so it stays air as before
++        nbt.child_tags.remove(BLOCK_STATE);
++        assert!(PistonBlockEntity::from_nbt(&nbt, pos).pushed_block_state.is_air());
++
++        // Vanilla never sends it to the client
++        assert!(retracting.chunk_data_nbt().is_none());
++    }
++}
+-- 
+2.55.0
+
