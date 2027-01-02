@@ -332,6 +332,22 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0097 a 0099 (issue #220, ainda não estão no painel) o wind charge mais perto do jogo oficial.
+0097 o wind charge não acende TNT. No jogo oficial (`BlockBehaviour.onExplosionHit`) a explosão que
+só aciona blocos nunca chama o `wasExploded`; aqui o TNT acendia e o bloco continuava no lugar, o
+que duplicava TNT. Vale também para o vento do Breeze.
+0098 perto de Terreno, no spawn e na arena o wind charge estoura (som e partícula) e empurra quem
+jogou. O claims e o regions cancelam o `EntityExplodeEvent` por causa de creeper e TNT, e o evento
+não diz o que explodiu, então a bola sumia sem fazer nada. Agora, com o evento cancelado, o Pumpkin
+ainda empurra quem jogou, e só ele: blocos, mobs e outros jogadores não são tocados, para ninguém
+tirar animal do cercado dos outros. Fora dessas áreas ela empurra todos, como no jogo oficial. O
+vento do Breeze continua barrado, e os plugins não mudam.
+0099 a bola sai com o movimento de quem joga somado (`Projectile.shootFromRotation`, como o tridente
+já fazia).
+Ficam para a 26.4.1: porta, alçapão, portão, botão, alavanca e sino acionados pelo wind charge, e o
+empurrão somado ao movimento no cliente. Teste com bots `tests/bots/wind-charge.sh` (o `mcbot` mostra
+`BURST` quando vê uma explosão e `PUSHED` quando é empurrado).
+
 0096 (issue #200, ainda não está no painel, desligado por padrão) pistão e TNT quebram bedrock, a
 moldura do portal do End, o portal e o end gateway, como no jogo oficial. No jogo oficial o evento
 do pistão entra numa fila (`ServerLevel.blockEvent`) que roda depois dos ticks agendados e antes das

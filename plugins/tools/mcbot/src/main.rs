@@ -47,6 +47,7 @@
 //! real client keeps (the first of each player, until `UNSHOWN <name>` takes them off the list).
 //! `EFFECT <entity id> <effect id>` when a potion effect arrives, `RESPAWN` when the client starts over.
 //! `HEALTH <health> <food>` when the server sends the two bars.
+//! `BURST x y z` when an explosion is shown (sound and particles), `PUSHED` when the server sets this bot's own velocity.
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc;
@@ -491,6 +492,7 @@ fn main() {
         let counts = counts.clone();
         let moves = moves.clone();
         let mut kinds = std::collections::HashMap::<i32, i32>::new();
+        let mut me = -1;
         let find: Vec<String> = std::env::var("MCBOT_FIND").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
         std::thread::spawn(move || {
             let mut rconn = Conn { stream: reader, threshold };
@@ -514,7 +516,15 @@ fn main() {
                 if meta {
                     *counts.lock().unwrap().entry(id).or_insert(0) += 1;
                 }
-                if id == cb::play::ADD_ENTITY.0 {
+                if id == cb::play::LOGIN.0 {
+                    me = r.i32().unwrap_or(-1);
+                } else if id == cb::play::EXPLODE.0 {
+                    println!("BURST {:.1} {:.1} {:.1}", r.f64().unwrap_or(0.0), r.f64().unwrap_or(0.0), r.f64().unwrap_or(0.0));
+                } else if id == cb::play::SET_ENTITY_MOTION.0 {
+                    if r.varint() == Some(me) {
+                        println!("PUSHED");
+                    }
+                } else if id == cb::play::ADD_ENTITY.0 {
                     // entity id, uuid, type
                     let eid = r.varint().unwrap_or(-1);
                     let _uuid = r.take(16);

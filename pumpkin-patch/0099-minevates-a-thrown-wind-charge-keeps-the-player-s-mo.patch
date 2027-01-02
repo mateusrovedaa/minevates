@@ -1,0 +1,62 @@
+From f487fd190e41f65de283d7dfdccfdfd761d43c66 Mon Sep 17 00:00:00 2001
+From: Lucas Gustavo Weber <lucao8976@gmail.com>
+Date: Sat, 2 Jan 2027 00:07:27 +0000
+Subject: [PATCH 99/99] minevates: a thrown wind charge keeps the player's
+ movement, as vanilla (#220)
+
+Vanilla `WindChargeItem.use` goes through `Projectile.shootFromRotation`, which adds the
+shooter's known movement to the projectile, as the trident already does here.
+---
+ .../pumpkin-core/src/entity/projectile/mod.rs | 21 +++++++++++++++++++
+ .../src/item/items/wind_charge.rs             |  3 ++-
+ 2 files changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/crates/pumpkin-core/src/entity/projectile/mod.rs b/crates/pumpkin-core/src/entity/projectile/mod.rs
+index f122ee28a..b5a375eb6 100644
+--- a/crates/pumpkin-core/src/entity/projectile/mod.rs
++++ b/crates/pumpkin-core/src/entity/projectile/mod.rs
+@@ -106,6 +106,27 @@ impl ThrownItemEntity {
+         );
+     }
+ 
++    /// MINEVATES PATCH: vanilla `Projectile.shootFromRotation`, as the trident does: aims along
++    /// `(pitch, yaw)` and adds the shooter's movement (the vertical one only off the ground).
++    pub fn shoot_from_rotation(
++        &self,
++        shooter: &Entity,
++        pitch: f32,
++        yaw: f32,
++        roll: f32,
++        speed: f32,
++        divergence: f32,
++    ) {
++        self.set_velocity_from(pitch, yaw, roll, speed, divergence);
++        let mut movement = shooter.known_movement();
++        if shooter.on_ground.load(Ordering::Relaxed) {
++            movement.y = 0.0;
++        }
++        self.entity
++            .velocity
++            .store(self.entity.velocity.load() + movement);
++    }
++
+     pub fn set_velocity(&self, x: f64, y: f64, z: f64, power: f64, uncertainty: f64) {
+         fn next_triangular(mode: f64, deviation: f64) -> f64 {
+             deviation.mul_add(rand::random::<f64>() - rand::random::<f64>(), mode)
+diff --git a/crates/pumpkin-core/src/item/items/wind_charge.rs b/crates/pumpkin-core/src/item/items/wind_charge.rs
+index 0f115bfd3..ba28f6d3f 100644
+--- a/crates/pumpkin-core/src/item/items/wind_charge.rs
++++ b/crates/pumpkin-core/src/item/items/wind_charge.rs
+@@ -61,7 +61,8 @@ impl ItemBehaviour for WindChargeItem {
+ 
+         let wind_charge = ThrownItemEntity::new(entity, player.get_entity(), WIND_CHARGE_GRAVITY);
+         wind_charge.entity.pos.store(position);
+-        wind_charge.set_velocity_from(pitch, yaw, 0.0, POWER, 1.0);
++        // MINEVATES PATCH: vanilla `WindChargeItem.use` shoots with the player's movement added
++        wind_charge.shoot_from_rotation(player.get_entity(), pitch, yaw, 0.0, POWER, 1.0);
+ 
+         world.spawn_entity(Arc::new(WindChargeEntity::new_normal(wind_charge)));
+ 
+-- 
+2.43.0
+

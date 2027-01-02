@@ -352,6 +352,9 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   inventário sem janela), e a receita fantasma que chega aparece como `GHOST <janela> <tipo>
   [<largura>x<altura>]` (0 = sem forma, 1 = com forma, 2 = fornalha). Teste:
   `tests/bots/receita-fantasma.sh` (issue #181, patch 0093 do Pumpkin).
+- `tools/mcbot`: a explosão que o servidor mostra aparece como `BURST x y z`, e `PUSHED` quando o
+  servidor muda a velocidade do próprio bot. Teste: `tests/bots/wind-charge.sh` (issue #220, patches
+  0097 a 0099 do Pumpkin).
 
 O `basics` oficial não pergunta ao `clans` qual é a tag, e o `clans` oficial
 não tem cor de tag.
