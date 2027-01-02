@@ -332,6 +332,17 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0095 (issue #197, ainda não está no painel) a garrafa agourenta que sai de loot vem com o nível
+sorteado, como no jogo oficial (`SetOminousBottleAmplifierFunction`): capitão saqueador I a V, cofre
+da trial chamber I ou II, cofre agourento III a V. O leitor de loot não conhecia a função
+`set_ominous_bottle_amplifier` e a descartava, então toda garrafa vinha no nível I, o Mau Agouro
+nunca passava de I e a onda extra da raid não acontecia. As três tabelas que usam a função foram
+geradas de novo com o `pumpkin-codegen`; o resto do `loot_table.rs` saiu igual. A garrafa nível I
+continua sem o componente gravado, porque é o padrão do item, e empilha com as antigas. Testes com
+bots: `tests/bots/garrafa-agourenta.sh` (os níveis de cada fonte e o Mau Agouro de quem bebe) e
+`tests/bots/garrafa-raid.sh` (no Difícil, a garrafa nível II dá 8 ondas em vez de 7); sem o 0095, os
+dois falham. Teste de unidade em `world/loot/tests.rs`.
+
 0094 (issue #199, ainda não está no painel) quem morre com o Wither no crédito da morte deixa uma
 wither rose, como no jogo oficial (`LivingEntity.createWitherRose`, chamado no fim do `die`, depois
 do loot). O crédito é o mesmo das estatísticas (`getKillCredit`: quem deu o último dano nos últimos
