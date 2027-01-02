@@ -332,6 +332,20 @@ segurou a trava por mais que o tempo de calcular a senha do registro (cerca de 2
 mesmo com o blocklog acima de 16 MB, gravando pela fila. Testes de unidade em `espelho.rs`
 (cópia nos dois sentidos, fila em ordem, caminho para fora da pasta recusado).
 
+0100 (issue #222, ainda não está no painel) o pistão e o bloco empurrado não somem mais quando o
+chunk é salvo no meio do movimento. Enquanto o pistão anda (uns 2 ticks), o lugar fica com um bloco
+em movimento (`moving_piston`) que guarda o bloco que carrega: o próprio pistão ao recolher, a pedra
+empurrada e a cabeça ao esticar. O Pumpkin gravava esse bloco sem o `blockState` e lia sempre ar, então
+o movimento terminava em ar depois de o chunk descarregar ou o servidor reiniciar: farms com pistão
+perdiam pistões. Agora grava e lê o `blockState`, como o `PistonMovingBlockEntity` do jogo oficial; o
+que já foi salvo sem ele continua virando ar. O servidor também não manda mais os dados do bloco em
+movimento para o cliente (o jogo oficial não manda): chegavam sem o bloco e o cliente desenhava ar no
+lugar da animação, a cabeça (ou o pistão inteiro, ao recolher) sumia por 2 ticks (#217). Teste de
+unidade em `block/entities/piston.rs` (grava e lê de volta; sem `blockState` continua ar; nada vai
+para o cliente). Teste com bots `tests/bots/pistao-reinicio.sh`: com `/tick freeze`, um pistão
+recolhe e outro empurra uma pedra, o servidor salva e reinicia; sem o 0100, o pistão, a pedra e a
+cabeça viram ar.
+
 0097 a 0099 (issue #220, ainda não estão no painel) o wind charge mais perto do jogo oficial.
 0097 o wind charge não acende TNT. No jogo oficial (`BlockBehaviour.onExplosionHit`) a explosão que
 só aciona blocos nunca chama o `wasExploded`; aqui o TNT acendia e o bloco continuava no lugar, o

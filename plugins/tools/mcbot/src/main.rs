@@ -48,6 +48,7 @@
 //! `EFFECT <entity id> <effect id>` when a potion effect arrives, `RESPAWN` when the client starts over.
 //! `HEALTH <health> <food>` when the server sends the two bars.
 //! `BURST x y z` when an explosion is shown (sound and particles), `PUSHED` when the server sets this bot's own velocity.
+//! `BEDATA x y z <type>` when block entity data arrives (a sign, a chest's name, a moving piston).
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc;
@@ -839,6 +840,10 @@ fn main() {
                     // game time, then the clock updates (a day clock only comes at a join or a set)
                     let _ = r.take(8);
                     println!("TIME clocks={}", r.varint().unwrap_or(-1));
+                } else if id == cb::play::BLOCK_ENTITY_DATA.0 {
+                    // position (x 26 bits, z 26, y 12), then the block entity type
+                    let v = r.take(8).map_or(0, |b| i64::from_be_bytes(b.try_into().unwrap_or([0; 8])));
+                    println!("BEDATA {} {} {} {}", v >> 38, v << 52 >> 52, v << 26 >> 38, r.varint().unwrap_or(-1));
                 } else if id == cb::play::PLACE_GHOST_RECIPE.0 {
                     // container id, then the recipe display: its type, and for shaped the size
                     let wid = r.varint().unwrap_or(-1);
