@@ -1,0 +1,50 @@
+From c9140d398ac8c8e5499d381599d0994cff6e2ff3 Mon Sep 17 00:00:00 2001
+From: Lucas Gustavo Weber <lucao8976@gmail.com>
+Date: Sat, 2 Jan 2027 00:07:26 +0000
+Subject: [PATCH 97/99] minevates: a wind charge does not light TNT, as vanilla
+ (#220)
+
+Vanilla `BlockBehaviour.onExplosionHit` does nothing to a block hit by a `TRIGGER_BLOCK`
+explosion, so `TntBlock.wasExploded` never runs. Pumpkin called the TNT's `explode` anyway: it
+spawned a primed TNT and the block stayed in place, which duplicated TNT.
+---
+ crates/pumpkin-core/src/block/blocks/tnt.rs | 5 +++++
+ crates/pumpkin-core/src/world/explosion.rs  | 6 ++++++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/crates/pumpkin-core/src/block/blocks/tnt.rs b/crates/pumpkin-core/src/block/blocks/tnt.rs
+index 9d2d89e6c..816b28c27 100644
+--- a/crates/pumpkin-core/src/block/blocks/tnt.rs
++++ b/crates/pumpkin-core/src/block/blocks/tnt.rs
+@@ -191,6 +191,11 @@ impl BlockBehaviour for TNTBlock {
+     }
+ 
+     fn explode(&self, args: ExplodeArgs<'_>) {
++        // MINEVATES PATCH: vanilla `BlockBehaviour.onExplosionHit` never calls `wasExploded` for a
++        // `TRIGGER_BLOCK` explosion. The block stays in place, so lighting it here duplicated TNT.
++        if args.explosion.only_triggers_blocks() {
++            return;
++        }
+         // Vanilla `TntBlock.wasExploded`: gated on `GameRules.TNT_EXPLODES`, no sound.
+         if !args.world.level_info.load().game_rules.tnt_explodes {
+             return;
+diff --git a/crates/pumpkin-core/src/world/explosion.rs b/crates/pumpkin-core/src/world/explosion.rs
+index 80f5152ed..f6b9d4297 100644
+--- a/crates/pumpkin-core/src/world/explosion.rs
++++ b/crates/pumpkin-core/src/world/explosion.rs
+@@ -511,6 +511,12 @@ impl<'a> Explosion<'a> {
+         self
+     }
+ 
++    /// MINEVATES PATCH: whether it only triggers blocks (wind charge, breeze), without breaking them.
++    #[must_use]
++    pub const fn only_triggers_blocks(&self) -> bool {
++        matches!(self.block_interaction, BlockInteraction::TriggerBlock)
++    }
++
+     /// Mirrors `ServerExplosion.isSmall`.
+     #[must_use]
+     pub const fn is_small(&self) -> bool {
+-- 
+2.43.0
+

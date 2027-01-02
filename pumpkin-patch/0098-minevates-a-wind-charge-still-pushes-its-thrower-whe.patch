@@ -1,0 +1,99 @@
+From 6c5d79b50f7b81ebe0951b7087f3e276a755a061 Mon Sep 17 00:00:00 2001
+From: Lucas Gustavo Weber <lucao8976@gmail.com>
+Date: Sat, 2 Jan 2027 00:07:26 +0000
+Subject: [PATCH 98/99] minevates: a wind charge still pushes its thrower where
+ explosions are blocked (#220)
+
+Claims and regions cancel EntityExplodeEvent to keep creepers and TNT out, and the event does not
+say what exploded, so a wind charge near any claim or at the spawn vanished without push, sound or
+particles. A cancelled wind charge now still bursts and pushes whoever threw it. Blocks, mobs and
+other players stay untouched, so it opens nothing the plugins protect.
+---
+ crates/pumpkin-core/src/world/explosion.rs | 24 ++++++++++++++++++++--
+ crates/pumpkin-core/src/world/mod.rs       | 13 ++++++++----
+ 2 files changed, 31 insertions(+), 6 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/world/explosion.rs b/crates/pumpkin-core/src/world/explosion.rs
+index f6b9d4297..5202724ad 100644
+--- a/crates/pumpkin-core/src/world/explosion.rs
++++ b/crates/pumpkin-core/src/world/explosion.rs
+@@ -511,6 +511,12 @@ impl<'a> Explosion<'a> {
+         self
+     }
+ 
++    /// MINEVATES PATCH: see `World::run_explosion`.
++    #[must_use]
++    pub const fn is_from_wind_charge(&self) -> bool {
++        self.from_wind_charge
++    }
++
+     /// MINEVATES PATCH: whether it only triggers blocks (wind charge, breeze), without breaking them.
+     #[must_use]
+     pub const fn only_triggers_blocks(&self) -> bool {
+@@ -690,7 +696,18 @@ impl<'a> Explosion<'a> {
+         }
+     }
+ 
+-    fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>) {
++    /// MINEVATES PATCH: what is left of a wind charge where a plugin cancelled the explosion: it
++    /// pushes whoever threw it, and no block, mob or other player is touched.
++    pub fn push_thrower(&self, world: &Arc<World>) {
++        if let Some(thrower) = self.indirect_source() {
++            let chunks =
++                ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
++            self.damage_entities(world, &chunks, Some(thrower.get_entity().entity_id));
++        }
++    }
++
++    /// MINEVATES PATCH: `only` limits it to one entity.
++    fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>, only: Option<i32>) {
+         // Explosion is too small
+         if self.power < 1.0e-5 {
+             return;
+@@ -720,6 +737,9 @@ impl<'a> Explosion<'a> {
+         // TODO vanilla also skips the source entity, checks `doTeamsAllowDamage`, gives redirectable projectiles
+         // the damage source's owner and calls `onExplosionHit`. `Explosion` has no source yet.
+         for entity_base in entities {
++            if only.is_some_and(|id| id != entity_base.get_entity().entity_id) {
++                continue;
++            }
+             if entity_base.is_immune_to_explosion() {
+                 continue;
+             }
+@@ -905,7 +925,7 @@ impl<'a> Explosion<'a> {
+         // Covers the rays (at most 1.74 × power long) and the entity search box (2 × power + 1).
+         let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
+         let blocks = self.get_blocks_to_destroy(world, &chunks);
+-        self.damage_entities(world, &chunks);
++        self.damage_entities(world, &chunks, None);
+         drop(chunks);
+ 
+         match self.block_interaction {
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 4184315a3..aff4c2af4 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -5199,11 +5199,16 @@ impl World {
+         if let Some(server) = self.server.upgrade() {
+             event = server.plugin_manager.fire_blocking(&server, event);
+         }
+-        if event.cancelled {
++        // MINEVATES PATCH: protection plugins cancel the event to save blocks and entities from
++        // creepers and TNT. A wind charge breaks nothing: it still bursts and pushes its thrower.
++        let block_count = if !event.cancelled {
++            explosion.explode(self)
++        } else if explosion.is_from_wind_charge() {
++            explosion.push_thrower(self);
++            0
++        } else {
+             return;
+-        }
+-
+-        let block_count = explosion.explode(self);
++        };
+         let particle = explosion.particle();
+         let sound = IdOr::<SoundEvent>::Id(explosion.sound() as u16);
+         for player in self.players.load().iter() {
+-- 
+2.43.0
+

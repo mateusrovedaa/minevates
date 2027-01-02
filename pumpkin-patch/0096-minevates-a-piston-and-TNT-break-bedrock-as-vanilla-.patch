@@ -1,0 +1,1192 @@
+From 02f388aaf00f0c885f0636b1ea8fe958399fc038 Mon Sep 17 00:00:00 2001
+From: Rafael Lammel Miotti <rafaelmiotti24@gmail.com>
+Date: Wed, 30 Dec 2026 14:29:26 -0300
+Subject: [PATCH] minevates: a piston and TNT break bedrock, as vanilla (#200)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Vanilla queues piston block events (ServerLevel.blockEvent) and runs them
+after the scheduled ticks and before the entities (runBlockEvents): only
+for the block that queued them, without duplicates, until the queue is
+empty, and keeps the ones whose chunk is not loaded for a later tick. On
+retract, PistonBaseBlock.triggerEvent removes the block in front of the
+piston as it faces now, so a piston replaced in the same tick deletes
+bedrock, an end portal frame, portal blocks or an end gateway. Pumpkin
+ran every block event at the start of the next tick, from a snapshot, so
+no vanilla bedrock breaker worked.
+
+With world.vanilla_piston_block_events (off by default), piston and
+sticky piston events take that vanilla path and try_move uses the full
+checkIfExtend condition (progressO < 0.5, ticked this tick, or the tick
+is still handling blocks). Off keeps Pumpkin's order for every block
+event. Other blocks never change. The server logs a line at startup when
+the key is on. Clearing a gametest box clears piston events too
+(clearBlockEvents). The new step is measured in /perfil as "eventos de
+pistão" and is capped at 65,536 events per tick; the rest wait for the
+next tick, with a warning at most once a minute per world.
+---
+ crates/pumpkin-config/src/lib.rs              |  21 +
+ crates/pumpkin-config/src/world.rs            |  15 +
+ .../src/block/blocks/piston/piston.rs         |  21 +-
+ .../pumpkin-core/src/block/entities/piston.rs |   8 +
+ crates/pumpkin-core/src/entity/ai/mod.rs      |   9 +
+ crates/pumpkin-core/src/server/mod.rs         |   7 +
+ crates/pumpkin-core/src/world/block_placer.rs |  21 +-
+ crates/pumpkin-core/src/world/mod.rs          | 535 +++++++++++++++++-
+ .../src/world/piston_block_events.rs          | 307 ++++++++++
+ 9 files changed, 919 insertions(+), 25 deletions(-)
+ create mode 100644 crates/pumpkin-core/src/world/piston_block_events.rs
+
+diff --git a/crates/pumpkin-config/src/lib.rs b/crates/pumpkin-config/src/lib.rs
+index fddbddf1..c03e4f87 100644
+--- a/crates/pumpkin-config/src/lib.rs
++++ b/crates/pumpkin-config/src/lib.rs
+@@ -876,4 +876,25 @@ default_level_name = "my-precious-world"
+         assert!(on_disk.contains("my-precious-world"), "{on_disk}");
+         assert!(on_disk.contains("allow_nether"), "{on_disk}");
+     }
++
++    // MINEVATES PATCH: `[world] vanilla_piston_block_events` is read from pumpkin.toml and is
++    // off when the key is missing.
++    fn load_world_section(world: &str) -> PumpkinConfig {
++        let dir = tempfile::tempdir().expect("temp dir");
++        let path = dir.path().join(PumpkinConfig::get_path());
++        fs::write(&path, format!("[world]\n{world}\n")).expect("write config");
++        PumpkinConfig::load(dir.path())
++    }
++
++    #[test]
++    fn vanilla_piston_block_events_is_off_without_the_key() {
++        let config = load_world_section("autosave_ticks = 6000");
++        assert!(!config.advanced.world.vanilla_piston_block_events);
++    }
++
++    #[test]
++    fn vanilla_piston_block_events_reads_true() {
++        let config = load_world_section("vanilla_piston_block_events = true");
++        assert!(config.advanced.world.vanilla_piston_block_events);
++    }
+ }
+diff --git a/crates/pumpkin-config/src/world.rs b/crates/pumpkin-config/src/world.rs
+index e6ec7254..0d965483 100644
+--- a/crates/pumpkin-config/src/world.rs
++++ b/crates/pumpkin-config/src/world.rs
+@@ -61,6 +61,14 @@ pub struct LevelConfig {
+     #[serde(default)]
+     #[toml(default = Self::default().dab)]
+     pub dab: DabConfig,
++    /// MINEVATES PATCH: piston block events run as in vanilla (`ServerLevel.blockEvent`,
++    /// `runBlockEvents`, `doBlockEvent`): after the scheduled ticks and before the entities,
++    /// only for the block that queued them, without duplicates, until the queue is empty. This
++    /// lets the vanilla bedrock breakers work (piston + TNT). Off keeps Pumpkin's order for
++    /// every block event. Read at startup.
++    #[serde(default)]
++    #[toml(default = Self::default().vanilla_piston_block_events)]
++    pub vanilla_piston_block_events: bool,
+     // TODO: More options
+ }
+ 
+@@ -175,6 +183,7 @@ impl Default for LevelConfig {
+             unload_entities_outside_view: true,
+             monster_despawn_vertical: 0,
+             dab: DabConfig::default(), // MINEVATES PATCH: DAB, off.
++            vanilla_piston_block_events: false, // MINEVATES PATCH: off, Pumpkin's order.
+         }
+     }
+ }
+@@ -205,6 +214,12 @@ mod tests {
+         let reloaded: LevelConfig = toml::from_str(&generated).unwrap();
+         assert_eq!(reloaded.autosave_ticks, 0);
+     }
++
++    // MINEVATES PATCH: `vanilla_piston_block_events` is off unless the config turns it on.
++    #[test]
++    fn vanilla_piston_block_events_is_off_by_default() {
++        assert!(!LevelConfig::default().vanilla_piston_block_events);
++    }
+ }
+ 
+ mod unaudited_reach {
+diff --git a/crates/pumpkin-core/src/block/blocks/piston/piston.rs b/crates/pumpkin-core/src/block/blocks/piston/piston.rs
+index ed3a4ee5..c19a7982 100644
+--- a/crates/pumpkin-core/src/block/blocks/piston/piston.rs
++++ b/crates/pumpkin-core/src/block/blocks/piston/piston.rs
+@@ -227,6 +227,7 @@ impl PistonBlock {
+             last_progress: 0.0.into(),
+             extending: false,
+             source: true,
++            last_ticked: PistonBlockEntity::NEVER_TICKED.into(), // MINEVATES PATCH
+         }));
+ 
+         world.update_neighbors(pos, None);
+@@ -336,9 +337,21 @@ pub fn try_move(world: &Arc<World>, _block: &Block, block_pos: &BlockPos) {
+                 let Some(piston) = entity.as_any().downcast_ref::<PistonBlockEntity>() else {
+                     return;
+                 };
+-                if piston.extending && piston.current_progress.load() < 0.5
+-                // TODO: more stuff...
+-                {
++                // MINEVATES PATCH: with `world.vanilla_piston_block_events`, the whole vanilla
++                // `PistonBaseBlock.checkIfExtend` test: `getProgress(0)` (the progress of the
++                // previous tick) under 0.5, or the moving block already ticked this game tick, or
++                // the level is handling its scheduled ticks and block events. Off keeps
++                // Pumpkin's test.
++                let retracts_too_quickly = if world.vanilla_piston_block_events() {
++                    piston.last_progress.load() < 0.5
++                        || piston.last_ticked.load() == world.get_world_age()
++                        || world
++                            .handling_tick
++                            .load(std::sync::atomic::Ordering::Relaxed)
++                } else {
++                    piston.current_progress.load() < 0.5
++                };
++                if piston.extending && retracts_too_quickly {
+                     // Piston reduced too quickly, if its a stick piston no blocks will be dragged
+                     r#type = 2;
+                 }
+@@ -419,6 +432,7 @@ fn move_piston(
+                 last_progress: 0.0.into(),
+                 extending: extend,
+                 source: false,
++                last_ticked: PistonBlockEntity::NEVER_TICKED.into(), // MINEVATES PATCH
+             }));
+         }
+         affected_block_states.push(block_state);
+@@ -450,6 +464,7 @@ fn move_piston(
+             last_progress: 0.0.into(),
+             extending: true,
+             source: true,
++            last_ticked: PistonBlockEntity::NEVER_TICKED.into(), // MINEVATES PATCH
+         }));
+     }
+ 
+diff --git a/crates/pumpkin-core/src/block/entities/piston.rs b/crates/pumpkin-core/src/block/entities/piston.rs
+index 485cfb25..f925ee86 100644
+--- a/crates/pumpkin-core/src/block/entities/piston.rs
++++ b/crates/pumpkin-core/src/block/entities/piston.rs
+@@ -18,10 +18,15 @@ pub struct PistonBlockEntity {
+     pub last_progress: AtomicCell<f32>,
+     pub extending: bool,
+     pub source: bool,
++    /// MINEVATES PATCH: game time of the last `tick` (vanilla
++    /// `PistonMovingBlockEntity.lastTicked`), `NEVER_TICKED` before the first one.
++    pub last_ticked: AtomicCell<i64>,
+ }
+ 
+ impl PistonBlockEntity {
+     pub const ID: &'static str = "minecraft:piston";
++    /// MINEVATES PATCH: `last_ticked` of a moving piston that has not ticked yet.
++    pub const NEVER_TICKED: i64 = i64::MIN;
+ 
+     const fn movement_direction(&self) -> BlockDirection {
+         if self.extending {
+@@ -222,6 +227,8 @@ impl BlockEntity for PistonBlockEntity {
+     }
+ 
+     fn tick(&self, world: &Arc<World>) {
++        // MINEVATES PATCH: vanilla `PistonMovingBlockEntity.tick` sets `lastTicked` first.
++        self.last_ticked.store(world.get_world_age());
+         let current_progress = self.current_progress.load();
+         self.last_progress.store(current_progress);
+         if current_progress >= 1.0 {
+@@ -270,6 +277,7 @@ impl BlockEntity for PistonBlockEntity {
+             last_progress: last_progress.into(),
+             extending,
+             source,
++            last_ticked: AtomicCell::new(Self::NEVER_TICKED),
+         }
+     }
+ 
+diff --git a/crates/pumpkin-core/src/entity/ai/mod.rs b/crates/pumpkin-core/src/entity/ai/mod.rs
+index 89ec2ff1..1e1cfa97 100644
+--- a/crates/pumpkin-core/src/entity/ai/mod.rs
++++ b/crates/pumpkin-core/src/entity/ai/mod.rs
+@@ -27,6 +27,14 @@ pub(crate) mod test_support {
+ 
+     pub async fn server(
+         folder: &tempfile::TempDir,
++    ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
++        server_with_world_config(folder, LevelConfig::default()).await
++    }
++
++    /// MINEVATES PATCH: a test server with its own `[world]` section.
++    pub async fn server_with_world_config(
++        folder: &tempfile::TempDir,
++        world: LevelConfig,
+     ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
+         let basic_config = BasicConfiguration {
+             default_level_name: folder.path().to_string_lossy().into_owned(),
+@@ -40,6 +48,7 @@ pub(crate) mod test_support {
+         advanced_config.networking.java.online_mode = false;
+         advanced_config.networking.bedrock.enabled = false;
+         advanced_config.networking.bedrock.authentication.enabled = false;
++        advanced_config.world = world;
+         Server::new(
+             basic_config,
+             advanced_config,
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+index 54c7b185..4a135ea4 100644
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -552,6 +552,13 @@ impl Server {
+         server.worlds.store(Arc::new(worlds_vec));
+ 
+         info!("All worlds loaded successfully.");
++        // MINEVATES PATCH (#200): say when the vanilla piston order is on, so that a key that is
++        // misspelled (and so ignored) shows in the log.
++        if server.advanced_config.world.vanilla_piston_block_events {
++            info!(
++                "vanilla_piston_block_events is on: pistons and TNT can break bedrock, end portal frames, portals and end gateways"
++            );
++        }
+ 
+         let source = crate::command::CommandSender::Console.into_source(&server);
+         let _ = server
+diff --git a/crates/pumpkin-core/src/world/block_placer.rs b/crates/pumpkin-core/src/world/block_placer.rs
+index 453be2c9..66488fe0 100644
+--- a/crates/pumpkin-core/src/world/block_placer.rs
++++ b/crates/pumpkin-core/src/world/block_placer.rs
+@@ -11,19 +11,26 @@ use crate::world::World;
+ 
+ impl World {
+     pub fn clear_synced_block_events_in_box(&self, min: &BlockPos, max: &BlockPos) {
+-        let mut events = self
+-            .synced_block_event_queue
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        events.retain(|event| {
+-            let pos = event.pos;
++        let outside = |pos: BlockPos| {
+             pos.0.x < min.0.x
+                 || pos.0.x >= max.0.x
+                 || pos.0.y < min.0.y
+                 || pos.0.y >= max.0.y
+                 || pos.0.z < min.0.z
+                 || pos.0.z >= max.0.z
+-        });
++        };
++        let mut events = self
++            .synced_block_event_queue
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        events.retain(|event| outside(event.pos));
++        drop(events);
++        // MINEVATES PATCH: piston events have their own queue with
++        // `world.vanilla_piston_block_events`; vanilla `clearBlockEvents` clears them too.
++        self.piston_block_event_queue
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .retain(|event| outside(event.pos));
+     }
+ }
+ 
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 4184315a..3fd85ed9 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -36,6 +36,8 @@ pub mod map;
+ mod neighbor_updater;
+ pub mod patrol_spawner;
+ pub mod phantom_spawner;
++// MINEVATES PATCH: piston block events in vanilla order (`world.vanilla_piston_block_events`).
++mod piston_block_events;
+ pub mod poi_scan;
+ pub mod portal;
+ pub mod raid;
+@@ -340,6 +342,11 @@ pub struct World {
+     pub block_registry: Arc<BlockRegistry>,
+     pub server: Weak<Server>,
+     synced_block_event_queue: std::sync::Mutex<Vec<BlockEvent>>,
++    /// MINEVATES PATCH: piston block events when `world.vanilla_piston_block_events` is on.
++    piston_block_event_queue: std::sync::Mutex<piston_block_events::PistonBlockEvents>,
++    /// MINEVATES PATCH: vanilla `ServerLevel.handlingTick`, true from the scheduled ticks to the
++    /// end of the piston block events (only kept with `world.vanilla_piston_block_events`).
++    pub handling_tick: std::sync::atomic::AtomicBool,
+     /// A map of unsent block changes, keyed by block position.
+     unsent_block_changes: std::sync::Mutex<HashMap<BlockPos, BlockStateId>>,
+     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
+@@ -565,6 +572,8 @@ impl World {
+             sea_level: generation_settings.sea_level,
+             min_y: i32::from(generation_settings.shape.min_y),
+             synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
++            piston_block_event_queue: std::sync::Mutex::default(),
++            handling_tick: std::sync::atomic::AtomicBool::new(false),
+             unsent_block_changes: std::sync::Mutex::new(HashMap::new()),
+             portal_poi: std::sync::Mutex::new(portal_poi),
+             pending_portal_teleports: crossbeam::queue::SegQueue::new(),
+@@ -1374,7 +1383,31 @@ impl World {
+         true
+     }
+ 
++    /// MINEVATES PATCH: `world.vanilla_piston_block_events`; off without a server.
++    pub fn vanilla_piston_block_events(&self) -> bool {
++        self.server
++            .upgrade()
++            .is_some_and(|s| s.advanced_config.world.vanilla_piston_block_events)
++    }
++
+     pub fn add_synced_block_event(&self, pos: BlockPos, r#type: u8, data: u8) {
++        // MINEVATES PATCH: with `world.vanilla_piston_block_events`, a piston's event keeps the
++        // block that queued it and waits in its own queue, like vanilla `ServerLevel.blockEvent`.
++        if self.vanilla_piston_block_events() {
++            let block = self.get_block(&pos);
++            if block == &Block::PISTON || block == &Block::STICKY_PISTON {
++                self.piston_block_event_queue
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner)
++                    .push(piston_block_events::PistonBlockEvent {
++                        pos,
++                        block: block.id,
++                        r#type,
++                        data,
++                    });
++                return;
++            }
++        }
+         let mut queue = self
+             .synced_block_event_queue
+             .lock()
+@@ -1404,21 +1437,73 @@ impl World {
+             ) {
+                 continue;
+             }
+-            let chunk_pos = event.pos.chunk_position();
+-            self.broadcast_to_chunk_editioned(
+-                chunk_pos,
+-                &CBlockEvent::new(
+-                    event.pos,
+-                    event.r#type,
+-                    event.data,
+-                    VarInt(block.id.as_u16() as i32),
+-                ),
+-                &CBedrockBlockEvent {
+-                    block_position: event.pos,
+-                    event_type: event.r#type.into(),
+-                    event_value: event.data.into(),
+-                },
+-            );
++            // MINEVATES PATCH: the packets moved to `broadcast_block_event`, shared with
++            // `flush_piston_block_events`.
++            self.broadcast_block_event(event.pos, event.r#type, event.data, block);
++        }
++    }
++
++    /// MINEVATES PATCH: the block event packets for Java and Bedrock, once in each place that
++    /// delivers block events (the code was inline in `flush_synced_block_events`).
++    fn broadcast_block_event(&self, pos: BlockPos, r#type: u8, data: u8, block: &Block) {
++        let chunk_pos = pos.chunk_position();
++        self.broadcast_to_chunk_editioned(
++            chunk_pos,
++            &CBlockEvent::new(pos, r#type, data, VarInt(i32::from(block.id.as_u16()))),
++            &CBedrockBlockEvent {
++                block_position: pos,
++                event_type: r#type.into(),
++                event_value: data.into(),
++            },
++        );
++    }
++
++    /// MINEVATES PATCH: vanilla `ServerLevel.runBlockEvents` for pistons
++    /// ([`piston_block_events::run_until_empty`]): each event reaches the block at its position
++    /// only if that block is the one that queued it (`doBlockEvent`: the type, not the facing,
++    /// so a piston placed again facing elsewhere still retracts, as in vanilla). An event whose
++    /// chunk is not loaded waits, without loading it, for a tick when it is.
++    pub fn flush_piston_block_events(self: &Arc<Self>) {
++        use piston_block_events::{Delivery, MAX_PISTON_EVENTS_PER_TICK};
++        let held_back = piston_block_events::run_until_empty(
++            &self.piston_block_event_queue,
++            MAX_PISTON_EVENTS_PER_TICK,
++            |event| {
++                let Some(state_id) = self.get_block_state_id_if_loaded(&event.pos) else {
++                    return if self.is_in_build_limit(event.pos) {
++                        Delivery::NotLoaded
++                    } else {
++                        Delivery::Done
++                    };
++                };
++                let block = Block::from_state_id(state_id);
++                if block.id == event.block
++                    && self.block_registry.on_synced_block_event(
++                        block,
++                        self,
++                        &event.pos,
++                        event.r#type,
++                        event.data,
++                    )
++                {
++                    self.broadcast_block_event(event.pos, event.r#type, event.data, block);
++                }
++                Delivery::Done
++            },
++        );
++        if held_back > 0 {
++            let mut queue = self
++                .piston_block_event_queue
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            if queue.limit_warning_due(self.get_world_age()) {
++                let first = queue.front().map(|event| event.pos);
++                drop(queue);
++                warn!(
++                    "{held_back} piston block events in {} wait for the next tick: more than {MAX_PISTON_EVENTS_PER_TICK} in one tick (the first at {first:?}); warned at most once a minute",
++                    self.dimension.minecraft_name
++                );
++            }
+         }
+     }
+ 
+@@ -2101,10 +2186,22 @@ impl World {
+         }
+ 
+         drop(m);
++        // MINEVATES PATCH: vanilla `ServerLevel.tick` runs the block events after the scheduled,
++        // fluid and random ticks and before the entities, with `handlingTick` set across both.
++        let vanilla_pistons = self.vanilla_piston_block_events();
++        if vanilla_pistons {
++            self.handling_tick.store(true, Relaxed);
++        }
+         let t_chunks = std::time::Instant::now();
+         self.tick_chunks();
+         let chunk_elapsed = t_chunks.elapsed();
+         crate::perfil::tempo(pf, "chunks (total)", chunk_elapsed);
++        if vanilla_pistons {
++            let t_pistons = std::time::Instant::now();
++            self.flush_piston_block_events();
++            self.handling_tick.store(false, Relaxed);
++            crate::perfil::tempo(pf, "eventos de pistão", t_pistons.elapsed());
++        }
+ 
+         let players = self.players.load();
+         let player_count = players.len();
+@@ -9764,6 +9861,414 @@ mod tests {
+             .insert(chunk);
+     }
+ 
++    /// MINEVATES PATCH (#200): a test server whose `[world]` has `vanilla_piston_block_events`
++    /// as given, with chunk 0 0 loaded.
++    async fn piston_test_world(
++        folder: &tempfile::TempDir,
++        vanilla_pistons: bool,
++    ) -> Result<
++        (
++            std::sync::Arc<crate::server::Server>,
++            std::sync::Arc<super::World>,
++        ),
++        Box<dyn std::error::Error>,
++    > {
++        use crate::entity::ai::test_support;
++        use pumpkin_config::world::LevelConfig;
++        use pumpkin_data::dimension::Dimension;
++
++        let config = LevelConfig {
++            vanilla_piston_block_events: vanilla_pistons,
++            ..LevelConfig::default()
++        };
++        let server = test_support::server_with_world_config(folder, config).await?;
++        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
++        force_test_chunk(&world);
++        Ok((server, world))
++    }
++
++    fn piston_state(
++        block: &Block,
++        facing: pumpkin_data::BlockDirection,
++        extended: bool,
++    ) -> pumpkin_data::BlockStateId {
++        let mut props = pumpkin_data::block_properties::StickyPistonLikeProperties::default(block);
++        props.facing = facing.to_facing();
++        props.extended = extended;
++        props.to_state_id(block)
++    }
++
++    /// MINEVATES PATCH (#200): the vanilla manual bedrock breaker (piston + TNT), and what is left
++    /// where the target was. The steps call the `World` functions by hand, in the order that
++    /// `World::tick` runs them (a player packet cannot be sent here): this checks where each
++    /// queue delivers, not the order inside `World::tick` itself.
++    /// 1. An extended piston on top of the target, facing up, loses its power: its retract event
++    ///    is queued (what `try_move` queues; see the `try_move_*` tests).
++    /// 2. The TNT (entities, end of the tick) destroys the piston.
++    /// 3. Next tick: Pumpkin's block events.
++    /// 4. Player packets: a new piston (`replacement`), facing the target, is placed there.
++    /// 5. After the block ticks: the piston block events (vanilla `runBlockEvents`).
++    async fn manual_breaker(
++        vanilla_pistons: bool,
++        target: &Block,
++        replacement: &Block,
++    ) -> Result<&'static Block, Box<dyn std::error::Error>> {
++        use pumpkin_data::BlockDirection;
++        use pumpkin_world::world::BlockFlags;
++
++        let folder = tempfile::tempdir()?;
++        let (server, world) = piston_test_world(&folder, vanilla_pistons).await?;
++        let flags = BlockFlags::NOTIFY_LISTENERS
++            | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
++            | BlockFlags::UPDATE_KNOWN_SHAPE;
++        let target_pos = BlockPos::new(1, 64, 1);
++        let piston_pos = BlockPos::new(1, 65, 1);
++        world.set_block_state(&target_pos, target.default_state.id, flags);
++        world.set_block_state(
++            &piston_pos,
++            piston_state(&Block::PISTON, BlockDirection::Up, true),
++            flags,
++        );
++        world.add_synced_block_event(piston_pos, 1, BlockDirection::Up.to_index());
++        world.set_block_state(&piston_pos, Block::AIR.default_state.id, flags);
++        world.flush_synced_block_events();
++        world.set_block_state(
++            &piston_pos,
++            piston_state(replacement, BlockDirection::Down, false),
++            flags,
++        );
++        world.flush_piston_block_events();
++        let left = world.get_block(&target_pos);
++        server.shutdown().await;
++        Ok(left)
++    }
++
++    #[tokio::test]
++    async fn vanilla_pistons_break_bedrock_end_portal_frame_and_end_gateway()
++    -> Result<(), Box<dyn std::error::Error>> {
++        for target in [
++            &Block::BEDROCK,
++            &Block::END_PORTAL_FRAME,
++            &Block::END_GATEWAY,
++        ] {
++            let left = manual_breaker(true, target, &Block::PISTON).await?;
++            assert!(left == &Block::AIR, "{} is left, not air", left.name);
++        }
++        Ok(())
++    }
++
++    /// MINEVATES PATCH (#200): vanilla `PistonBaseBlock.triggerEvent` removes the block in front
++    /// whatever it is, portal blocks included.
++    #[tokio::test]
++    async fn vanilla_pistons_break_end_portal_and_nether_portal()
++    -> Result<(), Box<dyn std::error::Error>> {
++        for target in [&Block::END_PORTAL, &Block::NETHER_PORTAL] {
++            let left = manual_breaker(true, target, &Block::PISTON).await?;
++            assert!(left == &Block::AIR, "{} is left, not air", left.name);
++        }
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn without_the_key_the_bedrock_stays() -> Result<(), Box<dyn std::error::Error>> {
++        let left = manual_breaker(false, &Block::BEDROCK, &Block::PISTON).await?;
++        assert!(
++            left == &Block::BEDROCK,
++            "{} is left, not bedrock",
++            left.name
++        );
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn a_sticky_piston_in_place_of_a_piston_gets_no_event()
++    -> Result<(), Box<dyn std::error::Error>> {
++        // vanilla doBlockEvent: the event reaches only the block type that queued it
++        let left = manual_breaker(true, &Block::BEDROCK, &Block::STICKY_PISTON).await?;
++        assert!(
++            left == &Block::BEDROCK,
++            "{} is left, not bedrock",
++            left.name
++        );
++        Ok(())
++    }
++
++    /// MINEVATES PATCH (#200): `World::tick` runs the piston queue and turns `handling_tick`
++    /// off afterwards. Pumpkin's order would break this bedrock too: what differs is when
++    /// (see `manual_breaker`).
++    #[tokio::test]
++    async fn the_tick_runs_piston_events_with_the_key() -> Result<(), Box<dyn std::error::Error>> {
++        use pumpkin_data::BlockDirection;
++        use pumpkin_world::world::BlockFlags;
++
++        let folder = tempfile::tempdir()?;
++        let (server, world) = piston_test_world(&folder, true).await?;
++        let flags = BlockFlags::NOTIFY_LISTENERS
++            | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
++            | BlockFlags::UPDATE_KNOWN_SHAPE;
++        let target_pos = BlockPos::new(1, 64, 1);
++        let piston_pos = BlockPos::new(1, 65, 1);
++        world.set_block_state(&target_pos, Block::BEDROCK.default_state.id, flags);
++        world.set_block_state(
++            &piston_pos,
++            piston_state(&Block::PISTON, BlockDirection::Down, true),
++            flags,
++        );
++        world.add_synced_block_event(piston_pos, 1, BlockDirection::Down.to_index());
++        server.tick();
++        let left = world.get_block(&target_pos);
++        let handling = world
++            .handling_tick
++            .load(std::sync::atomic::Ordering::Relaxed);
++        server.shutdown().await;
++        assert!(left == &Block::AIR, "{} is left, not air", left.name);
++        assert!(!handling, "handling_tick is still on after the tick");
++        Ok(())
++    }
++
++    const PISTON_TEST_FLAGS: pumpkin_world::world::BlockFlags =
++        pumpkin_world::world::BlockFlags::NOTIFY_LISTENERS
++            .union(pumpkin_world::world::BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
++            .union(pumpkin_world::world::BlockFlags::UPDATE_KNOWN_SHAPE);
++
++    fn piston_queue_len(world: &super::World) -> usize {
++        world
++            .piston_block_event_queue
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .len()
++    }
++
++    fn synced_queue_len(world: &super::World) -> usize {
++        world
++            .synced_block_event_queue
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .len()
++    }
++
++    #[tokio::test]
++    async fn with_the_key_other_blocks_keep_pumpkins_queue()
++    -> Result<(), Box<dyn std::error::Error>> {
++        let folder = tempfile::tempdir()?;
++        let (server, world) = piston_test_world(&folder, true).await?;
++        let pos = BlockPos::new(1, 64, 1);
++        world.set_block_state(&pos, Block::NOTE_BLOCK.default_state.id, PISTON_TEST_FLAGS);
++        world.add_synced_block_event(pos, 0, 0);
++        let (piston, synced) = (piston_queue_len(&world), synced_queue_len(&world));
++        server.shutdown().await;
++        assert_eq!((piston, synced), (0, 1));
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn the_same_piston_event_is_queued_once() -> Result<(), Box<dyn std::error::Error>> {
++        use pumpkin_data::BlockDirection;
++        let folder = tempfile::tempdir()?;
++        let (server, world) = piston_test_world(&folder, true).await?;
++        let pos = BlockPos::new(1, 65, 1);
++        world.set_block_state(
++            &pos,
++            piston_state(&Block::PISTON, BlockDirection::Down, true),
++            PISTON_TEST_FLAGS,
++        );
++        world.add_synced_block_event(pos, 1, BlockDirection::Down.to_index());
++        world.add_synced_block_event(pos, 1, BlockDirection::Down.to_index());
++        let len = piston_queue_len(&world);
++        server.shutdown().await;
++        assert_eq!(len, 1);
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn clearing_a_box_clears_its_piston_events() -> Result<(), Box<dyn std::error::Error>> {
++        use pumpkin_data::BlockDirection;
++        let folder = tempfile::tempdir()?;
++        let (server, world) = piston_test_world(&folder, true).await?;
++        for x in [1, 9] {
++            let pos = BlockPos::new(x, 65, 1);
++            world.set_block_state(
++                &pos,
++                piston_state(&Block::PISTON, BlockDirection::Down, true),
++                PISTON_TEST_FLAGS,
++            );
++            world.add_synced_block_event(pos, 1, BlockDirection::Down.to_index());
++        }
++        world.clear_synced_block_events_in_box(&BlockPos::new(0, 60, 0), &BlockPos::new(5, 70, 5));
++        let len = piston_queue_len(&world);
++        server.shutdown().await;
++        assert_eq!(len, 1, "only the event outside the box is left");
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn a_piston_event_in_an_unloaded_chunk_waits_for_it()
++    -> Result<(), Box<dyn std::error::Error>> {
++        // vanilla runBlockEvents: blockEventsToReschedule
++        use pumpkin_data::BlockDirection;
++        use pumpkin_util::math::vector2::Vector2;
++        let folder = tempfile::tempdir()?;
++        let (server, world) = piston_test_world(&folder, true).await?;
++        let target = BlockPos::new(1, 64, 1);
++        let pos = BlockPos::new(1, 65, 1);
++        let place = |world: &std::sync::Arc<super::World>| {
++            world.set_block_state(&target, Block::BEDROCK.default_state.id, PISTON_TEST_FLAGS);
++            world.set_block_state(
++                &pos,
++                piston_state(&Block::PISTON, BlockDirection::Down, true),
++                PISTON_TEST_FLAGS,
++            );
++        };
++        place(&world);
++        world.add_synced_block_event(pos, 1, BlockDirection::Down.to_index());
++        world.level.loaded_chunks.remove(&Vector2::new(0, 0));
++        world.flush_piston_block_events();
++        let waiting = piston_queue_len(&world);
++        let reloaded = world.level.loaded_chunks.contains_key(&Vector2::new(0, 0));
++        force_test_chunk(&world);
++        place(&world);
++        world.flush_piston_block_events();
++        let left = world.get_block(&target);
++        server.shutdown().await;
++        assert_eq!(waiting, 1, "the event waits while the chunk is unloaded");
++        assert!(!reloaded, "the flush does not load the chunk");
++        assert!(left == &Block::AIR, "{} is left, not air", left.name);
++        Ok(())
++    }
++
++    /// MINEVATES PATCH (#200): the event `try_move` queues for an extended, unpowered piston whose
++    /// arm moves a block that is still on its way out (a `MOVING_PISTON` two blocks ahead):
++    /// 2 = retract too quickly (a sticky piston drops the block), 1 = normal retract.
++    async fn try_move_retract_type(
++        vanilla_pistons: bool,
++        last_progress: f32,
++        current_progress: f32,
++        ticked_this_tick: bool,
++        handling_tick: bool,
++    ) -> Result<u8, Box<dyn std::error::Error>> {
++        use crate::block::{blocks::piston::piston::try_move, entities::piston::PistonBlockEntity};
++        use pumpkin_data::{BlockDirection, block_properties::MovingPistonLikeProperties};
++        use std::sync::{Arc, atomic::Ordering::Relaxed};
++
++        let folder = tempfile::tempdir()?;
++        let (server, world) = piston_test_world(&folder, vanilla_pistons).await?;
++        let pos = BlockPos::new(1, 65, 1);
++        let moving = BlockPos::new(3, 65, 1);
++        world.set_block_state(
++            &pos,
++            piston_state(&Block::PISTON, BlockDirection::East, true),
++            PISTON_TEST_FLAGS,
++        );
++        let mut props = MovingPistonLikeProperties::default(&Block::MOVING_PISTON);
++        props.facing = BlockDirection::East.to_facing();
++        world.set_block_state(
++            &moving,
++            props.to_state_id(&Block::MOVING_PISTON),
++            PISTON_TEST_FLAGS,
++        );
++        world.add_block_entity(Arc::new(PistonBlockEntity {
++            position: moving,
++            pushed_block_state: Block::STONE.default_state,
++            facing: BlockDirection::East,
++            current_progress: current_progress.into(),
++            last_progress: last_progress.into(),
++            extending: true,
++            source: false,
++            last_ticked: if ticked_this_tick {
++                world.get_world_age()
++            } else {
++                PistonBlockEntity::NEVER_TICKED
++            }
++            .into(),
++        }));
++        world.handling_tick.store(handling_tick, Relaxed);
++        try_move(&world, &Block::PISTON, &pos);
++        let queued = if vanilla_pistons {
++            world
++                .piston_block_event_queue
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .pop_front()
++                .map(|event| event.r#type)
++        } else {
++            world
++                .synced_block_event_queue
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .last()
++                .map(|event| event.r#type)
++        };
++        server.shutdown().await;
++        queued.ok_or_else(|| "try_move queued nothing".into())
++    }
++
++    #[tokio::test]
++    async fn try_move_uses_the_progress_of_the_last_tick_with_the_key()
++    -> Result<(), Box<dyn std::error::Error>> {
++        // vanilla getProgress(0) is progressO; Pumpkin's old test read the current progress
++        assert_eq!(
++            try_move_retract_type(true, 0.0, 0.6, false, false).await?,
++            2
++        );
++        assert_eq!(
++            try_move_retract_type(false, 0.0, 0.6, false, false).await?,
++            1
++        );
++        assert_eq!(
++            try_move_retract_type(false, 0.6, 0.4, false, false).await?,
++            2
++        );
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn try_move_retracts_too_quickly_when_the_arm_ticked_this_tick()
++    -> Result<(), Box<dyn std::error::Error>> {
++        assert_eq!(try_move_retract_type(true, 0.6, 0.6, true, false).await?, 2);
++        assert_eq!(
++            try_move_retract_type(true, 0.6, 0.6, false, false).await?,
++            1
++        );
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn try_move_retracts_too_quickly_while_the_world_handles_its_ticks()
++    -> Result<(), Box<dyn std::error::Error>> {
++        assert_eq!(try_move_retract_type(true, 0.6, 0.6, false, true).await?, 2);
++        assert_eq!(
++            try_move_retract_type(false, 0.6, 0.6, false, true).await?,
++            1
++        );
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn a_moving_piston_records_the_tick_it_ticked() -> Result<(), Box<dyn std::error::Error>>
++    {
++        use crate::block::entities::{BlockEntity, piston::PistonBlockEntity};
++        use pumpkin_data::BlockDirection;
++        use std::sync::Arc;
++
++        let folder = tempfile::tempdir()?;
++        let (server, world) = piston_test_world(&folder, true).await?;
++        let moving = Arc::new(PistonBlockEntity {
++            position: BlockPos::new(3, 65, 1),
++            pushed_block_state: Block::STONE.default_state,
++            facing: BlockDirection::East,
++            current_progress: 0.0.into(),
++            last_progress: 0.0.into(),
++            extending: true,
++            source: false,
++            last_ticked: PistonBlockEntity::NEVER_TICKED.into(),
++        });
++        moving.tick(&world);
++        let (ticked, age) = (moving.last_ticked.load(), world.get_world_age());
++        server.shutdown().await;
++        assert_eq!(ticked, age);
++        Ok(())
++    }
++
+     #[tokio::test]
+     async fn mounted_wither_ticks_in_peaceful_only_if_its_vehicle_goes_first()
+     -> Result<(), Box<dyn std::error::Error>> {
+diff --git a/crates/pumpkin-core/src/world/piston_block_events.rs b/crates/pumpkin-core/src/world/piston_block_events.rs
+new file mode 100644
+index 00000000..263b2798
+--- /dev/null
++++ b/crates/pumpkin-core/src/world/piston_block_events.rs
+@@ -0,0 +1,307 @@
++//! MINEVATES PATCH: the queue of piston block events, as vanilla `ServerLevel.blockEvents`
++//! keeps them: in arrival order, with the block that queued each one, and never the same event
++//! twice (vanilla uses an `ObjectLinkedOpenHashSet<BlockEventData>`).
++
++use std::collections::VecDeque;
++use std::sync::{Mutex, MutexGuard, PoisonError};
++
++use pumpkin_data::BlockId;
++use pumpkin_util::math::position::BlockPos;
++use rustc_hash::FxHashSet;
++
++/// Most piston events delivered in one tick. Vanilla has no limit; this only stops a
++/// pathological contraption that queues events forever from hanging the tick.
++pub const MAX_PISTON_EVENTS_PER_TICK: usize = 65_536;
++
++/// Ticks between two warnings that the limit was hit, in one world: a minute.
++const LIMIT_WARNING_TICKS: i64 = 1200;
++
++/// A piston block event and the block that queued it (vanilla `BlockEventData`).
++#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
++pub struct PistonBlockEvent {
++    pub pos: BlockPos,
++    pub block: BlockId,
++    pub r#type: u8,
++    pub data: u8,
++}
++
++/// Piston block events in arrival order, without duplicates.
++#[derive(Default)]
++pub struct PistonBlockEvents {
++    order: VecDeque<PistonBlockEvent>,
++    queued: FxHashSet<PistonBlockEvent>,
++    /// World age of the last warning that [`MAX_PISTON_EVENTS_PER_TICK`] was hit.
++    limit_warned_at: Option<i64>,
++}
++
++/// What became of an event handed to the block.
++pub enum Delivery {
++    /// Delivered, or dropped because another block is there now (vanilla `doBlockEvent`).
++    Done,
++    /// Its chunk is not loaded: it waits for a later tick (vanilla `blockEventsToReschedule`).
++    NotLoaded,
++}
++
++fn lock(queue: &Mutex<PistonBlockEvents>) -> MutexGuard<'_, PistonBlockEvents> {
++    queue.lock().unwrap_or_else(PoisonError::into_inner)
++}
++
++/// Vanilla `ServerLevel.runBlockEvents`: hands the oldest event to `deliver` until the queue is
++/// empty, so events queued meanwhile run in this call too. The lock is held only to take each
++/// event, since `deliver` can queue others. Events whose chunk is not loaded go back after the
++/// loop. After `limit` events the rest stay, in order, for the next tick; returns how many.
++pub fn run_until_empty(
++    queue: &Mutex<PistonBlockEvents>,
++    limit: usize,
++    mut deliver: impl FnMut(PistonBlockEvent) -> Delivery,
++) -> usize {
++    let mut delivered = 0;
++    let mut not_loaded = Vec::new();
++    let held_back = loop {
++        let Some(event) = lock(queue).pop_front() else {
++            break 0;
++        };
++        if delivered == limit {
++            let mut queue = lock(queue);
++            queue.push_front(event);
++            break queue.len();
++        }
++        delivered += 1;
++        if matches!(deliver(event), Delivery::NotLoaded) {
++            not_loaded.push(event);
++        }
++    };
++    if !not_loaded.is_empty() {
++        let mut queue = lock(queue);
++        for event in not_loaded {
++            queue.push(event);
++        }
++    }
++    held_back
++}
++
++impl PistonBlockEvents {
++    /// Queues `event`; `false` when the same event is already waiting.
++    pub fn push(&mut self, event: PistonBlockEvent) -> bool {
++        if !self.queued.insert(event) {
++            return false;
++        }
++        self.order.push_back(event);
++        true
++    }
++
++    /// The oldest waiting event.
++    pub fn pop_front(&mut self) -> Option<PistonBlockEvent> {
++        let event = self.order.pop_front()?;
++        self.queued.remove(&event);
++        Some(event)
++    }
++
++    /// Puts back, first in line, an event taken with [`Self::pop_front`] and not delivered.
++    pub fn push_front(&mut self, event: PistonBlockEvent) {
++        if self.queued.insert(event) {
++            self.order.push_front(event);
++        }
++    }
++
++    /// Keeps only the events for which `keep` is true (vanilla `clearBlockEvents`).
++    pub fn retain(&mut self, mut keep: impl FnMut(&PistonBlockEvent) -> bool) {
++        self.order.retain(|event| keep(event));
++        self.queued = self.order.iter().copied().collect();
++    }
++
++    /// The oldest waiting event, without taking it.
++    pub fn front(&self) -> Option<&PistonBlockEvent> {
++        self.order.front()
++    }
++
++    #[allow(clippy::len_without_is_empty)] // `is_empty` is only for the tests
++    pub fn len(&self) -> usize {
++        self.order.len()
++    }
++
++    /// `true` at most once a minute of world age: whether to warn that the limit was hit.
++    pub fn limit_warning_due(&mut self, world_age: i64) -> bool {
++        let due = self
++            .limit_warned_at
++            .is_none_or(|at| world_age < at || world_age - at >= LIMIT_WARNING_TICKS);
++        if due {
++            self.limit_warned_at = Some(world_age);
++        }
++        due
++    }
++
++    #[cfg(test)]
++    pub fn is_empty(&self) -> bool {
++        self.order.is_empty()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use pumpkin_data::Block;
++    use pumpkin_util::math::position::BlockPos;
++    use std::sync::Mutex;
++
++    fn event(x: i32, r#type: u8) -> PistonBlockEvent {
++        PistonBlockEvent {
++            pos: BlockPos::new(x, 64, 0),
++            block: Block::PISTON.id,
++            r#type,
++            data: 1,
++        }
++    }
++
++    #[test]
++    fn push_ignores_an_identical_event() {
++        let mut queue = PistonBlockEvents::default();
++        assert!(queue.push(event(0, 1)));
++        assert!(!queue.push(event(0, 1)));
++        assert_eq!(queue.pop_front(), Some(event(0, 1)));
++        assert_eq!(queue.pop_front(), None);
++        assert!(queue.is_empty());
++    }
++
++    #[test]
++    fn same_place_other_type_is_kept_in_order() {
++        let mut queue = PistonBlockEvents::default();
++        assert!(queue.push(event(0, 0)));
++        assert!(queue.push(event(0, 1)));
++        assert_eq!(queue.pop_front(), Some(event(0, 0)));
++        assert_eq!(queue.pop_front(), Some(event(0, 1)));
++    }
++
++    #[test]
++    fn events_leave_in_arrival_order() {
++        let mut queue = PistonBlockEvents::default();
++        for x in [3, 1, 2] {
++            queue.push(event(x, 1));
++        }
++        let order: Vec<i32> = std::iter::from_fn(|| queue.pop_front())
++            .map(|e| e.pos.0.x)
++            .collect();
++        assert_eq!(order, [3, 1, 2]);
++    }
++
++    #[test]
++    fn an_event_that_left_can_come_back() {
++        let mut queue = PistonBlockEvents::default();
++        queue.push(event(0, 1));
++        queue.pop_front();
++        assert!(queue.push(event(0, 1)));
++        assert!(!queue.is_empty());
++    }
++
++    #[test]
++    fn push_front_puts_an_event_back_first() {
++        let mut queue = PistonBlockEvents::default();
++        queue.push(event(0, 1));
++        queue.push(event(1, 1));
++        let first = queue.pop_front().unwrap();
++        queue.push_front(first);
++        assert!(!queue.push(event(0, 1)), "it is waiting again");
++        assert_eq!(queue.pop_front(), Some(event(0, 1)));
++        assert_eq!(queue.pop_front(), Some(event(1, 1)));
++    }
++
++    fn run(
++        queue: &Mutex<PistonBlockEvents>,
++        limit: usize,
++        deliver: impl FnMut(PistonBlockEvent) -> Delivery,
++    ) -> usize {
++        run_until_empty(queue, limit, deliver)
++    }
++
++    #[test]
++    fn an_event_queued_while_running_runs_in_the_same_run() {
++        // vanilla runBlockEvents loops until the queue is empty
++        let queue = Mutex::new(PistonBlockEvents::default());
++        queue.lock().unwrap().push(event(0, 0));
++        let mut seen = Vec::new();
++        let held_back = run(&queue, 100, |e| {
++            seen.push(e.pos.0.x);
++            if e.pos.0.x < 3 {
++                queue.lock().unwrap().push(event(e.pos.0.x + 1, 0));
++            }
++            Delivery::Done
++        });
++        assert_eq!(seen, [0, 1, 2, 3]);
++        assert_eq!(held_back, 0);
++        assert!(queue.lock().unwrap().is_empty());
++    }
++
++    #[test]
++    fn the_limit_leaves_the_rest_for_the_next_tick_in_order() {
++        let queue = Mutex::new(PistonBlockEvents::default());
++        for x in 0..5 {
++            queue.lock().unwrap().push(event(x, 1));
++        }
++        let mut seen = Vec::new();
++        let held_back = run(&queue, 3, |e| {
++            seen.push(e.pos.0.x);
++            Delivery::Done
++        });
++        assert_eq!(seen, [0, 1, 2]);
++        assert_eq!(held_back, 2);
++        let mut queue = queue.into_inner().unwrap();
++        assert_eq!(queue.pop_front(), Some(event(3, 1)));
++        assert_eq!(queue.pop_front(), Some(event(4, 1)));
++    }
++
++    #[test]
++    fn an_event_whose_chunk_is_not_loaded_waits_for_a_later_tick() {
++        // vanilla blockEventsToReschedule: tried once per tick, kept until the chunk is back
++        let queue = Mutex::new(PistonBlockEvents::default());
++        queue.lock().unwrap().push(event(0, 1));
++        queue.lock().unwrap().push(event(1, 1));
++        let mut tries = 0;
++        let held_back = run(&queue, 100, |e| {
++            if e.pos.0.x == 0 {
++                tries += 1;
++                Delivery::NotLoaded
++            } else {
++                Delivery::Done
++            }
++        });
++        assert_eq!(tries, 1);
++        assert_eq!(held_back, 0);
++        let mut queue = queue.into_inner().unwrap();
++        assert_eq!(queue.pop_front(), Some(event(0, 1)));
++        assert_eq!(queue.pop_front(), None);
++    }
++
++    #[test]
++    fn retain_drops_events_and_they_can_be_queued_again() {
++        let mut queue = PistonBlockEvents::default();
++        queue.push(event(0, 1));
++        queue.push(event(5, 1));
++        queue.retain(|e| e.pos.0.x != 0);
++        assert!(
++            queue.push(event(0, 1)),
++            "the dropped event is not waiting any more"
++        );
++        assert_eq!(queue.pop_front(), Some(event(5, 1)));
++        assert_eq!(queue.pop_front(), Some(event(0, 1)));
++    }
++
++    #[test]
++    fn the_limit_warning_comes_at_most_once_a_minute() {
++        let mut queue = PistonBlockEvents::default();
++        assert!(queue.limit_warning_due(100));
++        assert!(!queue.limit_warning_due(101));
++        assert!(!queue.limit_warning_due(100 + 1199));
++        assert!(queue.limit_warning_due(100 + 1200));
++    }
++
++    #[test]
++    fn sticky_and_normal_piston_events_differ() {
++        let mut queue = PistonBlockEvents::default();
++        let sticky = PistonBlockEvent {
++            block: Block::STICKY_PISTON.id,
++            ..event(0, 1)
++        };
++        assert!(queue.push(event(0, 1)));
++        assert!(queue.push(sticky));
++    }
++}
+-- 
+2.53.0
+

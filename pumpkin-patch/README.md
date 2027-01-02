@@ -346,6 +346,68 @@ para o cliente). Teste com bots `tests/bots/pistao-reinicio.sh`: com `/tick free
 recolhe e outro empurra uma pedra, o servidor salva e reinicia; sem o 0100, o pistão, a pedra e a
 cabeça viram ar.
 
+0097 a 0099 (issue #220, ainda não estão no painel) o wind charge mais perto do jogo oficial.
+0097 o wind charge não acende TNT. No jogo oficial (`BlockBehaviour.onExplosionHit`) a explosão que
+só aciona blocos nunca chama o `wasExploded`; aqui o TNT acendia e o bloco continuava no lugar, o
+que duplicava TNT. Vale também para o vento do Breeze.
+0098 perto de Terreno, no spawn e na arena o wind charge estoura (som e partícula) e empurra quem
+jogou. O claims e o regions cancelam o `EntityExplodeEvent` por causa de creeper e TNT, e o evento
+não diz o que explodiu, então a bola sumia sem fazer nada. Agora, com o evento cancelado, o Pumpkin
+ainda empurra quem jogou, e só ele: blocos, mobs e outros jogadores não são tocados, para ninguém
+tirar animal do cercado dos outros. Fora dessas áreas ela empurra todos, como no jogo oficial. O
+vento do Breeze continua barrado, e os plugins não mudam.
+0099 a bola sai com o movimento de quem joga somado (`Projectile.shootFromRotation`, como o tridente
+já fazia).
+Ficam para a 26.4.1: porta, alçapão, portão, botão, alavanca e sino acionados pelo wind charge, e o
+empurrão somado ao movimento no cliente. Teste com bots `tests/bots/wind-charge.sh` (o `mcbot` mostra
+`BURST` quando vê uma explosão e `PUSHED` quando é empurrado).
+
+0096 (issue #200, ainda não está no painel, desligado por padrão) pistão e TNT quebram bedrock, a
+moldura do portal do End, o portal e o end gateway, como no jogo oficial. No jogo oficial o evento
+do pistão entra numa fila (`ServerLevel.blockEvent`) que roda depois dos ticks agendados e antes das
+entidades (`runBlockEvents`), até esvaziar, sem repetidos, e só chega ao bloco se ele ainda é do
+mesmo tipo (`doBlockEvent`); ao recolher, o pistão apaga o bloco na frente de onde ele aponta agora
+(`PistonBaseBlock.triggerEvent`). Com um pistão trocado por outro no meio, o bloco apagado pode ser a
+bedrock. O Pumpkin rodava todos os eventos de bloco no começo do tick seguinte, antes dos pacotes dos
+jogadores, e nenhuma montagem de quebrar bedrock funcionava. Com
+`vanilla_piston_block_events = true` em `[world]` do `pumpkin.toml` (lido só ao ligar), os eventos
+do pistão e do pistão grudento seguem a ordem do jogo oficial, e o `try_move` usa a condição inteira
+do `checkIfExtend`; os outros blocos não mudam. O evento de um chunk que não está carregado espera
+um tick em que ele esteja (`blockEventsToReschedule`), sem carregar o chunk, e limpar a área de um
+gametest limpa também os eventos de pistão (`clearBlockEvents`). Ao ligar, o servidor escreve no log
+`vanilla_piston_block_events is on`; se a linha não aparecer, confira se o binário tem este patch e
+se a chave está escrita certo e dentro de `[world]` (o Pumpkin ignora chave desconhecida sem avisar). Com `false` (o padrão no código e no `server/pumpkin.toml`),
+nada muda. Antes de ligar: proteger com região de admin o portal da fortaleza, a ilha principal do
+End e o spawn. Testes de unidade em `world/mod.rs`:
+- a montagem manual da Wiki, chamando as funções do mundo na ordem do tick: com a chave, bedrock,
+  moldura, end gateway e os portais do End e do Nether somem; sem a chave, a bedrock fica; um
+  pistão grudento no lugar do pistão não recebe o evento;
+- as três condições do `try_move`, com e sem a chave;
+- o pistão em movimento guarda o tick em que andou;
+- os outros blocos continuam na fila do Pumpkin;
+- evento repetido entra uma vez só;
+- o gametest limpa a fila;
+- chunk descarregado guarda o evento.
+
+No lab, com o cliente 26.3, a montagem manual da Wiki (alavanca + TNT) em volta de um end gateway
+o quebra com a chave ligada e o deixa com ela desligada.
+
+Testes em `world/piston_block_events.rs`: a fila não guarda repetidos e entrega em ordem, um evento
+que chega no meio roda no mesmo tick, o limite deixa o resto em ordem e o aviso sai no máximo uma vez
+por minuto. Sem o patch (a chave ignorada, o `try_move` antigo, sem guardar o tick, chunk descartado),
+o teste correspondente falha. Teste com bots `tests/bots/pistao-comum.sh`: com a chave ligada e
+desligada, o pistão empurra e recolhe e o grudento puxa a pedra, como sem o patch, e o log mostra a
+linha da chave só quando ela está ligada. Teste com bots `tests/bots/bedrock-pistao.sh`: a montagem
+manual da Wiki com o bot no lugar do autoclicker (ele tenta pôr um pistão virado para baixo a cada
+20 ms enquanto a TNT explode). A explosão quebra os blocos em ordem sorteada, e só há evento quando a
+alavanca some antes do pistão, então cada rodada tenta de novo: com a chave, a bedrock, a moldura do
+portal do End e o end gateway somem, cada um em até 15 tentativas; sem ela, a bedrock fica nas 8. No
+binário sem o patch, os três ficam em todas. `/perfil` com 20 pistões num relógio de
+observadores: tick de 7,9 ms sem o patch, 7,8 ms com a chave desligada e 7,5 ms com ela ligada (a
+diferença entre as rodadas é ruído); a fase nova "eventos de pistão" leva 0,03 ms por tick (máx 0,3). No máximo 65.536 eventos de
+pistão por tick; o resto fica para o tick seguinte, com um aviso no log (no máximo um por minuto em
+cada mundo, com quantos esperam e onde está o primeiro). 
+
 0095 (issue #197, ainda não está no painel) a garrafa agourenta que sai de loot vem com o nível
 sorteado, como no jogo oficial (`SetOminousBottleAmplifierFunction`): capitão saqueador I a V, cofre
 da trial chamber I ou II, cofre agourento III a V. O leitor de loot não conhecia a função
