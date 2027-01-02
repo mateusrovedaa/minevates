@@ -342,6 +342,19 @@ No Pumpkin nada disso acontecia, e a farm de wither rose não dava rosa nenhuma.
 `tests/bots/wither-rose.sh`: rosa na grama, item na pedra e com `mob_griefing` desligado, rosa pela
 morte do efeito depois do Wither, nada sem o Wither; sem o 0094, os quatro casos com rosa falham.
 
+0093 (issue #181, ainda não está no painel) clicar numa receita do livro sem ter todos os
+ingredientes mostra a receita fantasma, como no jogo oficial: a grade fica vazia e aparecem todos os
+ingredientes, os que faltam em vermelho. O Pumpkin punha na grade só os ingredientes que o jogador
+tinha e nunca mandava a receita fantasma: o `CPlaceGhostRecipe` ainda escrevia a receita como texto,
+o formato de antes da 1.21.2. Segue o `ServerPlaceRecipe.tryPlaceRecipe` do jogo oficial: a receita
+só vai para a grade quando dá para fazer pelo menos uma vez (contando o que já estava na grade);
+senão o servidor manda o `ClientboundPlaceGhostRecipePacket` com o mesmo `RecipeDisplay` que o livro
+de receitas recebeu (`CPlaceGhostRecipeDisplay`). Clicar de novo, ou com shift, também não passa do
+que o jogador consegue fazer. Teste com bots `tests/bots/receita-fantasma.sh` (o `mcbot` ganhou o
+passo `recipe` e a linha `GHOST`): com só o graveto, a tocha não põe nada na grade e chega a receita
+fantasma; com graveto e carvão, os dois vão para a grade; sem o 0093, o graveto vai sozinho para a
+grade e nada mais chega.
+
 0092 (issue #166, ainda não está no painel) a flecha do jogador no mapa aponta para onde ele olha,
 como no jogo oficial. A direção do ícone vai de 0 a 15, em passos de 22,5 graus (0 = sul). O jogo
 oficial (`MapItemSavedData.calculateRotation`) afasta o yaw de zero em 8 graus antes de converter

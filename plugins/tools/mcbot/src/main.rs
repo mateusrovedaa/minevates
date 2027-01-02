@@ -16,6 +16,9 @@
 //!   click <slot> [button] [mode]  (in the window the server opened)   closewin
 //!   button <id>  (press a button of the open window, e.g. an enchanting table offer 0-2)
 //!   trade <i>  (pick villager offer i in the open merchant window; then `click 2 0 1` buys)
+//!   recipe <display id> [1 = max]  (click a recipe in the recipe book of the open window, or of
+//!   the inventory with no window open; a ghost recipe prints `GHOST <window> <display type>
+//!   [<width>x<height>]`, with 0 = shapeless, 1 = shaped, 2 = furnace)
 //!   beacon <effect id> [effect id]  (choose the effects in an open beacon; speed is 0)
 //!   useitem [yaw] [pitch] [hand 1 = off]  (right click into the air with the held item; pitch 90 = down)
 //!   shoot [yaw] [pitch] [seconds]  (aim, draw a held bow/trident, hold, and release)
@@ -826,6 +829,17 @@ fn main() {
                     // game time, then the clock updates (a day clock only comes at a join or a set)
                     let _ = r.take(8);
                     println!("TIME clocks={}", r.varint().unwrap_or(-1));
+                } else if id == cb::play::PLACE_GHOST_RECIPE.0 {
+                    // container id, then the recipe display: its type, and for shaped the size
+                    let wid = r.varint().unwrap_or(-1);
+                    let kind = r.varint().unwrap_or(-1);
+                    if kind == 1 {
+                        let w = r.varint().unwrap_or(-1);
+                        let h = r.varint().unwrap_or(-1);
+                        println!("GHOST {wid} {kind} {w}x{h}");
+                    } else {
+                        println!("GHOST {wid} {kind}");
+                    }
                 } else if id == cb::play::MAP_ITEM_DATA.0 {
                     // map id, scale, locked, optional icons, then the patch: columns, rows, x, z, data
                     let map = r.varint().unwrap_or(-1);
@@ -1039,6 +1053,19 @@ fn main() {
                     b.push(0); // nothing predicted on the cursor
                     let _ = conn.lock().unwrap().send(sb::play::CONTAINER_CLICK.0, &b);
                     println!("CLICKED {wid} {slot}");
+                }
+            }
+            "recipe" => {
+                // recipe <display id> [1 = max]: click a recipe in the recipe book
+                let v: Vec<i32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                if let Some(id) = v.first() {
+                    let (wid, _) = *window.lock().unwrap();
+                    let mut b = Vec::new();
+                    put_varint(&mut b, wid);
+                    put_varint(&mut b, *id);
+                    b.push(u8::from(v.get(1).copied().unwrap_or(0) == 1));
+                    let _ = conn.lock().unwrap().send(sb::play::PLACE_RECIPE.0, &b);
+                    println!("RECIPE {wid} {id}");
                 }
             }
             "trade" => {

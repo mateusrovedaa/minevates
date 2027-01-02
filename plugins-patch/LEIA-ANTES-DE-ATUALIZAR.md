@@ -347,6 +347,12 @@ no PR #4877). Por isso o servidor continua aceitando só o Minecraft 26.3.
   `pumpkin.toml`. Para instalar: o `.wasm`, o `config.toml`, o `pumpkin.toml` e o item
   `minecraft:spawner` da `shop.toml`, na mesma vez.
 
+- `tools/mcbot` (ferramenta dos testes com bots, não vai para o servidor): o passo
+  `recipe <número> [1 = máximo]` clica numa receita do livro de receitas (da janela aberta, ou do
+  inventário sem janela), e a receita fantasma que chega aparece como `GHOST <janela> <tipo>
+  [<largura>x<altura>]` (0 = sem forma, 1 = com forma, 2 = fornalha). Teste:
+  `tests/bots/receita-fantasma.sh` (issue #181, patch 0093 do Pumpkin).
+
 O `basics` oficial não pergunta ao `clans` qual é a tag, e o `clans` oficial
 não tem cor de tag.
 

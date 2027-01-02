@@ -1,0 +1,445 @@
+From 2dd0dc8987120fed30e72dddb4e4e338cc968e2c Mon Sep 17 00:00:00 2001
+From: Guto <Gustavorizzonklein@gmail.com>
+Date: Mon, 28 Dec 2026 19:24:36 -0300
+Subject: [PATCH] minevates: a recipe the player cannot craft shows as a ghost
+ recipe, as vanilla (#181)
+
+Clicking a recipe in the recipe book without all the ingredients put
+only the ingredients the player had in the grid, and the client never
+showed the rest. Like vanilla ServerPlaceRecipe.tryPlaceRecipe, the
+recipe is placed only when the player can craft it at least once;
+otherwise the grid is left empty and the server sends the ghost recipe
+(ClientboundPlaceGhostRecipePacket: container id and the recipe display,
+the same one the recipe book got). CPlaceGhostRecipe still wrote the
+recipe as a string, the format from before 1.21.2, and was never sent.
+---
+ .../src/net/java/play/place_recipe.rs         |  28 ++-
+ .../src/java/client/play/recipe_book_add.rs   | 187 +++++++++++++++++-
+ 2 files changed, 203 insertions(+), 12 deletions(-)
+
+diff --git a/crates/pumpkin-core/src/net/java/play/place_recipe.rs b/crates/pumpkin-core/src/net/java/play/place_recipe.rs
+index 66ca2421d..8ee8475f8 100644
+--- a/crates/pumpkin-core/src/net/java/play/place_recipe.rs
++++ b/crates/pumpkin-core/src/net/java/play/place_recipe.rs
+@@ -46,7 +46,7 @@ impl JavaClient {
+         let cooking_display_count = RECIPES_COOKING.len();
+         let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+ 
+-        let (window_type, grid_width, crafting_inv) = {
++        let (window_type, grid_width, crafting_inv, sync_id) = {
+             let screen_handler_arc = player
+                 .current_screen_handler
+                 .lock()
+@@ -56,21 +56,25 @@ impl JavaClient {
+                 .lock()
+                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+             let win_type = handler.window_type();
++            let sync_id = handler.sync_id();
+             match win_type {
+                 Some(WindowType::Crafting) => (
+                     win_type,
+                     3usize,
+                     handler.get_behaviour().slots[1].get_inventory(),
++                    sync_id,
+                 ),
+                 None => (
+                     win_type,
+                     2usize,
+                     handler.get_behaviour().slots[1].get_inventory(),
++                    sync_id,
+                 ),
+                 Some(WindowType::Furnace | WindowType::BlastFurnace | WindowType::Smoker) => (
+                     win_type,
+                     1usize,
+                     handler.get_behaviour().slots[0].get_inventory(),
++                    sync_id,
+                 ),
+                 _ => return,
+             }
+@@ -243,12 +247,18 @@ impl JavaClient {
+         // Determine how many of each ingredient to place per slot.
+         let active_ingredients: Vec<GenericIngredient<'_>> =
+             ingredient_slots.iter().flatten().copied().collect();
++        // MINEVATES PATCH: like vanilla `ServerPlaceRecipe.tryPlaceRecipe`, place the recipe only
++        // when the player can craft it at least once (the grid was already emptied into the
++        // inventory, as vanilla counts both). Otherwise the grid stays empty and the client gets
++        // the ghost recipe, which shows every ingredient, the missing ones in red. Pumpkin placed
++        // only the ingredients the player had and never sent the ghost recipe (issue #181).
++        let craftable = compute_biggest_craftable(&active_ingredients, &player.inventory);
+         let amount_to_craft = if use_max {
+-            compute_biggest_craftable(&active_ingredients, &player.inventory)
++            craftable
+         } else if recipe_matches {
+-            current_min.saturating_add(1)
++            current_min.saturating_add(1).min(craftable)
+         } else {
+-            1
++            craftable.min(1)
+         };
+ 
+         if amount_to_craft == 0 {
+@@ -261,6 +271,16 @@ impl JavaClient {
+                 .lock()
+                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                 .send_content_updates();
++            // MINEVATES PATCH: the ghost recipe, as vanilla `PostPlaceAction.PLACE_GHOST_RECIPE`
++            if craftable == 0 {
++                self.try_send_packet(
++                    &pumpkin_protocol::java::client::play::CPlaceGhostRecipeDisplay {
++                        window_id: i32::from(sync_id),
++                        display_id: target_id,
++                        dynamic_recipes: &dynamic_recipes,
++                    },
++                );
++            }
+             return;
+         }
+ 
+diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+index 449b71375..9c48d0f1c 100644
+--- a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+@@ -1,6 +1,6 @@
+ use pumpkin_data::item::Item;
+ use pumpkin_data::item_stack::ItemStack;
+-use pumpkin_data::packet::clientbound::play::RECIPE_BOOK_ADD;
++use pumpkin_data::packet::clientbound::play::{PLACE_GHOST_RECIPE, RECIPE_BOOK_ADD};
+ use pumpkin_data::recipes::{
+     CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
+     RECIPES_STONECUTTING, RecipeCategoryTypes, RecipeIngredientTypes, RecipeResultStruct,
+@@ -337,6 +337,7 @@ fn write_entry(
+     campfire: &Item,
+     crafting_recipe: Option<&CraftingRecipeTypes>,
+     cooking_recipe: Option<(&CookingRecipeType, i32)>,
++    display_only: bool,
+ ) -> Result<bool, WritingError> {
+     if let Some(recipe) = crafting_recipe {
+         match recipe {
+@@ -352,7 +353,9 @@ fn write_entry(
+                 let width = pattern.first().map_or(0, |r| r.len()) as i32;
+ 
+                 // RecipeDisplayId
+-                write.write_var_int(&VarInt(display_id))?;
++                if !display_only {
++                    write.write_var_int(&VarInt(display_id))?;
++                }
+                 // RecipeDisplay type = shaped (1)
+                 write.write_var_int(&VarInt(RECIPE_DISPLAY_SHAPED))?;
+                 // width, height
+@@ -375,6 +378,9 @@ fn write_entry(
+                 write_result_slot_display(write, result, version)?;
+                 // craftingStation
+                 write_item_slot_display(write, crafting_table, version)?;
++                if display_only {
++                    return Ok(true);
++                }
+                 // group: OptionalVarInt
+                 write_optional_var_int(write, group_id)?;
+                 // category
+@@ -403,7 +409,9 @@ fn write_entry(
+                 ..
+             } => {
+                 // RecipeDisplayId
+-                write.write_var_int(&VarInt(display_id))?;
++                if !display_only {
++                    write.write_var_int(&VarInt(display_id))?;
++                }
+                 // RecipeDisplay type = shapeless (0)
+                 write.write_var_int(&VarInt(RECIPE_DISPLAY_SHAPELESS))?;
+                 // ingredients list
+@@ -415,6 +423,9 @@ fn write_entry(
+                 write_result_slot_display(write, result, version)?;
+                 // craftingStation
+                 write_item_slot_display(write, crafting_table, version)?;
++                if display_only {
++                    return Ok(true);
++                }
+                 // group: OptionalVarInt
+                 write_optional_var_int(write, group_id)?;
+                 // category
+@@ -434,7 +445,9 @@ fn write_entry(
+                 ..
+             } => {
+                 // Transmute shown as shapeless with 2 ingredients
+-                write.write_var_int(&VarInt(display_id))?;
++                if !display_only {
++                    write.write_var_int(&VarInt(display_id))?;
++                }
+                 write.write_var_int(&VarInt(RECIPE_DISPLAY_SHAPELESS))?;
+                 // 2 ingredients
+                 write.write_var_int(&VarInt(2))?;
+@@ -442,6 +455,9 @@ fn write_entry(
+                 write_ingredient_slot_display(write, material, version)?;
+                 write_result_slot_display(write, result, version)?;
+                 write_item_slot_display(write, crafting_table, version)?;
++                if display_only {
++                    return Ok(true);
++                }
+                 write_optional_var_int(write, group_id)?;
+                 write.write_var_int(&VarInt(crafting_category(category)))?;
+                 // craftingRequirements: input + material
+@@ -465,7 +481,9 @@ fn write_entry(
+             CookingRecipeType::CampfireCooking(r) => (r, campfire),
+         };
+ 
+-        write.write_var_int(&VarInt(display_id))?;
++        if !display_only {
++            write.write_var_int(&VarInt(display_id))?;
++        }
+         // RecipeDisplay type = furnace (2)
+         write.write_var_int(&VarInt(RECIPE_DISPLAY_FURNACE))?;
+         // ingredient
+@@ -480,6 +498,9 @@ fn write_entry(
+         write.write_var_int(&VarInt(cooking.cookingtime))?;
+         // experience
+         write.write_f32_be(cooking.experience)?;
++        if display_only {
++            return Ok(true);
++        }
+         // group: OptionalVarInt
+         write_optional_var_int(write, group_id)?;
+         // category
+@@ -570,6 +591,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
+                 campfire,
+                 Some(recipe),
+                 None,
++                false,
+             )?;
+             if written {
+                 display_id += 1;
+@@ -616,6 +638,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
+                 campfire,
+                 None,
+                 Some((recipe, book_category)),
++                false,
+             )?;
+             display_id += 1;
+         }
+@@ -648,6 +671,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
+                         flags,
+                         crafting_table,
+                         crafting,
++                        false,
+                     )?;
+                 }
+                 DynamicRecipe::Cooking(cooking) => {
+@@ -699,6 +723,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
+                         station,
+                         owned_cooking,
+                         book_category,
++                        false,
+                     )?;
+                 }
+                 DynamicRecipe::Brewing(_)
+@@ -865,6 +890,7 @@ fn write_dynamic_crafting_entry(
+     flags: u8,
+     crafting_table: &Item,
+     recipe: &crate::codec::recipe::OwnedCraftingRecipe,
++    display_only: bool,
+ ) -> Result<(), WritingError> {
+     match recipe {
+         crate::codec::recipe::OwnedCraftingRecipe::Shaped {
+@@ -877,7 +903,9 @@ fn write_dynamic_crafting_entry(
+             let height = pattern.len() as i32;
+             let width = pattern.first().map_or(0, String::len) as i32;
+ 
+-            write.write_var_int(&VarInt(display_id))?;
++            if !display_only {
++                write.write_var_int(&VarInt(display_id))?;
++            }
+             write.write_var_int(&VarInt(RECIPE_DISPLAY_SHAPED))?;
+             write.write_var_int(&VarInt(width))?;
+             write.write_var_int(&VarInt(height))?;
+@@ -895,6 +923,9 @@ fn write_dynamic_crafting_entry(
+             }
+             write_dynamic_result_slot_display(write, result, version)?;
+             write_item_slot_display(write, crafting_table, version)?;
++            if display_only {
++                return Ok(());
++            }
+             write_optional_var_int(write, group_id)?;
+             write.write_var_int(&VarInt(crafting_category(category)))?;
+ 
+@@ -921,7 +952,9 @@ fn write_dynamic_crafting_entry(
+             result,
+             ..
+         } => {
+-            write.write_var_int(&VarInt(display_id))?;
++            if !display_only {
++                write.write_var_int(&VarInt(display_id))?;
++            }
+             write.write_var_int(&VarInt(RECIPE_DISPLAY_SHAPELESS))?;
+             write.write_var_int(&VarInt(ingredients.len() as i32))?;
+             for ing in ingredients {
+@@ -929,6 +962,9 @@ fn write_dynamic_crafting_entry(
+             }
+             write_dynamic_result_slot_display(write, result, version)?;
+             write_item_slot_display(write, crafting_table, version)?;
++            if display_only {
++                return Ok(());
++            }
+             write_optional_var_int(write, group_id)?;
+             write.write_var_int(&VarInt(crafting_category(category)))?;
+ 
+@@ -953,8 +989,11 @@ fn write_dynamic_cooking_entry(
+     station: &Item,
+     cooking: &crate::codec::recipe::OwnedCookingRecipe,
+     book_category: i32,
++    display_only: bool,
+ ) -> Result<(), WritingError> {
+-    write.write_var_int(&VarInt(display_id))?;
++    if !display_only {
++        write.write_var_int(&VarInt(display_id))?;
++    }
+     write.write_var_int(&VarInt(RECIPE_DISPLAY_FURNACE))?;
+     write_dynamic_ingredient_slot_display(write, &cooking.ingredient, version)?;
+     write_any_fuel_slot_display(write, version)?;
+@@ -962,6 +1001,9 @@ fn write_dynamic_cooking_entry(
+     write_item_slot_display(write, station, version)?;
+     write.write_var_int(&VarInt(cooking.cooking_time))?;
+     write.write_f32_be(cooking.experience)?;
++    if display_only {
++        return Ok(());
++    }
+     write_optional_var_int(write, group_id)?;
+     write.write_var_int(&VarInt(book_category))?;
+     write.write_bool(true)?;
+@@ -1010,6 +1052,135 @@ pub fn stonecutter_update_recipes_data(
+     Ok(write)
+ }
+ 
++/// MINEVATES PATCH: the ghost recipe the client draws in the crafting grid (or the furnace input)
++/// when the player clicks a recipe in the book without having all the ingredients, like vanilla
++/// `ClientboundPlaceGhostRecipePacket` (container id + `RecipeDisplay`). `CPlaceGhostRecipe` still
++/// writes the recipe as a string, the format from before 1.21.2, so it was never sent. The
++/// display is the same one `CRecipeBookAdd` gave the client for `display_id`.
++#[java_packet(PLACE_GHOST_RECIPE)]
++pub struct CPlaceGhostRecipeDisplay<'a> {
++    pub window_id: i32,
++    /// The recipe display id the client sent in `SPlaceRecipe`, numbered as in `CRecipeBookAdd`.
++    pub display_id: usize,
++    pub dynamic_recipes: &'a [DynamicRecipe],
++}
++
++impl ClientPacket for CPlaceGhostRecipeDisplay<'_> {
++    fn write_packet_data(
++        &self,
++        write: impl Write,
++        version: &JavaMinecraftVersion,
++    ) -> Result<(), WritingError> {
++        let mut write = write;
++        let station = |key: &str| {
++            Item::from_registry_key(key)
++                .ok_or_else(|| WritingError::Message(format!("{key} item must exist")))
++        };
++        let crafting_table = station("crafting_table")?;
++        let furnace = station("furnace")?;
++        let blast_furnace = station("blast_furnace")?;
++        let smoker = station("smoker")?;
++        let campfire = station("campfire")?;
++
++        write.write_container_id(&VarInt(self.window_id), version)?;
++
++        // Same order and skips as `CRecipeBookAdd`: crafting, cooking, then dynamic recipes.
++        let mut index = self.display_id;
++        for recipe in RECIPES_CRAFTING.iter().filter(|r| {
++            !matches!(
++                r,
++                CraftingRecipeTypes::CraftingSpecial(_)
++                    | CraftingRecipeTypes::CraftingDecoratedPot { .. }
++            )
++        }) {
++            if index == 0 {
++                write_entry(
++                    &mut write,
++                    0,
++                    *version,
++                    None,
++                    0,
++                    crafting_table,
++                    furnace,
++                    blast_furnace,
++                    smoker,
++                    campfire,
++                    Some(recipe),
++                    None,
++                    true,
++                )?;
++                return Ok(());
++            }
++            index -= 1;
++        }
++        for recipe in RECIPES_COOKING {
++            if index == 0 {
++                write_entry(
++                    &mut write,
++                    0,
++                    *version,
++                    None,
++                    0,
++                    crafting_table,
++                    furnace,
++                    blast_furnace,
++                    smoker,
++                    campfire,
++                    None,
++                    Some((recipe, 0)),
++                    true,
++                )?;
++                return Ok(());
++            }
++            index -= 1;
++        }
++        for recipe in self
++            .dynamic_recipes
++            .iter()
++            .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
++        {
++            if index == 0 {
++                match recipe {
++                    DynamicRecipe::Crafting(crafting) => write_dynamic_crafting_entry(
++                        &mut write,
++                        0,
++                        *version,
++                        None,
++                        0,
++                        crafting_table,
++                        crafting,
++                        true,
++                    )?,
++                    DynamicRecipe::Cooking(cooking) => {
++                        let (station, owned) = match cooking {
++                            crate::codec::recipe::OwnedCookingRecipeType::Smelting(r) => {
++                                (furnace, r)
++                            }
++                            crate::codec::recipe::OwnedCookingRecipeType::Blasting(r) => {
++                                (blast_furnace, r)
++                            }
++                            crate::codec::recipe::OwnedCookingRecipeType::Smoking(r) => (smoker, r),
++                            crate::codec::recipe::OwnedCookingRecipeType::CampfireCooking(r) => {
++                                (campfire, r)
++                            }
++                        };
++                        write_dynamic_cooking_entry(
++                            &mut write, 0, *version, None, 0, station, owned, 0, true,
++                        )?;
++                    }
++                    _ => {}
++                }
++                return Ok(());
++            }
++            index -= 1;
++        }
++        Err(WritingError::Message(format!(
++            "no recipe display {}",
++            self.display_id
++        )))
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-- 
+2.55.0.windows.4
+
